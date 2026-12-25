@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "build:program": "cargo build-sbf --manifest-path program/Cargo.toml",
     "local": "node scripts/local.ts",
+    "devnet": "node scripts/devnet.ts",
     "build:web": "npm ci --prefix web && npm run build --prefix web"
   },
   "dependencies": {

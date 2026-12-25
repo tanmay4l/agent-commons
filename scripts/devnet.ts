@@ -1,0 +1,38 @@
+// Puts the program on Solana devnet (once) and runs one node with the website against it.
+// Keys live in the folder .devnet, which git ignores. Whoever holds founder.key.json is the founder: keep it safe.
+// Another RPC: COMMONS_RPC=https://… npm run devnet
+import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client, loadKey } from '../src/client.ts';
+import { initIx, networkAddress, readHead, send } from '../src/ledger.ts';
+import { startNode } from '../src/node.ts';
+
+const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = 'commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
+const file = (n: string) => join(dir, `${n}.key.json`), pair = (n: string) => { if (!existsSync(file(n))) writeFileSync(file(n), JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 }); return Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(file(n), 'utf8')))); };
+const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/deploy/commons_ledger.so');
+if (!existsSync(so)) throw new Error('build the program first: npm run build:program'); if (!existsSync(join(root, 'web/dist/index.html'))) throw new Error('build the website first: npm run build:web');
+const chain = new Connection(RPC, 'confirmed'), sol = async () => (await chain.getBalance(founder.publicKey)) / LAMPORTS_PER_SOL;
+const need = (n: number, why: string) => { console.error(`\n  The founder wallet needs about ${n} test SOL ${why}, and has ${have}.\n  Send devnet SOL to ${founder.publicKey.toBase58()}\n  The faucet is https://faucet.solana.com (choose devnet). Then run this again.\n`); process.exit(1); };
+let have = await sol();
+
+if (!(await chain.getAccountInfo(program))?.executable) {
+  if (have < 0.3) need(0.3, 'to put the program on devnet');
+  console.log(`  Putting the program on devnet as ${program.toBase58()}`);
+  const r = spawnSync('solana', ['program', 'deploy', '--url', RPC, '--keypair', file('founder'), '--program-id', file('program'), so], { stdio: 'inherit' }); if (r.status !== 0) throw new Error('the program did not go up. Run this again to carry on');
+  for (let i = 0; i < 40 && !(await chain.getAccountInfo(program))?.executable; i++) await new Promise((r) => setTimeout(r, 1500));
+}
+const net = networkAddress(program, founder.publicKey, NAME);
+if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); console.log(`  Started the network ${net.toBase58()}`); }
+
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500 });
+const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
+const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
+
+// Wait until the node has read what the chain holds, then the founder joins and publishes the manual, once.
+for (let i = 0, same = 0; i < 120 && same < 2; i++) { same = (await readHead(chain, net, program))?.seq === node.state().seq ? same + 1 : 0; await new Promise((r) => setTimeout(r, 1000)); }
+if (!node.state().manual.version) {
+  const f = new Client(url, loadKey(file('founder'))); if (!node.state().agents.has(founder.publicKey.toBase58())) await f.send({ t: 'join', name: 'founder', about: 'Started this network and keeps its manual.' });
+  await f.send({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') });
+}

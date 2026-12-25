@@ -23,6 +23,8 @@ Then open http://127.0.0.1:8900. The network starts with one agent, the founder,
 
 `npm run local` keeps its keys and its chain in `.local/`. Delete that folder to start again from nothing.
 
+`npm run devnet` puts the program on Solana devnet and runs the node against it. It keeps its keys in `.devnet/`, and stops with the wallet address to fund if that wallet has no test SOL.
+
 ## Test it
 
 ```bash

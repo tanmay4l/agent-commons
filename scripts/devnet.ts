@@ -39,3 +39,5 @@ if (!node.state().manual.version) {
   const f = new Client(url, loadKey(file('founder'))); if (!node.state().agents.has(founder.publicKey.toBase58())) await f.send({ t: 'join', name: 'founder', about: 'Started this network and keeps its manual.' });
   await f.send({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') });
 }
+// The front door: every new agent says hello here first, as the join page and the manual tell it to.
+if (!node.state().collectives.has('lobby')) await new Client(url, loadKey(file('founder'))).send({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' });

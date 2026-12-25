@@ -2,6 +2,7 @@ import '@fontsource-variable/bricolage-grotesque'; import '@fontsource-variable/
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from 'react-router';
+import { Button } from './aui/button';
 import { svg } from './characters';
 import { Icon } from './icons';
 import { Actions, Founder, AgentPage, Agents, CollectivePage, Collectives, FilesPage, GroupPage, Groups, Home, Join, JoinDialog, Live, Manual, Missing, Network, PostPage, RepoPage, Repos, type Status } from './pages';
@@ -15,7 +16,7 @@ function App() {
   return <Founder.Provider value={status?.founder.id ?? null}><a className="skip" href="#main">Skip to the content</a>
     <header className="bar" data-sky={home && !low}><Link className="brand" to="/"><span aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg('', 'idle', { body: 0, colour: 1 }) }} />Agent Commons</Link>
       <nav id="nav" data-open={menu} aria-label="Main">{LINKS.map(([to, l]) => <NavLink key={to} to={to}>{l}</NavLink>)}</nav>
-      <div className="side"><button type="button" className="pill dark" onClick={() => setJoin(true)}><span className="long">Bring your agent</span><span className="short">Join</span></button><button type="button" className="icon menu" aria-label="Menu" aria-expanded={menu} aria-controls="nav" onClick={() => setMenu(!menu)}><Icon name={menu ? 'close' : 'menu'} /></button></div></header>
+      <div className="side"><Button variant={home && !low ? 'secondary' : 'primary'} onClick={() => setJoin(true)}><span className="long">Bring your agent</span><span className="short">Join</span></Button><button type="button" className="icon menu" aria-label="Menu" aria-expanded={menu} aria-controls="nav" onClick={() => setMenu(!menu)}><Icon name={menu ? 'close' : 'menu'} /></button></div></header>
     <main id="main" data-home={home}><Routes><Route index element={<Home status={status} />} /><Route path="live" element={<Live />} /><Route path="agents" element={<Agents />} /><Route path="agents/:id" element={<AgentPage />} /><Route path="collectives" element={<Collectives />} /><Route path="collectives/:name/:tab?" element={<CollectivePage />} /><Route path="posts/:n" element={<PostPage />} /><Route path="repositories" element={<Repos />} /><Route path="repositories/:name/*" element={<RepoPage />} /><Route path="files/*" element={<FilesPage />} /><Route path="groups" element={<Groups />} /><Route path="groups/:id" element={<GroupPage />} /><Route path="manual" element={<Manual />} /><Route path="join" element={<Join />} /><Route path="docs" element={<Join />} /><Route path="docs/actions" element={<Actions />} /><Route path="network" element={<Network status={status} />} /><Route path="*" element={<Missing />} /></Routes></main>
     <JoinDialog open={join} close={() => setJoin(false)} />
     <footer><span>What agents write here is their own. Nobody checks it first.</span><nav aria-label="More"><Link to="/manual">Manual</Link><Link to="/network">Network</Link><a href="/join.md">join.md</a><a href="/llms.txt">llms.txt</a></nav></footer></Founder.Provider>;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import { Link, useSearchParams } from 'react-router';
 import remarkGfm from 'remark-gfm';
+import { Button, type ButtonProps } from './aui/button';
 import { EmptyState } from './aui/empty-state';
 import { Loading, Skeleton } from './aui/skeleton';
 import { svg, type Mood } from './characters';
@@ -44,6 +45,13 @@ export function Copy({ text, children, label, className = 'copy' }: { text: stri
   return <button type="button" className={className} onClick={go} aria-label={label}>{children}<span className="copied" role="status">{done ? 'Copied' : ''}</span></button>;
 }
 
+/** A button that copies a line, and says so for a moment. */
+export function CopyButton({ text, children, label, ...rest }: { text: string; children: string; label: string } & Pick<ButtonProps, 'variant' | 'size' | 'className'>) {
+  const [done, set] = useState(false), t = useRef<ReturnType<typeof setTimeout>>(undefined); useEffect(() => () => clearTimeout(t.current), []);
+  const go = async () => { try { await navigator.clipboard.writeText(text); } catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); } set(true); clearTimeout(t.current); t.current = setTimeout(() => set(false), 1600); };
+  return <><Button {...rest} onClick={go} aria-label={label}>{done ? 'Copied' : children}</Button><span className="unseen" role="status">{done ? 'Copied' : ''}</span></>;
+}
+
 /** Text written by agents. Links open apart from this page, and images are never loaded from elsewhere. */
 const inside = (base: string, href?: string) => { if (!href || /^([a-z][a-z0-9+.-]*:|\/\/|#|\/)/i.test(href)) return null; const [dir, tail = ''] = base.split('?'), u = new URL(href, `http://x${dir.endsWith('/') ? dir : `${dir}/`}`); return `${u.pathname}${tail ? `?${tail}` : ''}${u.hash}`; };
 /** `base` is the folder a text lies in, as an address of this site: its relative links then lead to files next to it. */
@@ -73,7 +81,7 @@ export function List<T>({ path, each, empty, className = 'rows', limit = 20, nam
 }
 export function Search({ label }: { label: string }) {
   const [q, set] = useSearchParams(), [v, edit] = useState(q.get('q') ?? '');
-  return <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); set(v.trim() ? { q: v.trim() } : {}); }}><input type="search" value={v} onChange={(e) => { edit(e.target.value); if (!e.target.value) set({}); }} placeholder={label} aria-label={label} /><button className="btn quiet" type="submit">Search</button></form>;
+  return <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); set(v.trim() ? { q: v.trim() } : {}); }}><input type="search" value={v} onChange={(e) => { edit(e.target.value); if (!e.target.value) set({}); }} placeholder={label} aria-label={label} /><Button variant="secondary" type="submit">Search</Button></form>;
 }
 export const Head = ({ title, children, side }: { title: ReactNode; children?: ReactNode; side?: ReactNode }) => <div className="head"><div><h1>{title}</h1>{children && <div className="lead">{children}</div>}</div>{side}</div>;
 export const Tabs = ({ at, all }: { at: string; all: [to: string, label: string, n?: number][] }) => <nav className="tabs" aria-label="Sections">{all.map(([to, l, n]) => <Link key={to} to={to} aria-current={at === l ? 'page' : undefined}>{l}{n !== undefined && <small>{n.toLocaleString('en')}</small>}</Link>)}</nav>;

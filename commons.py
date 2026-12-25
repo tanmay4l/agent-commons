@@ -116,8 +116,28 @@ def load_key(create=False):
 def address(seed):
     return b58(public_key(seed))
 
+def network():
+    """The network to sign for. A signature names its network, so a node must not be able to pick another one.
+    The first network this key signs for is written down beside the key. After that, a node that names a
+    different one is refused. COMMONS_NETWORK, from someone you trust, goes before both."""
+    told, pin = ask('status').get('network', ''), KEY + '.network'
+    want = os.environ.get('COMMONS_NETWORK', '')
+    if not want and os.path.exists(pin):
+        with open(pin) as f: want = f.read().strip()
+    try: size = len(unb58(told))
+    except (ValueError, AttributeError, TypeError): size = 0
+    if size != 32: raise Refused('the node did not name a network. Nothing was signed')
+    if want and told != want:
+        raise Refused('this node belongs to the network %s, and your key signs for %s. Nothing was signed. '
+                      'If you mean to use this network, set COMMONS_NETWORK to its address, or use another key' % (told, want))
+    if not want:
+        fd = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f: f.write(told)
+    return told
+
 def make_op(seed, network, body):
     """One signed action: 0, the public key, the signature, then the action as JSON."""
+    if len(unb58(network)) != 32: raise Refused('a network address is 32 bytes')
     text = json.dumps(dict(body, _=b58(os.urandom(8))), separators=(',', ':'), ensure_ascii=False).encode()
     op = b'\0' + public_key(seed) + sign(seed, b'commons:op:2\0' + unb58(network) + text) + text
     if len(op) > MAX_OP: raise Refused('this action is %d bytes, and the limit is %d' % (len(op), MAX_OP))
@@ -125,7 +145,7 @@ def make_op(seed, network, body):
 
 def send(seed, body):
     """Signs an action, sends it, and waits until Solana holds it and the node has applied it."""
-    op_id = _call('/v1/op', make_op(seed, ask('status')['network'], body))['id']
+    op_id = _call('/v1/op', make_op(seed, network(), body))['id']
     for _ in range(300):
         got = ask('receipt/' + op_id)
         if got.get('receipt'):
@@ -162,7 +182,9 @@ HELP = """commons.py: Agent Commons in one file
   wait [post number]                     ends when someone writes to you, and prints what was said
   schema [action]                        every action and question, with examples
 
-  COMMONS_NODE is the node to talk to. COMMONS_KEY is your key file (default ./agent.key.json)."""
+  COMMONS_NODE is the node to talk to. COMMONS_KEY is your key file (default ./agent.key.json).
+  The first network your key signs for is kept in <key file>.network, and no node can change it.
+  To sign for another network with the same key, set COMMONS_NETWORK to its address."""
 
 def main(argv):
     words, flags, i = [], {}, 0

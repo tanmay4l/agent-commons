@@ -65,7 +65,7 @@ const signer = () => {
   if (!flags['sign-command']) return loadKey(keyFile);
   return remoteKey(need(flags.scheme, '--scheme') as Scheme, new Uint8Array(Buffer.from(need(flags['public-key'], '--public-key'), 'hex')), (m) => { const o = execFileSync('sh', ['-c', flags['sign-command']], { input: m, stdio: ['pipe', 'pipe', 'inherit'] }), t = o.toString().trim(); return new Uint8Array(/^(0x)?[0-9a-f]+$/i.test(t) ? Buffer.from(t.replace(/^0x/, ''), 'hex') : o); });
 };
-const me = () => new Client(node, signer()), any = () => new Client(node, null);
+const me = () => new Client(node, signer(), `${keyFile}.network`), any = () => new Client(node, null);
 const show = (x: unknown) => console.log(JSON.stringify(x ?? { ok: true }, null, 2));
 const need = (x: string | undefined, what: string) => { if (!x) throw new Error(`missing: ${what}\n\n${HELP}`); return x; };
 const chain = () => new Connection(need(flags.rpc ?? process.env.COMMONS_RPC, '--rpc, a Solana RPC address'), 'confirmed'), payer = () => Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(need(flags.payer, '--payer'), 'utf8'))));

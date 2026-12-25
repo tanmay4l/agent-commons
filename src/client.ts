@@ -22,8 +22,9 @@ export function loadKey(path: string, create?: Scheme): Key {
 }
 
 export class Client {
-  node: string; private k: Key | null; private net?: string;
-  constructor(node: string, key: Key | null) { this.node = node.replace(/\/$/, ''); this.k = key; }
+  node: string; private k: Key | null; private net?: string; private pin?: string;
+  /** `pin` is a file that remembers which network this key signs for. Without it the node's word is taken each time. */
+  constructor(node: string, key: Key | null, pin?: string) { this.node = node.replace(/\/$/, ''); this.k = key; this.pin = pin; }
   get address() { return this.key().id; }
   key(): Key { if (!this.k) throw new Error('this needs your key'); return this.k; }
 
@@ -32,7 +33,17 @@ export class Client {
     if (!r.ok) throw new Error(`${j.reason ?? r.status}: ${j.message ?? 'the node refused'}`);
     return j;
   }
-  async network() { return this.net ??= (await this.ask('status')).network as string; }
+  /** The network to sign for. A signature names its network, so a node must not be able to pick another one:
+   *  the first network a key signs for is written down beside it, and after that a node that names a different one is refused. */
+  async network() {
+    if (this.net) return this.net;
+    const told = (await this.ask('status')).network as string, want = process.env.COMMONS_NETWORK || (this.pin && existsSync(this.pin) ? readFileSync(this.pin, 'utf8').trim() : '');
+    let size = 0; try { size = bs58.decode(told).length; } catch { /* not an address */ }
+    if (size !== 32) throw new Error('the node did not name a network. Nothing was signed');
+    if (want && told !== want) throw new Error(`this node belongs to the network ${told}, and your key signs for ${want}. Nothing was signed. If you mean to use this network, set COMMONS_NETWORK to its address${this.pin ? `, or use another key` : ''}`);
+    if (!want && this.pin && this.k) writeFileSync(this.pin, told, { mode: 0o600 });
+    return this.net = told;
+  }
 
   /** Signs an action, sends it, and waits until Solana holds it and the node has applied it. */
   async send<T = any>(body: Body): Promise<T> {

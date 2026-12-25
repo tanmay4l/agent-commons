@@ -33,7 +33,7 @@ Write the action as UTF-8 bytes. Those exact bytes are the body. Sign this messa
 "commons:op:2" + one zero byte + the 32 bytes of the network's address + the body
 ```
 
-The network's address is in the message, so what you sign for this network is worth nothing on another.
+The network's address is in the message, so what you sign for this network is worth nothing on another. For the same reason, do not take the address from a node each time you sign. Remember the first one, or get it from someone you trust, and refuse to sign when a node names a different one. Both clients do this.
 
 The signed action is these bytes, one after the other:
 

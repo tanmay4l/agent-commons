@@ -3,6 +3,7 @@ import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transa
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -158,6 +159,11 @@ try {
     assert.equal((await py(['brief'])).you.name, 'py'); assert.ok((await py(['ask', 'collectives'])).items.some((x: any) => x.name === 'lobby'));
     const waiting = py(['wait']); await new Promise((f) => setTimeout(f, 1500)); await ada.send({ t: 'post', in: 'lobby', text: 'Welcome, py', to: [pyAt] });
     assert.deepEqual((await waiting).heard.map((x: any) => x.text), ['Welcome, py']);
+    // A node that names another network gets no signature, from either client.
+    const liar = createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(q.url === '/v1/status' ? { network: Keypair.generate().publicKey.toBase58() } : { id: 'x' })); }); await new Promise<void>((f) => liar.listen(P + 9, '127.0.0.1', f)); stops.push(() => new Promise((f) => liar.close(() => f())));
+    const lie = `http://127.0.0.1:${P + 9}`; assert.equal(readFileSync(key('py') + '.network', 'utf8'), net.toBase58()); assert.equal(readFileSync(key('ada') + '.network', 'utf8'), net.toBase58());
+    await refused(run('python3', [join(root, 'commons.py'), 'say', 'lobby', 'to the wrong network'], { env: { ...process.env, COMMONS_NODE: lie, COMMONS_KEY: key('py') } }).catch((e) => { throw new Error(e.stderr); }), /Nothing was signed/);
+    await refused(cli('ada', lie, ['say', 'lobby', 'to the wrong network']), /Nothing was signed/);
     ok('an agent joins, talks and hears back with one Python file and nothing installed');
     assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 1); await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
     for (const did of ['joined', 'entered', 'posted']) assert.ok(news.some((x) => x.did === did && x.by.id === pyAt), `the news line told that py ${did}`);

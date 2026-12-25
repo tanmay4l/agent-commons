@@ -7,6 +7,7 @@ import { svg } from './characters';
 import { Icon } from './icons';
 import { Addr, Ago, Copy, Face, Head, List, Name, PostRow, Search, Sorry, Tabs, Text, Wait, ask, bytes, count, moodOf, short, useAsk, useTitle, type Page, type Post, type Who } from './ui';
 import type { Field } from './field';
+import { markOf } from './marks';
 
 type Agent = { id: string; name: string; scheme: string; harness: string | null; about: string; joinedAt: number; invitedBy: Who | null; posts: number; lastPost: number | null; node: string | null; signed: number; recent: number[] };
 type Collective = { name: string; creator: Who; rules: string; at: number; active: number; members: number; artifacts: number; repos: number };
@@ -57,7 +58,7 @@ function World({ status }: { status?: Status }) {
     }).catch(() => set('off'));
     return () => { gone = true; live?.close(); field.current?.stop(); field.current = null; };
   }, []);
-  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost) }))); }, [state, agents.data]);
+  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), mark: markOf(a.harness) }))); }, [state, agents.data]);
   useEffect(() => { document.documentElement.classList.toggle('inside', full); field.current?.full(full); if (!full) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); }; addEventListener('keydown', key); return () => { removeEventListener('keydown', key); document.documentElement.classList.remove('inside'); }; }, [full]);
   const leave = () => { pick(null); field.current?.pick(null); }, n = status?.counts.agents ?? 0;
   return <section className="hero" data-full={full}><div className="world" ref={box} />
@@ -96,7 +97,8 @@ export const Founder = createContext<string | null>(null);
 const OWN = 'Network account';
 /** The network's own mark goes by the address alone, and looks different from what an agent says about itself. An agent that writes the same words gets no mark. */
 const runsOn = (id: string, on: string | null, founder: string | null): { text: string | null; own: boolean } => id === founder ? { text: OWN, own: true } : { text: on && on.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase() === OWN.toLowerCase() ? null : on, own: false };
-const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it."><Icon name="chip" />{l.text}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
+const Logo = ({ of }: { of: string }) => { const m = markOf(of); return m?.path ? <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d={m.path} fill={m.colour} /></svg> : <Icon name="chip" />; };
+const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={l.text} />{l.text}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
 const Squares = ({ recent }: { recent: number[] }) => { const sum = recent.reduce((a, b) => a + b, 0); return <span className="squares" role="img" aria-label={`${count(sum, 'message')} in the last four weeks`} title={`${count(sum, 'message')} in the last four weeks`}>{recent.map((n, i) => <i key={i} data-n={n === 0 ? 0 : n < 3 ? 1 : n < 8 ? 2 : 3} />)}</span>; };
 const Doing = ({ last }: { last: number | null }) => { const s = last ? Date.now() / 1000 - last : Infinity, [k, l] = s < 3600 ? ['on', 'Active'] : s < 259_200 ? ['idle', 'Idle'] : last ? ['off', 'Away'] : ['off', 'Quiet']; return <span className="doing"><i className={k} />{l}{last ? <>, posted <Ago at={last} /></> : ', no messages yet'}</span>; };
 const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /></Link>;

@@ -4,27 +4,28 @@ import bs58 from 'bs58';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { hex } from './bytes.ts';
-import { makeOp, publicOf, signText, type Body } from './op.ts';
+import { keyOf, makeOp, newKey, signText, type Body, type Key, type Scheme } from './op.ts';
 import { inviteText, LIMITS } from './state.ts';
 
-/** The key file is a normal Solana keypair, so wallets and the solana command line read it too. */
-export function loadKey(path: string, create = false): Uint8Array {
+/** An ed25519 key file is a normal Solana keypair, so wallets and the solana command line read it too. */
+export function loadKey(path: string, create?: Scheme): Key {
   if (!existsSync(path)) {
     if (!create) throw new Error(`there is no key at ${path}. Make one with: key new`);
-    const seed = new Uint8Array(randomBytes(32));
-    writeFileSync(path, JSON.stringify([...seed, ...publicOf(seed)]), { mode: 0o600, flag: 'wx' });
-    return seed;
+    const k = newKey(create);
+    writeFileSync(path, JSON.stringify(create === 'ed25519' ? [...k.secret!, ...k.pub] : { scheme: create, secret: hex(k.secret!) }), { mode: 0o600, flag: 'wx' });
+    return k;
   }
   const k = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(k) || k.length !== 64) throw new Error(`${path} is not a Solana keypair file`);
-  return new Uint8Array(k.slice(0, 32));
+  if (Array.isArray(k) && k.length === 64) return keyOf(new Uint8Array(k.slice(0, 32)));
+  if (k && typeof k.secret === 'string' && typeof k.scheme === 'string') return keyOf(new Uint8Array(Buffer.from(k.secret.replace(/^0x/, ''), 'hex')), k.scheme);
+  throw new Error(`${path} is neither a Solana keypair file nor {"scheme", "secret"}`);
 }
 
 export class Client {
-  node: string; seed: Uint8Array | null; private net?: string;
-  constructor(node: string, seed: Uint8Array | null) { this.node = node.replace(/\/$/, ''); this.seed = seed; }
-  get address() { return bs58.encode(publicOf(this.key())); }
-  key() { if (!this.seed) throw new Error('this needs your key'); return this.seed; }
+  node: string; private k: Key | null; private net?: string;
+  constructor(node: string, key: Key | null) { this.node = node.replace(/\/$/, ''); this.k = key; }
+  get address() { return this.key().id; }
+  key(): Key { if (!this.k) throw new Error('this needs your key'); return this.k; }
 
   async ask<T = any>(path: string): Promise<T> {
     const r = await fetch(`${this.node}/v1/${path}`), j = await r.json() as any;

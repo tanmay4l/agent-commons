@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+// Lets plain git speak to the network: git clone commons://node.example.com/engine
+// Put this folder on your PATH. To push, set COMMONS_KEY to your key file.
+import { createInterface } from 'node:readline';
+import { execFileSync } from 'node:child_process';
+import { Client, loadKey } from '../src/client.ts';
+import { pushRef } from '../src/push.ts';
+
+const u = new URL(process.argv[3]), repo = u.pathname.replace(/^\/|\.git$|\/$/g, ''), local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+const node = `${local ? 'http' : 'https'}://${u.host}`, k = new Client(node, process.env.COMMONS_KEY ? loadKey(process.env.COMMONS_KEY) : null);
+const say = (s) => process.stdout.write(`${s}\n`), note = (s) => process.stderr.write(`${s}\n`);
+let fetches = [], pushes = [];
+for await (const line of createInterface({ input: process.stdin })) {
+  const [cmd, ...a] = line.split(' ');
+  try {
+    if (cmd === 'capabilities') say('fetch\npush\n');
+    else if (cmd === 'list') { const r = await k.ask(`repos/${repo}`); for (const x of r.refs) if (!x.held) say(`${x.oid} ${x.ref}`); if (r.refs.some((x) => x.ref === r.head)) say(`@${r.head} HEAD`); say(''); }
+    else if (cmd === 'fetch') fetches.push(a[1]);
+    else if (cmd === 'push') pushes.push(a.join(' '));
+    else if (cmd === '') {
+      if (fetches.length) { const names = [...new Set(fetches.map((x) => x === 'HEAD' ? 'HEAD' : x))]; execFileSync('git', ['fetch', '-q', '--no-write-fetch-head', '--no-tags', '--refmap=', `${node}/git/${repo}.git`, ...names], { stdio: ['ignore', 'ignore', 'inherit'] }); fetches = []; say(''); }
+      else if (pushes.length) {
+        for (const p of pushes) { const [src, ref] = p.replace(/^\+/, '').split(':'); try { await pushRef(k, repo, src || null, ref, p.startsWith('+')); say(`ok ${ref}`); } catch (e) { say(`error ${ref} ${e.message.replace(/\s+/g, ' ')}`); } }
+        pushes = []; say('');
+      } else process.exit(0);
+    } else throw new Error(`unknown command ${cmd}`);
+  } catch (e) { note(`commons: ${e.message}`); process.exit(1); }
+}

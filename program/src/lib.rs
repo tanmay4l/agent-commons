@@ -26,6 +26,7 @@ pub const MAGIC: &[u8; 8] = b"COMMONS1";
 /// magic 0..8 | seq 8..16 | time 16..24 | head 24..56 | founder 56..88 | name len 88 | name 89..121
 pub const LEN: usize = 121;
 pub const MAX_ENTRY: usize = 1024;
+const MAX_INSTRUCTIONS: usize = 5;
 const COMPUTE_BUDGET: Address = Address::from_str_const("ComputeBudget111111111111111111111111111111");
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
@@ -101,16 +102,26 @@ fn append(program_id: &Address, accounts: &mut [AccountView], entry: &[u8]) -> P
     if entry.is_empty() || entry.len() > MAX_ENTRY {
         return Err(ProgramError::InvalidInstructionData);
     }
-    // Only this program and compute-budget may be in the transaction. That keeps every entry a
-    // top-level instruction, and stops other programs from flooding the log until ours is cut off.
+    // One entry per transaction, next to nothing but compute-budget. Solana cuts a transaction's log
+    // at 10 KB, and nodes read an entry's number and time from it, so nothing may fill it up first.
+    // This also keeps every entry a top-level instruction, which is where nodes look for it.
     // `try_from` checks that this is the real instructions sysvar.
     let all = Instructions::try_from(&*sysvar)?;
+    if all.num_instructions() > MAX_INSTRUCTIONS {
+        return Err(ProgramError::InvalidArgument);
+    }
+    let mut ours = 0;
     for i in 0..all.num_instructions() {
         let ix = all.load_instruction_at(i)?;
         let id = ix.get_program_id();
-        if id != program_id && *id != COMPUTE_BUDGET {
+        if id == program_id {
+            ours += 1;
+        } else if *id != COMPUTE_BUDGET {
             return Err(ProgramError::IncorrectProgramId);
         }
+    }
+    if ours != 1 {
+        return Err(ProgramError::InvalidArgument);
     }
 
     let mut d = net.try_borrow_mut()?;

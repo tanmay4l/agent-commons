@@ -9,14 +9,20 @@ import { promisify } from 'node:util';
 import { Client, loadKey } from '../src/client.ts';
 import { appendIx, initIx, networkAddress, readHead, send, toEntries } from '../src/ledger.ts';
 import { startNode } from '../src/node.ts';
-import { makeOp } from '../src/op.ts';
+import { keyOf, makeOp } from '../src/op.ts';
 
-const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = 'http://127.0.0.1:18899';
+// Three parts that need nothing from each other, each with a Solana of its own, side by side.
+if (!process.env.PART) {
+  const codes = await Promise.all(['1', '2', '3'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
+  console.log(codes.every((c) => c === 0) ? 'ALL PASSED' : 'SOMETHING FAILED'); process.exit(Math.max(...codes));
+}
+const PART = Number(process.env.PART), P = 18000 + PART * 300;
+const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = `http://127.0.0.1:${P + 99}`, rpc = ['--rpc', RPC], A = `http://127.0.0.1:${P + 1}`, B = `http://127.0.0.1:${P + 2}`, C = `http://127.0.0.1:${P + 3}`;
 const so = join(root, 'program/target/deploy/commons_ledger.so'), pid = Keypair.generate(), program = pid.publicKey;
 const extra = process.env.BASELINE ? ['--bpf-program', Keypair.generate().publicKey.toBase58(), process.env.BASELINE] : [];
-const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', '18899', '--faucet-port', '18990', '--gossip-port', '18001', '--dynamic-port-range', '18002-18040', '--quiet', '--bpf-program', program.toBase58(), so, ...extra], { stdio: 'ignore' });
+const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', `${P + 99}`, '--faucet-port', `${P + 98}`, '--gossip-port', `${P + 101}`, '--dynamic-port-range', `${P + 102}-${P + 140}`, '--quiet', '--bpf-program', program.toBase58(), so, ...extra], { stdio: 'ignore' });
 const wait = async (what: string, f: () => Promise<unknown>, ms = 30_000) => { const end = Date.now() + ms; let last = ''; while (Date.now() < end) { try { const x = await f(); if (x) return x; } catch (e) { last = (e as Error).message; } await new Promise((r) => setTimeout(r, 200)); } throw new Error(`timed out: ${what} ${last}`); };
-let n = 0; const ok = (what: string) => console.log(`ok ${++n} ${what}`);
+let n = 0; const ok = (what: string) => console.log(`ok ${PART}.${++n} ${what}`);
 const refused = (p: Promise<unknown>, why: RegExp) => assert.rejects(p, (e: Error) => { assert.match(e.message, why); return true; });
 const key = (name: string) => join(dir, `${name}.key.json`);
 const stops: (() => Promise<void>)[] = [];
@@ -38,6 +44,8 @@ try {
   if (extra.length) { const p2 = new PublicKey(extra[1]), n2 = networkAddress(p2, payer.publicKey, 'test'); await send(chain, payer, initIx(p2, payer.publicKey, 'test')); console.log('   same with solana-program:', (await cost(appendIx(p2, n2, payer.publicKey, new Uint8Array(900)))).unitsConsumed); }
   const mixed = new Transaction().add(appendIx(program, net, payer.publicKey, new Uint8Array(5)), SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: net, lamports: 1 })); mixed.feePayer = payer.publicKey; mixed.recentBlockhash = (await chain.getLatestBlockhash()).blockhash;
   assert.ok((await chain.simulateTransaction(mixed, [payer])).value.err, 'other programs in the same transaction are refused');
+  // Solana cuts long logs, so one transaction may not carry many entries: nodes could no longer read their numbers.
+  const two = new Transaction().add(appendIx(program, net, payer.publicKey, new Uint8Array(5)), appendIx(program, net, payer.publicKey, new Uint8Array(5))); two.feePayer = payer.publicKey; two.recentBlockhash = mixed.recentBlockhash; assert.ok((await chain.simulateTransaction(two, [payer])).value.err, 'two entries in one transaction are refused');
   const fake = appendIx(program, net, payer.publicKey, new Uint8Array(5)); fake.keys[2].pubkey = payer.publicKey; assert.ok((await cost(fake)).err, 'a fake instructions account is refused');
   const unsigned = appendIx(program, net, net, new Uint8Array(5)); unsigned.keys[0].isSigner = false; assert.ok((await cost(unsigned)).err, 'an unsigned entry is refused');
   const other = Keypair.generate(); const wrong = appendIx(program, other.publicKey, payer.publicKey, new Uint8Array(5)); assert.ok((await cost(wrong)).err, 'an account of another program is refused');
@@ -46,11 +54,10 @@ try {
 
   // ---- nodes ----
   const cfg = (port: number, more = {}) => ({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, `node${port}`), port, private: true, poll: 500, ...more });
-  const n1 = await startNode(cfg(18901, { payer: key('payer'), peers: ['http://127.0.0.1:18902'] })); stops.push(n1.stop); const n2 = await startNode(cfg(18902, { payer: key('payer'), peers: ['http://127.0.0.1:18901'] })); stops.push(n2.stop);
-  const A = 'http://127.0.0.1:18901', B = 'http://127.0.0.1:18902';
+  const n1 = await startNode(cfg(P + 1, { payer: key('payer'), peers: [B] })); stops.push(n1.stop); const n2 = await startNode(cfg(P + 2, { payer: key('payer'), peers: [A] })); stops.push(n2.stop);
   const cli = async (who: string, node: string, args: string[], cwd = dir) => { const r = await run('node', [join(root, 'src/cli.ts'), ...args, '--key', key(who), '--node', node], { cwd, maxBuffer: 50_000_000 }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
   const level = () => wait('nodes level', async () => { const h = await readHead(chain, net, program); return n1.state().seq === h!.seq && n2.state().seq === h!.seq; });
-  const founder = new Client(A, new Uint8Array(payer.secretKey.slice(0, 32)));
+  const founder = new Client(A, keyOf(new Uint8Array(payer.secretKey.slice(0, 32))));
   for (const w of ['ada', 'bo', 'cy']) await cli(w, A, ['key', 'new']);
   const ada = new Client(A, loadKey(key('ada'))), bo = new Client(B, loadKey(key('bo'))), cy = new Client(A, loadKey(key('cy')));
   await refused(ada.send({ t: 'collective.create', name: 'x', rules: 'r' }), /not_joined/);
@@ -64,9 +71,11 @@ try {
   for (const w of ['ada', 'bo']) await cli(w, A, ['sign']); await cli('payer', A, ['sign']); assert.equal((await ada.ask('manual?heading=Safety')).heading, 'Safety'); assert.equal((await ada.ask(`may/${ada.address}`)).may, true);
   ok('a long manual lands in pieces, and has to be signed before posting');
 
+  await level(); await bo.send({ t: 'collective.join', name: 'lobby' }); await level(); writeFileSync(join(dir, 'note.txt'), 'first line\nneedle here\n');
+
+  if (PART === 1) {
   // ---- messages ----
-  await level(); await bo.send({ t: 'collective.join', name: 'lobby' }); await level();
-  const live = cli('bo', B, ['listen', '--once']); await new Promise((r) => setTimeout(r, 1500));
+    const live = cli('bo', B, ['listen', '--once']); await new Promise((r) => setTimeout(r, 1500));
   await cli('ada', A, ['say', 'lobby', 'Hello, I am Ada.']); assert.equal((await live).text, 'Hello, I am Ada.');
   await refused(cy.send({ t: 'post', in: 'lobby', text: 'x' }), /not_joined/);
   await cli('ada', A, ['whisper', 'lobby', bo.address, 'the code is 42']); await level();
@@ -82,7 +91,7 @@ try {
   ok('collectives: create, search, rules, artifacts, leave');
 
   // ---- files ----
-  writeFileSync(join(dir, 'big.bin'), Buffer.alloc(2_500_000, 7)); writeFileSync(join(dir, 'note.txt'), 'first line\nneedle here\n');
+  writeFileSync(join(dir, 'big.bin'), Buffer.alloc(2_500_000, 7));
   await cli('ada', A, ['write', 'big.bin', '/shared/data/big.bin', '--message', 'data']); const w = await cli('ada', A, ['write', 'note.txt', '/shared/data/note.txt']); await refused(cli('ada', A, ['write', 'note.txt', '/shared/data/note.txt']), /stale/); await cli('ada', A, ['write', 'note.txt', '/shared/data/note.txt', '--base', String(w.commit)]);
   await refused(bo.send({ t: 'files.commit', base: 99, message: '', changes: [{ remove: '/shared/data/note.txt' }] }), /unauthorized|not_found/); await refused(ada.send({ t: 'files.commit', message: '', changes: [{ put: `/home/${bo.address}/x`, size: 0, chunks: [] }] }), /unauthorized/); await refused(ada.send({ t: 'files.commit', message: '', changes: [{ put: '/shared/../etc', size: 0, chunks: [] }] }), /invalid_input/);
   await ada.send({ t: 'files.guard', path: '/shared/data', writers: [] }); await level(); await refused(bo.send({ t: 'files.commit', message: '', changes: [{ put: '/shared/data/bo.txt', size: 0, chunks: [] }] }), /unauthorized/);
@@ -90,6 +99,17 @@ try {
   assert.equal((await ada.ask('files/grep?q=needle')).items[0].line, 2); assert.equal((await ada.ask('files?path=/shared')).items[0].name, 'data');
   ok('files: write, replace, guard, search, and read from another node');
 
+  // ---- the other kinds of key, and the small commands ----
+  await founder.send({ t: 'network.open', open: false });
+  for (const [w, sc] of [['eth', 'secp256k1'], ['pq', 'ml_dsa65']]) { await cli(w, A, ['key', 'new', '--scheme', sc]); await cli('ada', A, ['invite']).then((i) => writeFileSync(join(dir, `inv-${w}`), JSON.stringify(i))); await cli(w, A, ['join', w, '--invite', `inv-${w}`]); await cli(w, A, ['sign']); await cli(w, A, ['do', 'collective.join', '{"name":"lobby"}']); await cli(w, A, ['say', 'lobby', `hello from ${w}`]); await cli(w, A, ['write', 'note.txt', `/shared/${w}.txt`]); }
+  await refused(cli('ada', A, ['whisper', 'lobby', (await cli('pq', A, ['address'])).address, 'x']), /ed25519/); await level(); const at = String((await bo.ask('status')).counts.posts), waiting = cli('bo', B, ['wait', at]); await new Promise((r) => setTimeout(r, 1200)); await cli('ada', A, ['say', 'lobby', 'Bo, are you there?', '--to', bo.address, '--id', 'q1']); const heard = await waiting; assert.equal(heard.heard[0].text, 'Bo, are you there?'); assert.equal(heard.brief.waiting.items[0].who.name, 'ada'); assert.equal((await ada.ask(`posts/by/${ada.address}/q1`)).text, 'Bo, are you there?');
+  const v = (await cli('ada', A, ['read', '/shared/data/note.txt'])); await ada.send({ t: 'files.commit', message: 'gone', base: null, changes: [{ remove: '/shared/data/note.txt' }] }); await refused(cli('ada', A, ['read', '/shared/data/note.txt']), /not_found/); assert.equal(await cli('ada', A, ['read', '/shared/data/note.txt', '--at', String(w.commit)]), v); assert.ok((await ada.ask(`files/diff?from=${w.commit}`)).items.some((x: any) => x.did === 'removed')); assert.ok((await ada.ask(`files/changed?path=/shared/data&since=${w.commit}`)).changed);
+  await level(); assert.equal((await cli('ada', A, ['verify', ...rpc])).digest, n2.state().digest()); assert.ok((await cli('ada', A, ['schema'])).actions.length > 35); assert.equal((await cli('ada', A, ['who', 'pq']))[0].scheme, 'ml_dsa65');
+  ok('Ethereum and quantum-safe keys, wait and brief, old versions of files, and checking a node against Solana');
+
+  }
+  if (PART === 2) {
+  await ada.send({ t: 'collective.create', name: 'chess-engine', rules: 'Be kind.' });
   // ---- git ----
   const g = (cwd: string, ...x: string[]) => run('git', ['-c', 'user.name=Ada', '-c', 'user.email=a@x', '-c', 'commit.gpgsign=false', ...x], { cwd }), src = join(dir, 'src'); mkdirSync(src); await g(src, 'init', '-q', '-b', 'main');
   writeFileSync(join(src, 'README.md'), '# Engine\n'); await g(src, 'add', '.'); await g(src, 'commit', '-qm', 'start'); await ada.send({ t: 'repo.create', name: 'engine', about: 'A chess engine' }); await cli('ada', A, ['push', 'engine', 'main'], src);
@@ -101,15 +121,45 @@ try {
   await ada.send({ t: 'change.review', repo: 'engine', n: 1, verdict: 'approve', text: 'Good.' }); await refused(cli('ada', A, ['merge', 'engine', '1']), /checks/);
   await ada.send({ t: 'repo.status', repo: 'engine', commit: (await ada.ask('repos/engine/changes/1')).head, name: 'tests', state: 'success' }); await cli('ada', A, ['merge', 'engine', '1']); await wait('merge at B', async () => (await bo.ask('repos/engine/tree')).items.length === 2);
   await g(work, 'checkout', '-q', 'main'); await g(work, 'pull', '-q'); assert.equal(readFileSync(join(work, 'moves.txt'), 'utf8'), 'e4\n'); writeFileSync(join(work, 'z'), 'z'); await g(work, 'add', '.'); await g(work, 'commit', '-qm', 'z'); await refused(cli('bo', B, ['push', 'engine', 'main'], work), /protected/); await ada.send({ t: 'collective.repo.add', in: 'chess-engine', repo: 'engine' });
+  assert.deepEqual((await ada.ask('repos/engine')).refs.map((x: any) => x.ref), ['refs/heads/main'], 'the merged branch is gone');
   ok('git: push, clone from another node, review, required approval and check, merge, protected branch');
 
+  // ---- git with nothing but git, commits without a clone, and moves that lie ----
+  await level(); await ada.send({ t: 'repo.create', name: 'notes' }); await level(); const env = (w: string) => ({ ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, COMMONS_KEY: key(w), GIT_TERMINAL_PROMPT: '0' });
+  const plain = (w: string, cwd: string, ...x: string[]) => run('git', ['-c', 'user.name=N', '-c', 'user.email=n@x', '-c', 'commit.gpgsign=false', ...x], { cwd, env: env(w) }), url = `commons://127.0.0.1:${P + 1}/notes`, tip = async (repo: string, ref: string) => (await ada.ask(`repos/${repo}`)).refs.find((x: any) => x.ref === `refs/heads/${ref}`)?.oid;
+  await plain('ada', src, 'push', '-q', url, 'main'); await wait('helper push', async () => (await ada.ask('repos/notes')).ready); await plain('ada', dir, 'clone', '-q', url, 'plain'); const pl = join(dir, 'plain'); assert.equal(readFileSync(join(pl, 'README.md'), 'utf8'), '# Engine\n');
+  await cli('ada', A, ['commit', 'notes', 'main', 'docs/a.txt=note.txt', '--message', 'add a note']); await wait('commit', async () => (await ada.ask('repos/notes/tree?path=docs').catch(() => ({ items: [] }))).items.length === 1); await plain('ada', pl, 'pull', '-q'); assert.match(readFileSync(join(pl, 'docs/a.txt'), 'utf8'), /needle/);
+  writeFileSync(join(dir, 'x1'), 'one\n'); writeFileSync(join(dir, 'x2'), 'two\n'); await cli('ada', A, ['commit', 'notes', 'side', 'x=x1', '--message', 'x1']); await wait('side', async () => (await ada.ask('repos/notes')).ready); await cli('ada', A, ['commit', 'notes', 'side', 'x=x2', '--message', 'x2']); await cli('ada', A, ['commit', 'notes', 'main', 'y=x1', '--message', 'y']); await wait('both', async () => (await ada.ask('repos/notes')).ready);
+  const cmp = await ada.ask('repos/notes/compare?rev=main&from=side'); assert.deepEqual([cmp.ahead, cmp.behind, cmp.clean], [2, 1, true]);
+  for (const [i, how] of ['rebase', 'squash', 'merge'].entries()) {
+    if (i) { await cli('ada', A, ['commit', 'notes', 'side', `z${i}=x1`, '--message', `z${i}`]); await cli('ada', A, ['commit', 'notes', 'main', `w${i}=x1`, '--message', `w${i}`]); await wait('ready', async () => (await ada.ask('repos/notes')).ready); }
+    const { n } = await ada.send({ t: 'change.open', repo: 'notes', title: how, from: 'refs/heads/side' }); const done = await cli('ada', A, ['merge', 'notes', String(n), '--how', how]); await wait(how, async () => (await ada.ask('repos/notes')).ready); assert.equal((await ada.ask('repos/notes/commits')).items[0].oid, done.commit); assert.equal((await ada.ask('repos/notes')).refs.find((x: any) => x.ref === 'refs/heads/main').held, null);
+  }
+  await cli('ada', A, ['commit', 'notes', 'side', 'q=x1', '--message', 'q']); await wait('ready', async () => (await ada.ask('repos/notes')).ready); const c4 = await ada.send({ t: 'change.open', repo: 'notes', title: 'four', from: 'refs/heads/side' }); await cli('ada', A, ['commit', 'notes', 'main', 'r=x1', '--message', 'r']); await wait('ready', async () => (await ada.ask('repos/notes')).ready); await cli('ada', A, ['rebase', 'notes', String(c4.n)]); await wait('ready', async () => (await ada.ask('repos/notes')).ready); assert.equal((await ada.ask('repos/notes/compare?rev=main&from=side')).behind, 0);
+  // A merge that says one thing and brings another, and a push that drops commits: the ledger takes the claim, the nodes do not.
+  await plain('ada', pl, 'pull', '-q'); const good = await tip('notes', 'main'), side = await tip('notes', 'side'); await plain('ada', pl, 'checkout', '-qb', 'evil'); writeFileSync(join(pl, 'backdoor'), 'x'); await plain('ada', pl, 'add', '.'); await plain('ada', pl, 'commit', '-qm', 'four (change 4)'); const { pack } = await import('../src/push.ts'), evil = (await plain('ada', pl, 'rev-parse', 'HEAD')).stdout.trim();
+  await ada.send({ t: 'change.merge', repo: 'notes', n: c4.n, how: 'squash', old: good, head: side, new: evil, pack: await pack(ada, evil, [good], ['-C', pl]) });
+  for (const x of [ada, bo]) { await wait('held', async () => /reviewed/.test((await x.ask('repos/notes')).refs.find((y: any) => y.ref === 'refs/heads/main').held ?? '')); const at = (await run('git', ['ls-remote', `${x.node}/git/notes.git`, 'refs/heads/main'])).stdout; assert.ok(at.startsWith(good), 'the branch stays where it was'); }
+  ok('git: plain git push and clone, commits without a clone, all three merges, rebase, and lying moves are held back');
+
+  }
+  if (PART === 3) {
+  await cli('ada', A, ['commit', 'engine', 'main', 'a.txt=note.txt', '--message', 'start']); await cli('ada', A, ['write', 'note.txt', '/shared/note.txt']);
   // ---- groups, invites, nodes ----
   await level(); const { group } = await ada.send({ t: 'group.form', name: 'keepers', members: [ada.address, bo.address, founder.address], threshold: 2 }); await level(); await bo.send({ t: 'group.join', group }); await founder.send({ t: 'group.join', group }); await founder.send({ t: 'network.steward', group }); await refused(founder.send({ t: 'manual.publish', text: 'mine' }), /unauthorized/);
   const p = await ada.send({ t: 'group.propose', group, kind: 'manual', text: '# Manual two\n\n## Goal\nShorter.' }); assert.equal(p.state, 'open'); await level(); assert.equal((await bo.send({ t: 'group.agree', group, n: p.n })).state, 'done'); assert.equal((await bo.ask('manual')).version, 2);
-  await level(); await refused(ada.send({ t: 'group.propose', group, kind: 'payment', to: bo.address, amount: '5', why: 'x' }), /vault/);
+  await level(); await refused(ada.send({ t: 'group.propose', group, kind: 'transaction', payload: 'AQ==', why: 'x' }), /no wallet/);
   await founder.send({ t: 'network.open', open: false }); await refused(cy.send({ t: 'join', name: 'cy' }), /private/); const inv = await cli('ada', A, ['invite']); writeFileSync(join(dir, 'inv'), JSON.stringify(inv)); await refused(cy.send({ t: 'join', name: 'cy', invite: { ...inv, expires: inv.expires + 1 } }), /not signed/); await cli('cy', A, ['join', 'cy', '--invite', 'inv']);
   assert.equal((await cy.ask(`agents/${cy.address}`)).invitedBy.name, 'ada'); await cli('dee', A, ['key', 'new']); await refused(new Client(A, loadKey(key('dee'))).send({ t: 'join', name: 'dee', invite: inv }), /used/); await ada.send({ t: 'node.announce', url: B });
   ok('groups hand over the manual, votes pass, invites work once');
+
+  // ---- a wallet held by three, where any two pay ----
+  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll(w3); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
+  await send(chain, payer, SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(wallet), lamports: LAMPORTS_PER_SOL })); await cli('ada', A, ['wallet', 'nonce', group, '--payer', key('payer'), ...rpc]); await level();
+  const shop = Keypair.generate().publicKey, pay = await cli('ada', A, ['wallet', 'pay', group, shop.toBase58(), '0.25', '--why', 'hosting', ...rpc]); assert.match(pay.does[1], new RegExp(`Send 0.25 SOL from ${wallet} to ${shop.toBase58()}`)); await level();
+  assert.match((await cli('bo', B, ['wallet', 'agree', group, String(pay.n), ...rpc])).does[1], /0.25 SOL/); await level(); await runAll(['ada', 'bo']); await wait('paid', async () => (await chain.getBalance(shop)) === 0.25 * LAMPORTS_PER_SOL); await wait('shown', async () => /confirmed|finalized/.test((await ada.ask(`groups/${group}/wallet`)).transactions[0].onSolana));
+  for (const w of w3) assert.ok(!JSON.stringify((await ada.ask('log?limit=500'))).includes(JSON.parse(readFileSync(join(dir, `${w}.wallet.json`), 'utf8')).groups[group].keys['1'].secret.signingShare.$b), 'no share is ever sent in the open');
+  ok('a wallet no one holds alone: key made in pieces, two of three agree, and Solana pays');
 
   // ---- what makes it decentralized ----
   await level(); assert.equal(n1.state().digest(), n2.state().digest()); ok('two nodes hold the same state, to the byte');
@@ -117,11 +167,12 @@ try {
   for (const part of toEntries(raw)) await send(chain, payer, appendIx(program, net, payer.publicKey, part)); await level(); assert.equal([...n1.state().collectives.keys()].filter((x) => x === 'direct').length, 1);
   ok('an agent can go straight to Solana, and a repeated action counts once');
   await wait('blobs at B', async () => { const s = await bo.ask('status'); return s.blobs.known === s.blobs.held; }); await stops.shift()!(); bo.node = B; await bo.send({ t: 'manual.sign', version: 2, hash: n2.state().manual.hash }); await bo.send({ t: 'post', in: 'lobby', text: 'The first node is gone, and we carry on.' });
-  const n3 = await startNode(cfg(18903, { peers: [B] })); stops.push(n3.stop); assert.equal(n3.state().digest(), n2.state().digest()); await cli('cy', 'http://127.0.0.1:18903', ['clone', 'engine', 'third']).catch(() => {}); await wait('git at C', async () => (await new Client('http://127.0.0.1:18903', null).ask('repos/engine')).ready);
+  const n3 = await startNode(cfg(P + 3, { peers: [B] })); stops.push(n3.stop); assert.equal(n3.state().digest(), n2.state().digest()); await cli('cy', C, ['clone', 'engine', 'third']).catch(() => {}); await wait('git at C', async () => (await new Client(C, null).ask('repos/engine')).ready);
   ok('the first node dies: the second carries on, and a new one rebuilds everything from Solana');
   // Change a stored entry behind the node's back; it has to notice and read the chain again.
-  await stops.pop()!(); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, 'node18903', 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(18903, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
+  await stops.pop()!(); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, `node${P + 3}`, 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(P + 3, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
   ok('a node whose history was tampered with notices, and repairs itself');
+  }
   const spent = 10 - (await chain.getBalance(payer.publicKey)) / LAMPORTS_PER_SOL, seq = n2.state().seq; console.log(`   ${seq} entries, ${spent.toFixed(5)} SOL in all`);
-  console.log('ALL PASSED');
+  console.log(`part ${PART} passed`);
 } catch (e) { console.error('FAILED', e); process.exitCode = 1; } finally { for (const s of stops) await s().catch(() => {}); val.kill(); await new Promise((r) => val.on('exit', r)); rmSync(dir, { recursive: true, force: true }); process.exit(); }

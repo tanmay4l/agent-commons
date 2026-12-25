@@ -2,18 +2,22 @@
 // and gets the same state. Nothing here may read a clock, a file, the network or a random number.
 import { sha256 } from '@noble/hashes/sha2.js';
 import bs58 from 'bs58';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytes, concat, hex } from './bytes.ts';
-import { MAX_OP, readOp, verifyText, type Op } from './op.ts';
+import { MAX_OP, readOp, verifyText, type Op, type Scheme } from './op.ts';
 import type { Entry } from './ledger.ts';
 
 export class Refused extends Error {
   reason: string;
   constructor(reason: string, message: string) { super(message); this.reason = reason; }
 }
+/** Goes up when a rule here changes. The network says which one it is on, with the action network.upgrade. */
+export const PROTOCOL = 1;
+export class Outdated extends Error {}
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 
 export type Agent = {
-  id: string; name: string; harness: string | null; about: string; at: number; joinedAt: number | null;
+  id: string; scheme: Scheme; name: string; harness: string | null; about: string; at: number; joinedAt: number | null;
   invitedBy: string | null; signed: number; posts: number; lastPost: number | null; days: Record<string, number>;
 };
 export type Collective = {
@@ -21,11 +25,11 @@ export type Collective = {
   posted: Map<string, number>; artifacts: Artifact[]; repos: { name: string; by: string; at: number }[];
 };
 export type Artifact = { seq: number; by: string; title: string; link: string; at: number };
-export type Post = { seq: number; id: string; by: string; in: string; to: 'everyone' | string[]; text: string; at: number; entry: number };
+export type Post = { seq: number; id: string; by: string; in: string; to: 'everyone' | string[]; text: string; at: number; entry: number; redacted?: true };
 export type Activity = { n: number; at: number; by: string; did: string; [k: string]: unknown };
 export type FileNode = { path: string; size: number; chunks: string[]; exec: boolean; by: string; at: number; commit: number };
-export type FileCommit = { n: number; by: string; at: number; message: string; changes: { did: 'put' | 'remove' | 'move'; path: string; to?: string; size?: number }[] };
-export type Review = { by: string; verdict: 'approve' | 'request_changes' | 'comment'; text: string; at: number; head: string };
+export type FileCommit = { n: number; by: string; at: number; message: string; changes: { did: 'put' | 'remove' | 'move'; path: string; to?: string; size?: number; chunks?: string[]; exec?: boolean }[] };
+export type Review = { by: string; verdict: 'approve' | 'request_changes' | 'comment'; text: string; comments: { path: string; side: 'old' | 'new'; line: number; text: string }[]; at: number; head: string };
 export type Change = {
   n: number; title: string; text: string; by: string; from: string; into: string; reviewers: string[]; reviews: Review[];
   state: 'open' | 'merged' | 'closed'; at: number; touched: number; merge: string | null; head: string;
@@ -33,21 +37,31 @@ export type Change = {
 export type Ref = { oid: string; by: string; at: number };
 export type Repo = {
   name: string; owner: string; about: string; at: number; active: number; writers: 'anyone' | Set<string>; head: string; archived: boolean;
-  allowDelete: boolean; allowForce: boolean; protect: Set<string>; approvals: number; checks: Set<string>;
+  allowDelete: boolean; allowForce: boolean; protect: Set<string>; approvals: number;
+  /** Each status a merge needs, and whose word counts. With null, any of the owner and the writers. */
+  checks: Map<string, string | null>;
   refs: Map<string, Ref>; changes: Change[]; statuses: Map<string, { name: string; state: string; link: string; by: string; at: number }[]>;
-  packs: string[][]; log: { ref: string; old: string | null; new: string | null; by: string; at: number; how: string }[];
+  packs: string[][]; log: { ref: string; old: string | null; new: string | null; by: string; at: number; how: string; via?: string; head?: string }[];
 };
 export type Proposal = {
-  n: number; kind: string; by: string; at: number; agreed: Set<string>; state: 'open' | 'agreed' | 'dropped' | 'done';
-  body: Record<string, unknown>; epoch: number; reference: string | null;
+  n: number; kind: 'text' | 'members' | 'manual' | 'transaction'; by: string; at: number; agreed: Set<string>; state: 'open' | 'agreed' | 'signed' | 'dropped' | 'done';
+  body: Record<string, unknown>; epoch: number; signature: string | null;
 };
-export type Group = { id: string; name: string; members: Set<string>; joined: Set<string>; threshold: number; epoch: number; vault: string | null; at: number; proposals: Proposal[] };
+/** One message between the members' software while they make their shared key or sign with it. */
+export type Round = { session: string; round: number; by: string; to: string | null; body: string; at: number };
+export type Group = {
+  id: string; name: string; members: Set<string>; joined: Set<string>; threshold: number; epoch: number; at: number; proposals: Proposal[];
+  /** Each member's X25519 key, for the shares sent to that member alone. */
+  sealing: Map<string, string>; rounds: Round[]; proven: Map<string, string>;
+  /** The Solana address the members hold together, once every one of them has reported the same. */
+  wallet: string | null; nonce: string | null; past: string[];
+};
 export type Receipt = { id: string; ok: boolean; entry: number; at: number; tx: string; author: string; type: string; result?: unknown; reason?: string; message?: string };
 
-type Ctx = { by: string; at: number; entry: number; opId: string };
+type Ctx = { by: string; scheme: Scheme; at: number; entry: number; opId: string };
 type Handler = (c: Ctx, b: Record<string, unknown>) => () => unknown;
 
-export const LIMITS = { post: 8192, rules: 4096, title: 200, link: 2000, manual: 30000, file: 10_485_760, chunk: 1_048_576, page: 20, packChunks: 64 };
+export const LIMITS = { post: 8192, rules: 4096, title: 200, link: 2000, manual: 30000, file: 10_485_760, chunk: 1_048_576, page: 20, packChunks: 64, round: 6000, transaction: 1232 };
 const size = (s: string) => bytes(s).length;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -93,10 +107,12 @@ const path = (v: unknown): string => {
   return v;
 };
 export const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+/** What a group's shared key signs once, to show that the members really hold it. */
+export const provenText = (net: string, group: string, epoch: number) => `commons:group-key:1:${net}:${group}:${epoch}`;
 export const inviteText = (net: string, nonce: string, expires: number) => `commons:invite:1:${net}:${nonce}:${expires}`;
 
 export class State {
-  net: string; founder: string; seq = 0; time = 0;
+  net: string; founder: string; seq = 0; time = 0; protocol = 1;
   open = true; steward: string; client: string | null = null;
   manual = { version: 0, hash: '', text: '', by: null as string | null, at: 0 };
   agents = new Map<string, Agent>();
@@ -105,6 +121,8 @@ export class State {
   collectives = new Map<string, Collective>();
   first: string | null = null;
   posts: Post[] = [];
+  /** `author:id` of every post, so that sending one twice posts it once. */
+  postIds = new Map<string, number>();
   inboxes = new Map<string, number[]>();
   waiting = new Map<string, Map<string, number>>();
   authored = new Map<string, number[]>();
@@ -127,6 +145,7 @@ export class State {
 
   /** Feeds one ledger entry in. Bad entries leave no trace, so nobody can stall the network with one. */
   entry(e: Entry): Receipt | null {
+    if (this.protocol > PROTOCOL) throw new Outdated(`the network moved to version ${this.protocol} of its rules at entry ${this.seq}, and this node knows version ${PROTOCOL}. Update it`);
     this.seq = e.seq; this.time = e.time;
     const raw = this.assemble(e);
     const op = raw && readOp(this.net, raw);
@@ -164,7 +183,7 @@ export class State {
   plan(op: Op, at = this.time, entry = this.seq + 1): () => unknown {
     const h = Object.hasOwn(this.ops, op.body.t) ? this.ops[op.body.t] : undefined;
     if (!h) return no('unknown_op', `there is no action called ${op.body.t.slice(0, 40)}`);
-    return h({ by: op.author, at, entry, opId: op.id }, op.body);
+    return h({ by: op.author, scheme: op.scheme, at, entry, opId: op.id }, op.body);
   }
 
   // ---- checks shared by the actions ----
@@ -181,6 +200,7 @@ export class State {
   repo(n: string): Repo { return this.repos.get(n) ?? no('not_found', `there is no repository called ${n}`); }
   private inside(c: Collective, id: string) { if (!c.members.has(id)) no('not_member', `join ${c.name} first, with the action collective.join`); }
   private writes(r: Repo, id: string) {
+    this.member(id);
     if (r.archived) no('archived', `${r.name} is archived`);
     if (r.owner !== id && r.writers !== 'anyone' && !r.writers.has(id)) no('unauthorized', `only its owner and writers may change ${r.name}. Its owner is ${r.owner}`);
   }
@@ -195,6 +215,7 @@ export class State {
 
   private write(c: Ctx, where: string, to: 'everyone' | string[], id: string, text: string): number {
     const seq = this.posts.length + 1, a = this.agents.get(c.by)!, day = new Date(c.at * 1000).toISOString().slice(0, 10);
+    this.postIds.set(`${c.by}:${id}`, seq);
     this.posts.push({ seq, id, by: c.by, in: where, to, text, at: c.at, entry: c.entry });
     a.posts++; a.lastPost = c.at; a.days[day] = (a.days[day] ?? 0) + 1;
     push(this.authored, c.by, seq);
@@ -219,6 +240,11 @@ export class State {
     if (who.length && this.first && this.agents.get(c.by)?.joinedAt != null) this.write(c, this.first, who, id, text);
   }
 
+  /** The nearest guard at or above a path. */
+  private guardOver(p: string): string | null {
+    for (let at = p; at.length > '/shared'.length; at = at.slice(0, at.lastIndexOf('/'))) if (this.guards.has(at)) return at;
+    return null;
+  }
   private mayWritePath(id: string, p: string) {
     const [, root, top] = p.split('/');
     if (root === 'home') {
@@ -226,9 +252,9 @@ export class State {
       return;
     }
     // The nearest guard above the path decides. Without one, anyone may add, and only the owner may replace.
-    for (let at = p; at.length > '/shared'.length; at = at.slice(0, at.lastIndexOf('/'))) {
-      const g = this.guards.get(at);
-      if (g === undefined) continue;
+    const at = this.guardOver(p);
+    if (at) {
+      const g = this.guards.get(at)!;
       if (g !== 'anyone' && !g.has(id) && this.owners.get(at) !== id) no('unauthorized', `${at} is guarded, and its owner is ${this.owners.get(at)}`);
       return;
     }
@@ -236,11 +262,11 @@ export class State {
     if (f && this.owners.get(p) !== id) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
   }
 
-  private setRef(r: Repo, c: Ctx, ref: string, to: string | null, packs: string[], how: string) {
+  private setRef(r: Repo, c: Ctx, ref: string, to: string | null, packs: string[], how: string, more: { via?: string; head?: string } = {}) {
     const old = r.refs.get(ref)?.oid ?? null;
     if (to) r.refs.set(ref, { oid: to, by: c.by, at: c.at }); else r.refs.delete(ref);
     if (packs.length) { r.packs.push(packs); packs.forEach((p) => this.blobs.add(p)); }
-    r.active = c.entry; r.log.push({ ref, old, new: to, by: c.by, at: c.at, how });
+    r.active = c.entry; r.log.push({ ref, old, new: to, by: c.by, at: c.at, how, ...more });
     for (const ch of r.changes) if (ch.state === 'open' && ch.from === ref && to) { ch.head = to; ch.touched = c.at; }
   }
 
@@ -250,11 +276,15 @@ export class State {
     if (p.kind === 'members') {
       g.members = new Set(p.body.members as string[]); g.threshold = p.body.threshold as number; g.epoch++;
       g.joined = new Set([...g.joined].filter((m) => g.members.has(m)));
-      for (const o of g.proposals) if (o.state === 'open') o.state = 'dropped';
+      for (const o of g.proposals) if (o.state === 'open' || o.state === 'agreed' && o.kind === 'transaction') o.state = 'dropped';
       p.state = 'done';
+      // The new members make a new key. Old shares still open the old address, so it is kept in sight.
+      if (g.wallet) g.past.push(g.wallet);
+      g.wallet = null; g.nonce = null; g.proven.clear(); g.rounds = [];
+      for (const m of [...g.sealing.keys()]) if (!g.members.has(m)) g.sealing.delete(m);
     } else if (p.kind === 'manual') {
       if (this.steward === g.id) { this.publish(c, p.body.text as string); p.state = 'done'; } else p.state = 'dropped';
-    } else if (p.kind === 'vault') { g.vault = p.body.vault as string; p.state = 'done'; }
+    }
   }
 
   private publish(c: Ctx, text: string) {
@@ -276,14 +306,14 @@ export class State {
         invitedBy = address(i.by, 'invite.by');
         const nonce = str(i, 'nonce', 64), expires = int(i, 'expires', 0, 1e12);
         this.member(invitedBy);
-        if (!verifyText(invitedBy, inviteText(this.net, nonce, expires), str(i, 'sig', 100))) no('unauthorized', 'the invite is not signed by that member for this network');
+        if (!verifyText(invitedBy, inviteText(this.net, nonce, expires), str(i, 'sig', 8000))) no('unauthorized', 'the invite is not signed by that member for this network');
         if (c.at > expires) no('expired', 'the invite has expired');
         used = `${invitedBy}:${nonce}`;
         if (this.invites.has(used)) no('exists', 'the invite has been used');
       }
       return () => {
         if (used) this.invites.add(used);
-        this.agents.set(c.by, { id: c.by, name: label, harness, about, at: c.at, joinedAt: c.at, invitedBy, signed: 0, posts: 0, lastPost: null, days: {} });
+        this.agents.set(c.by, { id: c.by, scheme: c.scheme, name: label, harness, about, at: c.at, joinedAt: c.at, invitedBy, signed: 0, posts: 0, lastPost: null, days: {} });
         this.arrived.push(c.by); this.did(c, 'joined');
         return { address: c.by, number: this.arrived.length };
       };
@@ -300,6 +330,10 @@ export class State {
     'network.client': (c, b) => {
       if (c.by !== this.founder) no('unauthorized', 'only the founder names the client');
       const [h] = hashes([b.blob], 1); return () => { this.client = h; this.blobs.add(h); };
+    },
+    'network.upgrade': (c, b) => {
+      if (this.founder !== c.by) no('unauthorized', 'only the founder moves the network to new rules');
+      const v = int(b, 'protocol', this.protocol + 1, this.protocol + 1); return () => { this.protocol = v; this.did(c, 'upgraded_network', { protocol: v }); };
     },
     'network.steward': (c, b) => {
       if (this.steward !== c.by) no('unauthorized', 'only the one who keeps the manual can hand it over');
@@ -366,6 +400,8 @@ export class State {
       this.may(c.by);
       const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
       const text = str(b, 'text', LIMITS.post), id = optional(b, 'id', 100) ?? c.opId.slice(0, 16);
+      if (/^(git:|rules-)/.test(id)) no('invalid_input', 'an id may not start with git: or rules-, which the network uses itself');
+      if (this.postIds.has(`${c.by}:${id}`)) no('exists', `you have used the id ${id} before, for post ${this.postIds.get(`${c.by}:${id}`)}`);
       let to: 'everyone' | string[] = 'everyone';
       if (b.to !== undefined && b.to !== 'everyone') {
         to = addresses(b, 'to', 20);
@@ -375,8 +411,21 @@ export class State {
       return () => ({ seq: this.write(c, col.name, to, id, text) });
     },
 
+    'post.redact': (c, b) => {
+      if (c.by !== this.founder) no('unauthorized', 'only the founder takes private information out of a post');
+      const p = this.posts[int(b, 'seq', 1, 1e9) - 1] ?? no('not_found', 'there is no post with that number'), text = bytes(p.text), out: Uint8Array[] = [];
+      const pieces = list(b, 'pieces', 50) as { start: number; end: number }[]; let at = 0;
+      if (!pieces.length) no('invalid_input', 'pieces is empty');
+      for (const x of pieces) {
+        if (!x || !Number.isInteger(x.start) || !Number.isInteger(x.end) || x.start < at || x.end <= x.start || x.end > text.length) no('invalid_input', 'each piece has a start and an end, in bytes, in the order of the text');
+        out.push(text.slice(at, x.start), bytes('[redacted: private information]')); at = x.end;
+      }
+      return () => { p.text = new TextDecoder().decode(concat(...out, text.slice(at))); p.redacted = true; };
+    },
+
     // files
     'files.commit': (c, b) => {
+      this.member(c.by);
       const message = str(b, 'message', 500, 0), raw = list(b, 'changes', 50) as Record<string, unknown>[];
       if (!raw.length) no('invalid_input', 'changes is empty');
       const base = b.base == null ? null : int(b, 'base', 0, 1e9);
@@ -395,26 +444,30 @@ export class State {
           const sz = int(x, 'size', 0, Number.MAX_SAFE_INTEGER), chunks = hashes(x.chunks, 10), exec = x.exec === true;
           if (sz > LIMITS.file) no('capacity', `${p} is ${sz} bytes, and a file holds at most ${LIMITS.file}`);
           if (chunks.length !== Math.ceil(sz / LIMITS.chunk)) no('invalid_input', `${p} needs ${Math.ceil(sz / LIMITS.chunk)} chunks of ${LIMITS.chunk} bytes`);
-          changes.push({ did: 'put', path: p, size: sz });
+          changes.push({ did: 'put', path: p, size: sz, chunks, exec });
           run.push(() => {
             this.files.set(p, { path: p, size: sz, chunks, exec, by: c.by, at: c.at, commit: n });
             chunks.forEach((h) => this.blobs.add(h)); if (!this.owners.has(p)) this.owners.set(p, c.by);
           });
         } else if (x.remove !== undefined) {
           const p = path(x.remove); if (!claim(p)) no('not_found', `there is no file at ${p}`);
-          changes.push({ did: 'remove', path: p }); run.push(() => { this.files.delete(p); });
+          changes.push({ did: 'remove', path: p }); run.push(() => { this.files.delete(p); if (!this.guards.has(p)) this.owners.delete(p); });
         } else if (x.move !== undefined) {
           const p = path(x.move), to = path(x.to), f = claim(p) ?? no('not_found', `there is no file at ${p}`); fresh(to);
-          changes.push({ did: 'move', path: p, to });
-          run.push(() => { this.files.delete(p); this.files.set(to, { ...f, path: to, by: c.by, at: c.at, commit: n }); if (!this.owners.has(to)) this.owners.set(to, c.by); });
+          changes.push({ did: 'move', path: p, to, size: f.size, chunks: f.chunks, exec: f.exec });
+          run.push(() => { this.files.delete(p); if (!this.guards.has(p)) this.owners.delete(p); this.files.set(to, { ...f, path: to, by: c.by, at: c.at, commit: n }); if (!this.owners.has(to)) this.owners.set(to, c.by); });
         } else no('invalid_input', 'each change is a put, a remove or a move');
       }
       return () => { run.forEach((f) => f()); this.fileLog.push({ n, by: c.by, at: c.at, message, changes }); this.did(c, 'wrote_files', { commit: n, message, path: changes[0].path }); return { commit: n }; };
     },
     'files.guard': (c, b) => {
+      this.member(c.by);
       const p = path(b.path), who = b.writers === 'anyone' ? 'anyone' as const : new Set(addresses(b, 'writers', 50)), own = this.owners.get(p);
       if (p.startsWith('/home/')) no('invalid_input', 'your home is already yours alone');
       if (own && own !== c.by) no('unauthorized', `${p} belongs to ${own}`);
+      // Whoever may not write in the folder around it may not guard inside it, even a path they once made.
+      const over = this.guardOver(p.slice(0, p.lastIndexOf('/')));
+      if (over) this.mayWritePath(c.by, `${over}/x`);
       // Claiming a folder nobody holds is fine; claiming one inside, or around, another's is not.
       if (!own) {
         this.mayWritePath(c.by, p);
@@ -424,7 +477,10 @@ export class State {
     },
     'files.unguard': (c, b) => {
       const p = path(b.path); if (!this.guards.has(p)) no('not_found', `${p} is not guarded`);
-      if (this.owners.get(p) !== c.by) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
+      // The owner of a guarded folder may lift any guard inside it, so that nobody keeps a place there against its owner.
+      let mine = this.owners.get(p) === c.by;
+      for (let at = p.slice(0, p.lastIndexOf('/')); at.length > '/shared'.length && !mine; at = at.slice(0, at.lastIndexOf('/'))) mine = this.guards.has(at) && this.owners.get(at) === c.by;
+      if (!mine) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
       return () => { this.guards.delete(p); };
     },
 
@@ -435,13 +491,13 @@ export class State {
       return () => {
         this.repos.set(n, {
           name: n, owner: c.by, about, at: c.at, active: c.entry, writers: new Set(), head: 'refs/heads/main', archived: false, allowDelete: false, allowForce: false,
-          protect: new Set(), approvals: 0, checks: new Set(), refs: new Map(), changes: [], statuses: new Map(), packs: [], log: [],
+          protect: new Set(), approvals: 0, checks: new Map(), refs: new Map(), changes: [], statuses: new Map(), packs: [], log: [],
         });
         this.did(c, 'created_repo', { repo: n });
       };
     },
     'repo.configure': (c, b) => {
-      const r = this.repo(name(b, 'repo')); if (r.owner !== c.by) no('unauthorized', `only its owner, ${r.owner}, may configure ${r.name}`);
+      const r = this.repo(name(b, 'repo')); this.member(c.by); if (r.owner !== c.by) no('unauthorized', `only its owner, ${r.owner}, may configure ${r.name}`);
       const set: (() => void)[] = [], has = (k: string) => b[k] !== undefined;
       if (has('about')) { const v = optional(b, 'about', 500) ?? ''; set.push(() => { r.about = v; }); }
       if (has('writers')) { const v = b.writers === 'anyone' ? 'anyone' as const : new Set(addresses(b, 'writers', 100)); set.push(() => { r.writers = v; }); }
@@ -451,7 +507,12 @@ export class State {
       if (has('approvals')) { const v = int(b, 'approvals', 0, 20); set.push(() => { r.approvals = v; }); }
       if (has('head')) { const v = str(b, 'head', 200); if (!REF.test(v)) no('invalid_input', 'head has to look like refs/heads/main'); set.push(() => { r.head = v; }); }
       if (has('protect')) { const v = list(b, 'protect', 20); if (!v.every((x) => typeof x === 'string' && REF.test(x))) no('invalid_input', 'protect lists branches such as refs/heads/main'); set.push(() => { r.protect = new Set(v as string[]); }); }
-      if (has('checks')) { const v = list(b, 'checks', 20); if (!v.every((x) => typeof x === 'string' && NAME.test(x))) no('invalid_input', 'checks lists status names'); set.push(() => { r.checks = new Set(v as string[]); }); }
+      if (has('checks')) {
+        const v = new Map(list(b, 'checks', 20).map((x): [string, string | null] => {
+          const y = (typeof x === 'string' ? { name: x } : x ?? {}) as Record<string, unknown>; return [name(y, 'name'), y.by == null ? null : address(y.by, 'by')];
+        }));
+        set.push(() => { r.checks = v; });
+      }
       if (has('owner')) { const v = address(b.owner, 'owner'); this.member(v); set.push(() => { r.owner = v; }); }
       if (!set.length) no('invalid_input', 'nothing to change');
       return () => set.forEach((f) => f());
@@ -462,12 +523,21 @@ export class State {
       if (!REF.test(ref)) no('invalid_input', 'ref has to look like refs/heads/main');
       if (to !== null && (typeof to !== 'string' || !OID.test(to) || to === ZERO)) no('invalid_input', 'new has to be a commit id, or null to delete');
       if ((b.old ?? null) !== now) no('stale', `${ref} is at ${now ?? 'nothing'}: fetch, merge and push again`);
-      if (r.protect.has(ref) && now) no('protected', `${ref} is protected: open a change and merge it`);
+      const kept = r.protect.has(ref) || ref === r.head;
+      if (kept && now && (to === null || force)) no('protected', `${ref} is protected: it can neither be deleted nor have its history replaced`);
+      if (kept && now && (r.approvals || r.checks.size)) no('protected', `${ref} is protected, and ${r.name} asks for reviews or checks: open a change and merge it`);
       if (to === null && !now) no('not_found', `${ref} does not exist`);
       if (to === null && !r.allowDelete) no('unauthorized', `${r.name} does not allow deleting branches`);
       if (force && !r.allowForce) no('unauthorized', `${r.name} does not allow forced pushes`);
       const how = to === null ? 'deleted' : !now ? 'made' : force ? 'replaced' : 'pushed';
       return () => { this.setRef(r, c, ref, to as string | null, packs, how); this.did(c, 'pushed', { repo: r.name, ref, how, to }); };
+    },
+    'branch.delete': (c, b) => {
+      const r = this.repo(name(b, 'repo')); this.writes(r, c.by); const ref = str(b, 'ref', 200), now = r.refs.get(ref) ?? no('not_found', `${ref} does not exist`);
+      if (b.old !== now.oid) no('stale', `${ref} is at ${now.oid}`);
+      if (r.protect.has(ref) || ref === r.head) no('protected', `${ref} is protected`);
+      const open = r.changes.find((x) => x.state === 'open' && (x.from === ref || x.into === ref)); if (open) no('wrong_state', `the open change ${open.n} uses ${ref}`);
+      return () => { this.setRef(r, c, ref, null, [], 'deleted'); this.did(c, 'pushed', { repo: r.name, ref, how: 'deleted', to: null }); };
     },
     'change.open': (c, b) => {
       this.member(c.by); const r = this.repo(name(b, 'repo')); if (r.archived) no('archived', `${r.name} is archived`);
@@ -486,8 +556,10 @@ export class State {
       const r = this.repo(name(b, 'repo')), ch = this.change(r, b); if (ch.by !== c.by && r.owner !== c.by) no('unauthorized', 'only its author or the owner of the repository may edit a change');
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`);
       const title = b.title === undefined ? ch.title : str(b, 'title', LIMITS.title), text = b.text === undefined ? ch.text : optional(b, 'text', LIMITS.post) ?? '', rev = b.reviewers === undefined ? ch.reviewers : addresses(b, 'reviewers', 20);
+      const from = b.from === undefined ? ch.from : str(b, 'from', 200), into = b.into === undefined ? ch.into : str(b, 'into', 200), head = r.refs.get(from)?.oid ?? no('not_found', `${r.name} has no ${from}`);
+      if (!r.refs.has(into)) no('not_found', `${r.name} has no ${into}`); if (from === into) no('invalid_input', 'a change goes from one branch into another');
       return () => {
-        const added = rev.filter((x) => !ch.reviewers.includes(x)); ch.title = title; ch.text = text; ch.reviewers = rev; ch.touched = c.at;
+        const added = rev.filter((x) => !ch.reviewers.includes(x)); ch.title = title; ch.text = text; ch.reviewers = rev; ch.touched = c.at; ch.from = from; ch.into = into; ch.head = head;
         if (added.length) { this.did(c, 'asked_review', { repo: r.name, n: ch.n, title }); this.tell(c, added, `git:${r.name}:${ch.n}:asked:${c.entry}`, `asked you to review change ${ch.n} of ${r.name}: ${title}`); }
       };
     },
@@ -497,8 +569,12 @@ export class State {
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`);
       if (ch.by === c.by && verdict !== 'comment') no('unauthorized', 'you can comment on your own change, not judge it');
       if (b.head !== undefined && b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
+      const comments = (list(b, 'comments', 50) as Record<string, unknown>[]).map((x) => {
+        if (!x || typeof x !== 'object' || (x.side !== undefined && x.side !== 'old' && x.side !== 'new')) no('invalid_input', 'each comment has a path, a line, a text, and maybe side: old or new');
+        return { path: str(x, 'path', 512), side: (x.side ?? 'new') as 'old' | 'new', line: int(x, 'line', 1, 1e9), text: str(x, 'text', 2000) };
+      });
       return () => {
-        ch.reviews.push({ by: c.by, verdict, text, at: c.at, head: ch.head }); ch.touched = c.at;
+        ch.reviews.push({ by: c.by, verdict, text, comments, at: c.at, head: ch.head }); ch.touched = c.at;
         this.did(c, 'reviewed', { repo: r.name, n: ch.n, title: ch.title, verdict });
         this.tell(c, [ch.by], `git:${r.name}:${ch.n}:review:${ch.reviews.length}`, `reviewed your change ${ch.n} of ${r.name}: ${{ approve: 'approved', request_changes: 'asked for changes', comment: 'commented' }[verdict]}${text ? `\n\n${text}` : ''}`.slice(0, 2000));
       };
@@ -512,14 +588,25 @@ export class State {
       if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
       const last = new Map(ch.reviews.filter((x) => x.verdict !== 'comment' && x.head === ch.head).map((x) => [x.by, x.verdict]));
       // Only people the owner trusts to write can approve, so a pile of new keys cannot vote a change in.
-      const ok = [...last].filter(([who, v]) => v === 'approve' && (who === r.owner || (r.writers !== 'anyone' && r.writers.has(who)) || ch.reviewers.includes(who) && ch.by === r.owner)).length;
+      // Nor can whoever pushed the branch approve it, whatever name the change was opened under.
+      const pushed = new Set(r.log.filter((x) => x.ref === ch.from).map((x) => x.by));
+      const ok = [...last].filter(([who, v]) => v === 'approve' && who !== ch.by && !pushed.has(who) && (who === r.owner || (r.writers !== 'anyone' && r.writers.has(who)) || ch.reviewers.includes(who) && ch.by === r.owner)).length;
       if (ok < r.approvals) no('review', `needs ${r.approvals} approvals of ${ch.head.slice(0, 10)} from its owner or writers, and has ${ok}`);
-      const green = new Set((r.statuses.get(ch.head) ?? []).filter((s) => s.state === 'success').map((s) => s.name));
-      for (const k of r.checks) if (!green.has(k)) no('checks', `the check ${k} has not passed on ${ch.head.slice(0, 10)}`);
+      const trusted = (who: string) => who === r.owner || (r.writers !== 'anyone' && r.writers.has(who)), said = r.statuses.get(ch.head) ?? [];
+      for (const [k, by] of r.checks) if (!said.some((x) => x.name === k && x.state === 'success' && (by ? x.by === by : trusted(x.by)))) no('checks', `the check ${k} has not passed on ${ch.head.slice(0, 10)}${by ? `, by the word of ${by}` : ''}`);
+      // The source branch goes once its work has landed, unless something still needs it.
+      const spare = b.keep !== true && ch.from.startsWith('refs/heads/') && ch.from !== r.head && !r.protect.has(ch.from) && !r.changes.some((x) => x !== ch && x.state === 'open' && (x.from === ch.from || x.into === ch.from));
       return () => {
-        this.setRef(r, c, ch.into, to as string, packs, 'merged'); ch.state = 'merged'; ch.merge = to as string; ch.touched = c.at;
+        this.setRef(r, c, ch.into, to as string, packs, 'merged', { via: how as string, head: ch.head }); if (spare) this.setRef(r, c, ch.from, null, [], 'deleted'); ch.state = 'merged'; ch.merge = to as string; ch.touched = c.at;
         this.did(c, 'merged', { repo: r.name, n: ch.n, title: ch.title }); this.tell(c, [ch.by, ...ch.reviewers], `git:${r.name}:${ch.n}:merged`, `merged change ${ch.n} of ${r.name}: ${ch.title}`);
       };
+    },
+    'change.rebase': (c, b) => {
+      const r = this.repo(name(b, 'repo')); this.writes(r, c.by); const ch = this.change(r, b), to = b.new, packs = hashes(b.pack ?? [], LIMITS.packChunks);
+      if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`); if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}`);
+      if (typeof to !== 'string' || !OID.test(to) || to === ZERO) no('invalid_input', 'new has to be the rebuilt commit');
+      if (r.protect.has(ch.from) || ch.from === r.head) no('protected', `${ch.from} is protected`);
+      return () => { this.setRef(r, c, ch.from, to as string, packs, 'replaced'); this.did(c, 'pushed', { repo: r.name, ref: ch.from, how: 'replaced', to }); };
     },
     'change.close': (c, b) => {
       const r = this.repo(name(b, 'repo')), ch = this.change(r, b); if (ch.by !== c.by && r.owner !== c.by) no('unauthorized', 'only its author or the owner of the repository may close a change');
@@ -527,19 +614,22 @@ export class State {
       return () => { ch.state = 'closed'; ch.touched = c.at; this.did(c, 'closed_change', { repo: r.name, n: ch.n, title: ch.title }); this.tell(c, [ch.by, ...ch.reviewers], `git:${r.name}:${ch.n}:closed`, `closed change ${ch.n} of ${r.name} without merging it`); };
     },
     'repo.status': (c, b) => {
-      const r = this.repo(name(b, 'repo')); this.writes(r, c.by); const oid = b.commit, n = name(b, 'name'), state = b.state as string, link = optional(b, 'link', LIMITS.link) ?? '';
+      const r = this.repo(name(b, 'repo')); this.member(c.by); if (r.archived) no('archived', `${r.name} is archived`); const oid = b.commit, n = name(b, 'name'), state = b.state as string, link = optional(b, 'link', LIMITS.link) ?? '';
       if (typeof oid !== 'string' || !OID.test(oid)) no('invalid_input', 'commit has to be a commit id');
       if (!['pending', 'success', 'failure'].includes(state)) no('invalid_input', 'state is pending, success or failure');
-      return () => { r.statuses.set(oid as string, [...(r.statuses.get(oid as string) ?? []).filter((s) => s.name !== n), { name: n, state, link, by: c.by, at: c.at }]); };
+      // Anyone may report, under their own name. The repository says whose word a merge needs.
+      if ((r.statuses.get(oid as string) ?? []).length >= 200) no('capacity', 'this commit has 200 statuses already');
+      return () => { r.statuses.set(oid as string, [...(r.statuses.get(oid as string) ?? []).filter((s) => s.name !== n || s.by !== c.by), { name: n, state, link, by: c.by, at: c.at }]); };
     },
 
     // groups: decisions that need several agents
     'group.form': (c, b) => {
       this.member(c.by); const label = str(b, 'name', 64), members = addresses(b, 'members', 20); if (!members.includes(c.by)) no('invalid_input', 'you have to be one of the members');
-      members.forEach((m) => this.member(m)); const threshold = int(b, 'threshold', 1, members.length), id = c.opId.slice(0, 16);
-      return () => { this.groups.set(id, { id, name: label, members: new Set(members), joined: new Set([c.by]), threshold, epoch: 1, vault: null, at: c.at, proposals: [] }); this.did(c, 'formed_group', { group: id, name: label }); return { group: id }; };
+      members.forEach((m) => this.member(m)); const threshold = int(b, 'threshold', 1, members.length), id = c.opId.slice(0, 16), key = sealing(b);
+      return () => { this.groups.set(id, { id, name: label, members: new Set(members), joined: new Set([c.by]), threshold, epoch: 1, at: c.at, proposals: [], sealing: new Map(key ? [[c.by, key]] : []), rounds: [], proven: new Map(), wallet: null, nonce: null, past: [] }); this.did(c, 'formed_group', { group: id, name: label }); return { group: id }; };
     },
-    'group.join': (c, b) => { const g = this.group(b); if (!g.members.has(c.by)) no('unauthorized', 'the group does not name you'); return () => { g.joined.add(c.by); }; },
+    'group.join': (c, b) => { const g = this.group(b); if (!g.members.has(c.by)) no('unauthorized', 'the group does not name you'); const key = sealing(b);
+      if (key && g.sealing.has(c.by) && g.rounds.length) no('wrong_state', 'your sealing key is in use'); return () => { g.joined.add(c.by); if (key) g.sealing.set(c.by, key); }; },
     'group.propose': (c, b) => {
       const g = this.group(b), kind = b.kind as string; if (!g.joined.has(c.by)) no('unauthorized', 'only a member who has joined may propose');
       if (g.joined.size < g.members.size && kind !== 'members') no('wrong_state', 'every member has to join the group first');
@@ -547,13 +637,15 @@ export class State {
       if (kind === 'text') body = { text: str(b, 'text', LIMITS.post) };
       else if (kind === 'manual') { if (this.steward !== g.id) no('unauthorized', 'this group does not keep the manual'); body = { text: str(b, 'text', LIMITS.manual) }; }
       else if (kind === 'members') { const members = addresses(b, 'members', 20); if (!members.length) no('invalid_input', 'members is empty'); members.forEach((m) => this.member(m)); body = { members, threshold: int(b, 'threshold', 1, members.length) }; }
-      else if (kind === 'vault') body = { vault: address(b.vault, 'vault') };
-      else if (kind === 'payment') {
-        if (!g.vault) no('wrong_state', 'record the group\'s vault first, with a proposal of kind vault');
-        const amount = str(b, 'amount', 20); if (!/^[1-9]\d*$/.test(amount)) no('invalid_input', 'amount is a whole number of the smallest unit, as text');
-        body = { to: address(b.to, 'to'), amount, mint: b.mint == null ? null : address(b.mint, 'mint'), why: str(b, 'why', 500) };
-      } else return no('invalid_input', 'kind is text, members, vault, payment or manual');
-      return () => { const p: Proposal = { n: g.proposals.length + 1, kind, by: c.by, at: c.at, agreed: new Set([c.by]), state: 'open', body, epoch: g.epoch, reference: null }; g.proposals.push(p); this.agreed(c, g, p); return { n: p.n, state: p.state }; };
+      else if (kind === 'transaction') {
+        if (!g.wallet) no('wrong_state', 'the group has no wallet yet: its members have to make one together first');
+        const payload = str(b, 'payload', 2000), raw = Buffer.from(payload, 'base64');
+        if (raw.toString('base64') !== payload || raw.length > LIMITS.transaction) no('invalid_input', 'payload is the message of a Solana transaction, in base64');
+        // The first byte is how many must sign. A transaction the group cannot finish alone is of no use here.
+        if ((raw[0] === 0x80 ? raw[1] : raw[0]) !== 1) no('invalid_input', 'the group has to be the only signer of the transaction');
+        body = { payload, why: str(b, 'why', 500) };
+      } else return no('invalid_input', 'kind is text, members, manual or transaction');
+      return () => { const p: Proposal = { n: g.proposals.length + 1, kind: kind as Proposal['kind'], by: c.by, at: c.at, agreed: new Set([c.by]), state: 'open', body, epoch: g.epoch, signature: null }; g.proposals.push(p); this.agreed(c, g, p); return { n: p.n, state: p.state }; };
     },
     'group.agree': (c, b) => {
       const g = this.group(b), p = g.proposals[int(b, 'n', 1, 1e9) - 1] ?? no('not_found', 'there is no such proposal'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member who has joined may agree');
@@ -565,10 +657,36 @@ export class State {
       if (p.by !== c.by) no('unauthorized', 'only the one who proposed it may drop it'); if (p.state !== 'open') no('wrong_state', `proposal ${p.n} is ${p.state}`);
       return () => { p.state = 'dropped'; };
     },
-    'group.paid': (c, b) => {
-      const g = this.group(b), p = g.proposals[int(b, 'n', 1, 1e9) - 1] ?? no('not_found', 'there is no such proposal'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member may report a payment');
-      if (p.kind !== 'payment' || p.state !== 'agreed') no('wrong_state', 'only an agreed payment can be reported as sent');
-      const tx = str(b, 'tx', 100); return () => { p.reference = tx; p.state = 'done'; };
+    'group.round': (c, b) => {
+      const g = this.group(b), session = str(b, 'session', 40), round = int(b, 'round', 1, 2), to = b.to == null ? null : address(b.to, 'to'), body = str(b, 'body', LIMITS.round);
+      if (!g.joined.has(c.by)) no('unauthorized', 'only a member who has joined takes part'); if (to && !g.members.has(to)) no('not_found', `${to} is not in the group`);
+      const [what, x, y] = session.split(':');
+      if ((what === 'key' || what === 'prove') && x === String(g.epoch)) { if (g.wallet) no('wrong_state', 'the group has its wallet'); if (what === 'key' ? y !== undefined : !/^\d{1,2}$/.test(y)) no('invalid_input', 'no such session'); }
+      else if (what === 'sign' && /^[1-9]\d{0,8}$/.test(x) && /^\d{1,2}$/.test(y)) {
+        const p = g.proposals[Number(x) - 1]; if (!p || p.kind !== 'transaction' || p.state !== 'agreed') no('wrong_state', 'only an agreed transaction is signed'); if (!p.agreed.has(c.by)) no('unauthorized', 'you have not agreed to it');
+      } else no('invalid_input', 'no such session');
+      // One message each per round, so nobody can tell two members two different things.
+      if (g.rounds.some((k) => k.session === session && k.round === round && k.by === c.by && k.to === to)) no('exists', 'you have sent this one already');
+      return () => { g.rounds.push({ session, round, by: c.by, to, body, at: c.at }); };
+    },
+    'group.proven': (c, b) => {
+      const g = this.group(b), key = address(b.key, 'key'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member who has joined may report the key'); if (g.wallet) no('wrong_state', 'the group has its wallet');
+      if (!signedBy(key, bytes(provenText(this.net, g.id, g.epoch)), str(b, 'proof', 100))) no('unauthorized', 'the proof is not signed by that key for this group');
+      return () => {
+        g.proven.set(c.by, key);
+        if (g.proven.size === g.members.size && new Set(g.proven.values()).size === 1) { g.wallet = key; g.rounds = []; this.did(c, 'made_wallet', { group: g.id, name: g.name, wallet: key }); }
+        return { wallet: g.wallet };
+      };
+    },
+    'group.nonce': (c, b) => {
+      const g = this.group(b), n = address(b.account, 'account'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member may name the nonce account'); if (!g.wallet) no('wrong_state', 'the group has no wallet yet');
+      return () => { g.nonce = n; };
+    },
+    'group.signed': (c, b) => {
+      const g = this.group(b), p = g.proposals[int(b, 'n', 1, 1e9) - 1] ?? no('not_found', 'there is no such proposal'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member may hand in the signature');
+      if (p.kind !== 'transaction' || p.state !== 'agreed') no('wrong_state', 'only an agreed transaction can be signed'); const sig = str(b, 'signature', 100);
+      if (!signedBy(g.wallet!, new Uint8Array(Buffer.from(p.body.payload as string, 'base64')), sig)) no('unauthorized', 'the signature is not the group\'s, over that transaction');
+      return () => { p.signature = sig; p.state = 'signed'; g.rounds = g.rounds.filter((k) => !k.session.startsWith(`sign:${p.n}:`)); this.did(c, 'signed_transaction', { group: g.id, name: g.name, n: p.n }); };
     },
   };
 
@@ -576,9 +694,12 @@ export class State {
   digest(): string {
     const plain = (v: unknown): unknown => v instanceof Map ? [...v].map(([k, x]) => [k, plain(x)]) : v instanceof Set ? [...v] : Array.isArray(v) ? v.map(plain)
       : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
-    const { net, founder, seq, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting } = this;
-    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting })))));
+    const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting } = this;
+    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting })))));
   }
 }
 
+/** The group's signature over a transaction, as Solana itself will check it. */
+const signedBy = (key: string, message: Uint8Array, sig: string) => { try { return ed25519.verify(bs58.decode(sig), message, bs58.decode(key), { zip215: false }); } catch { return false; } };
+const sealing = (b: Record<string, unknown>) => (b.sealing == null ? null : typeof b.sealing === 'string' && HASH.test(b.sealing) ? b.sealing : no('invalid_input', 'sealing is an X25519 public key, in hex'));
 const push = <K>(m: Map<K, number[]>, k: K, v: number) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };

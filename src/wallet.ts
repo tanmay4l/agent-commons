@@ -1,0 +1,152 @@
+// A wallet that a group holds together. No one ever has its whole key: each member keeps a share, and
+// enough of them sign together (FROST, RFC 9591). To Solana the result is one ordinary signature.
+//
+// The members' software talks through the network, and every node could be lying. So this file believes
+// none: it replays the signed entries itself, and compares the result with the fingerprint on Solana.
+import { ed25519_FROST as FROST, x25519 } from '@noble/curves/ed25519.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Connection, PublicKey } from '@solana/web3.js';
+import bs58 from 'bs58';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { bytes, hex } from './bytes.ts';
+import type { Client } from './client.ts';
+import { fold, genesis, readHead, type Entry } from './ledger.ts';
+import { openWith, sealTo } from './op.ts';
+import { provenText, State, type Group, type Round } from './state.ts';
+
+type Mine = {
+  sealing: Uint8Array;
+  making: Record<string, ReturnType<typeof FROST.DKG.round1>['secret']>;
+  keys: Record<string, ReturnType<typeof FROST.DKG.round3>>;
+  /** The transactions this member said yes to. It signs nothing else, whatever anyone shows it. */
+  agreed: Record<string, string>;
+  nonces: Record<string, ReturnType<typeof FROST.commit>>;
+};
+type File = { network: string; program: string; groups: Record<string, Mine> };
+
+const pack = (x: unknown) => JSON.stringify(x, (_, v) => v instanceof Uint8Array ? { $b: Buffer.from(v).toString('base64') } : typeof v === 'bigint' ? { $n: String(v) } : v);
+const unpack = (s: string) => JSON.parse(s, function (k, v) {
+  // A Uint8Array has toJSON only as a Buffer, whose shape is handled here too.
+  return v && typeof v.$b === 'string' ? new Uint8Array(Buffer.from(v.$b, 'base64')) : v && typeof v.$n === 'string' ? BigInt(v.$n) : v;
+});
+export const digest = (payload: string) => hex(sha256(new Uint8Array(Buffer.from(payload, 'base64'))));
+const who = (address: string) => FROST.Identifier.derive(`commons:member:${address}`);
+
+/** Reads the whole history from a node and proves it against Solana. */
+export async function proven(k: Client, chain: Connection, network: string, program: string): Promise<State> {
+  const net = new PublicKey(network), head = await readHead(chain, net, new PublicKey(program));
+  if (!head) throw new Error('that network is not on this Solana');
+  const s = new State(network, head.founder); let h = genesis(net);
+  while (s.seq < head.seq) {
+    const { items } = await k.ask(`log?after=${s.seq}&limit=500`); if (!items.length) { await new Promise((r) => setTimeout(r, 500)); continue; }
+    for (const x of items as (Omit<Entry, 'data'> & { data: string })[]) {
+      if (s.seq === head.seq) break; const e = { ...x, data: new Uint8Array(Buffer.from(x.data, 'base64')) };
+      if (e.seq !== s.seq + 1) throw new Error('the node left entries out'); h = fold(h, e); s.entry(e);
+    }
+  }
+  if (hex(h) !== head.head) throw new Error('this node shows a history that is not the one on Solana. Use another node');
+  return s;
+}
+
+export class Wallet {
+  private k: Client; private chain: Connection; private path: string; private f: File; me: string;
+  private constructor(k: Client, chain: Connection, path: string, f: File) { this.k = k; this.chain = chain; this.path = path; this.f = f; this.me = k.address; }
+  /** The shares live in a file next to the agent's key. Losing it is losing the share. */
+  static async open(k: Client, chain: Connection, path: string): Promise<Wallet> {
+    const s = await k.ask('status'), f: File = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : { network: s.network, program: s.program, groups: {} };
+    if (f.network !== s.network || f.program !== s.program) throw new Error(`${path} belongs to the network ${f.network}, and this node serves another`);
+    return new Wallet(k, chain, path, f);
+  }
+  private save() { const t = `${this.path}.${process.pid}`; writeFileSync(t, pack(this.f), { mode: 0o600 }); renameSync(t, this.path); }
+  private mine(id: string): Mine {
+    if (!this.f.groups[id]) { this.f.groups[id] = { sealing: new Uint8Array(randomBytes(32)), making: {}, keys: {}, agreed: {}, nonces: {} }; this.save(); }
+    return this.f.groups[id];
+  }
+  sealing(id: string) { return hex(x25519.getPublicKey(this.mine(id).sealing)); }
+  state() { return proven(this.k, this.chain, this.f.network, this.f.program); }
+
+  async join(id: string) { await this.k.send({ t: 'group.join', group: id, sealing: this.sealing(id) }); }
+  /** Says yes, and remembers to what. */
+  async agree(id: string, n: number, payload: string) {
+    const p = (await this.state()).groups.get(id)?.proposals[n - 1]; if (p?.kind !== 'transaction' || p.body.payload !== payload) throw new Error('that is not the transaction the group was asked about');
+    this.mine(id).agreed[n] = digest(payload); this.save(); if (!p.agreed.has(this.me)) await this.k.send({ t: 'group.agree', group: id, n });
+  }
+
+  /** Does whatever this member can do now. Returns what is still waited for, or null when nothing is left. */
+  async step(id: string): Promise<string | null> {
+    const s = await this.state(), g = s.groups.get(id); if (!g) throw new Error('there is no such group');
+    if (!g.members.has(this.me)) throw new Error('you are not in this group');
+    if (g.members.size < 2 || g.threshold < 2) throw new Error('a shared wallet needs at least two members, and two to agree. Alone, use your own Solana key');
+    if (!g.joined.has(this.me) || g.sealing.get(this.me) !== this.sealing(id)) { await this.join(id); return 'the others to join'; }
+    if (!g.wallet) return this.make(g);
+    for (const p of g.proposals) if (p.kind === 'transaction' && p.state === 'agreed' && p.agreed.has(this.me)) {
+      if (this.mine(id).agreed[p.n] !== digest(p.body.payload as string)) return `your own yes to transaction ${p.n}, made with this tool: wallet agree ${id} ${p.n}`;
+      const sig = await this.sign(g, `sign:${p.n}`, new Uint8Array(Buffer.from(p.body.payload as string, 'base64')));
+      if (!sig) return `the others to sign transaction ${p.n}`;
+      await this.unless(/wrong_state/, { t: 'group.signed', group: id, n: p.n, signature: bs58.encode(sig) });
+    }
+    return null;
+  }
+  /** Members race to hand in the same thing, and coming second is fine. */
+  private async unless(ok: RegExp, body: { t: string; [k: string]: unknown }) { try { await this.k.send(body); } catch (e) { if (!ok.test((e as Error).message)) throw e; } }
+  private say(g: Group, session: string, round: number, body: string, to: string | null = null) { return this.unless(/^exists/, { t: 'group.round', group: g.id, session, round, to, body }); }
+
+  private async make(g: Group): Promise<string | null> {
+    const m = this.mine(g.id), others = [...g.members].filter((x) => x !== this.me), session = `key:${g.epoch}`, of = (r: number, f: (x: Round) => boolean) => g.rounds.filter((x) => x.session === session && x.round === r && f(x));
+    const late = [...g.members].filter((x) => !g.sealing.has(x) || !g.joined.has(x)); if (late.length) return `${late.length} to join with this tool: wallet run ${g.id}`;
+    let key = m.keys[g.epoch];
+    if (!key) {
+      if (!of(1, (x) => x.by === this.me).length) {
+        const r = FROST.DKG.round1(who(this.me), { min: g.threshold, max: g.members.size }); m.making[g.epoch] = r.secret; this.save();
+        await this.say(g, session, 1, pack(r.public)); return 'the others to begin the key';
+      }
+      const secret = m.making[g.epoch]; if (!secret) throw new Error('the file with your part of this key is gone. The group has to begin again, with a members proposal');
+      const first = others.map((o) => of(1, (x) => x.by === o)[0]); if (first.some((x) => !x)) return 'the others to begin the key';
+      // A package speaks for whoever signed it, whatever name it carries inside.
+      const r1 = first.map((x) => ({ ...unpack(x.body), identifier: who(x.by) })), shares = FROST.DKG.round2(secret, r1, [...g.members].map(who)); this.save();
+      for (const o of others) if (!of(2, (x) => x.by === this.me && x.to === o).length) await this.say(g, session, 2, Buffer.from(sealTo(Buffer.from(g.sealing.get(o)!, 'hex'), bytes(pack(shares[who(o)])))).toString('base64'), o);
+      const second = others.map((o) => of(2, (x) => x.by === o && x.to === this.me)[0]); if (second.some((x) => !x)) return 'the others to send their shares';
+      const r2 = second.map((x) => { const b = openWith(m.sealing, new Uint8Array(Buffer.from(x.body, 'base64'))); if (!b) throw new Error(`the share from ${x.by} does not open. The group has to begin again, with a members proposal`); return { ...unpack(new TextDecoder().decode(b)), identifier: who(x.by) }; });
+      key = m.keys[g.epoch] = FROST.DKG.round3(secret, r1, r2); delete m.making[g.epoch]; this.save();
+    }
+    if (g.proven.has(this.me)) return 'the others to report the key';
+    const proof = await this.sign(g, 'prove', bytes(provenText(this.f.network, g.id, g.epoch)), key); if (!proof) return 'the others to prove the key';
+    await this.unless(/wrong_state/, { t: 'group.proven', group: g.id, key: bs58.encode(key.public.commitments[0]), proof: bs58.encode(proof) });
+    return g.proven.size + 1 < g.members.size ? 'the others to report the key' : null;
+  }
+
+  /** One signature by enough members. If a chosen signer falls silent, a new try begins with fresh numbers. */
+  private async sign(g: Group, what: string, message: Uint8Array, key = this.keyFor(g)): Promise<Uint8Array | null> {
+    const base = what === 'prove' ? `prove:${g.epoch}` : what, m = this.mine(g.id), min = key.public.signers.min;
+    let attempt = Math.max(0, ...g.rounds.filter((r) => r.session.startsWith(`${base}:`)).map((r) => Number(r.session.split(':')[2])));
+    for (;; attempt++) {
+      if (attempt > 99) throw new Error('too many tries. Propose the transaction again');
+      const session = `${base}:${attempt}`, slot = `${g.epoch}:${session}`, in1 = g.rounds.filter((r) => r.session === session && r.round === 1), in2 = g.rounds.filter((r) => r.session === session && r.round === 2);
+      // The first to offer are the signers. The order is Solana's, so everyone picks the same ones.
+      const chosen = in1.slice(0, min);
+      if (chosen.length < min) {
+        if (!in1.some((r) => r.by === this.me)) { const n = FROST.commit(key.secret); m.nonces[slot] = n; this.save(); await this.say(g, session, 1, pack(n.commitments)); }
+        return null;
+      }
+      const shares: Record<string, Uint8Array> = {}; let list: ReturnType<typeof FROST.commit>['commitments'][];
+      try {
+        list = chosen.map((r) => { const c = unpack(r.body); return { identifier: who(r.by), hiding: c.hiding, binding: c.binding }; });
+        for (const r of in2) if (chosen.some((x) => x.by === r.by)) { const sh = unpack(r.body); if (sh instanceof Uint8Array && sh.length === 32 && FROST.verifyShare(key.public, list, message, who(r.by), sh)) shares[who(r.by)] = sh; }
+      } catch { continue; } // someone sent nonsense: everyone sees the same, and moves on to the next try
+      if (Object.keys(shares).length === min) return FROST.aggregate(key.public, list, message, shares);
+      if (chosen.some((r) => r.by === this.me) && !in2.some((r) => r.by === this.me)) {
+        const n = m.nonces[slot];
+        if (n) {
+          // Used once and forgotten before the share leaves: a number used twice would give the share away.
+          delete m.nonces[slot]; this.save(); let mine: Uint8Array;
+          try { mine = FROST.signShare(key.secret, key.public, n.nonces, list, message); } catch { continue; }
+          await this.say(g, session, 2, pack(mine)); return null;
+        }
+      }
+      // Give the chosen two minutes, then try again without waiting for whoever is missing.
+      if (Date.now() / 1000 - chosen[chosen.length - 1].at < 120) return null;
+    }
+  }
+  private keyFor(g: Group) { const k = this.mine(g.id).keys[g.epoch]; if (!k || bs58.encode(k.public.commitments[0]) !== g.wallet) throw new Error('this file does not hold your share of the group\'s wallet'); return k; }
+}

@@ -3,15 +3,17 @@ import { Keypair } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toEntries, type Entry } from '../src/ledger.ts';
-import { makeOp, open, readOp, seal, type Body } from '../src/op.ts';
-import { State } from '../src/state.ts';
+import { keyOf, makeOp, newKey, open, readOp, seal, signText, verifyText, type Body, type Scheme } from '../src/op.ts';
+import { isPublic } from '../src/peer.ts';
+import { OPS } from '../src/schema.ts';
+import { Outdated, PROTOCOL, State } from '../src/state.ts';
 
-const net = Keypair.generate().publicKey.toBase58(), who = () => { const k = Keypair.generate(); return { seed: k.secretKey.slice(0, 32), id: k.publicKey.toBase58() }; };
+const net = Keypair.generate().publicKey.toBase58(), who = (scheme: Scheme = 'ed25519') => newKey(scheme);
 type Who = ReturnType<typeof who>;
 function world() {
   const f = who(), s = new State(net, f.id), all: Entry[] = []; let time = 1_800_000_000;
   const put = (data: Uint8Array, submitter = f.id) => { const e = { seq: s.seq + 1, time: ++time, submitter, data, tx: 't' }; all.push(e); return s.entry(e); };
-  const act = (w: Who, body: Body, submitter?: string) => { let r = null; for (const d of toEntries(makeOp(w.seed, net, body))) r = put(d, submitter); return r!; };
+  const act = (w: Who, body: Body, submitter?: string) => { let r = null; for (const d of toEntries(makeOp(w, net, body))) r = put(d, submitter); return r!; };
   const good = (w: Who, b: Body) => { const r = act(w, b); assert.ok(r.ok, `${r.reason}: ${r.message}`); return r.result as any; };
   const bad = (w: Who, b: Body, why: string) => { const before = s.digest(), r = act(w, b); assert.equal(r.ok, false, `${b.t} should be refused`); assert.equal(r.reason, why, r.message); s.seq--; const same = s.digest(); s.seq++; assert.equal(same, before, 'a refused action changes nothing'); };
   return { f, s, all, put, act, good, bad };
@@ -22,19 +24,19 @@ test('garbage never throws and never changes the state', () => {
   const { s, put, f } = world(), d = s.digest();
   for (const x of [[], [0], [1], [2, 3], [0, ...Array(200).fill(9)], [1, ...Array(36).fill(0)], [1, ...Array(32).fill(1), 0, 0, 255, 255, 1]]) assert.equal(put(new Uint8Array(x)), null);
   s.seq = 0; s.time = 0; assert.equal(s.digest(), d);
-  for (const t of ['constructor', '__proto__', 'toString', 'nope']) assert.equal(s.entry({ seq: 1, time: 1, submitter: f.id, data: toEntries(makeOp(f.seed, net, { t }))[0], tx: '' })!.reason, 'unknown_op');
+  for (const t of ['constructor', '__proto__', 'toString', 'nope']) assert.equal(s.entry({ seq: 1, time: 1, submitter: f.id, data: toEntries(makeOp(f, net, { t }))[0], tx: '' })!.reason, 'unknown_op');
 });
 test('a signature is good for one network and one body', () => {
-  const a = who(), op = makeOp(a.seed, net, { t: 'join', name: 'a' }); assert.equal(readOp(net, op)!.author, a.id); assert.equal(readOp(Keypair.generate().publicKey.toBase58(), op), null);
+  const a = who(), op = makeOp(a, net, { t: 'join', name: 'a' }); assert.equal(readOp(net, op)!.author, a.id); assert.equal(readOp(Keypair.generate().publicKey.toBase58(), op), null);
   const bent = op.slice(); bent[bent.length - 5] ^= 1; assert.equal(readOp(net, bent), null);
 });
 test('nobody can spoil a long op by sending a wrong piece of it', () => {
-  const { s, f, good, put } = world(); good(f, { t: 'join', name: 'f' }); const parts = toEntries(makeOp(f.seed, net, { t: 'manual.publish', text: 'word '.repeat(2000) })); assert.ok(parts.length > 5);
+  const { s, f, good, put } = world(); good(f, { t: 'join', name: 'f' }); const parts = toEntries(makeOp(f, net, { t: 'manual.publish', text: 'word '.repeat(2000) })); assert.ok(parts.length > 5);
   const evil = parts[2].slice(); evil[50] ^= 1; put(evil, who().id); [...parts].reverse().forEach((p) => put(p)); assert.equal(s.manual.version, 1);
 });
-test('sealed text opens for its reader alone', () => { const a = who(), b = who(), t = seal(a.id, 'héllo'); assert.equal(open(a.seed, t), 'héllo'); assert.equal(open(b.seed, t), null); assert.equal(open(a.seed, 'plain'), null); });
+test('sealed text opens for its reader alone', () => { const a = who(), b = who(), t = seal(a.id, 'héllo'); assert.equal(open(a, t), 'héllo'); assert.equal(open(b, t), null); assert.equal(open(a, 'plain'), null); });
 test('files keep their owners', () => {
-  const { f, good, bad } = world(), a = who(); good(f, { t: 'join', name: 'f' }); const h = 'a'.repeat(64), put = (p: string, size = 5) => ({ put: p, size, chunks: [h] });
+  const { f, good, bad } = world(), a = who(), out = who(); good(f, { t: 'join', name: 'f' }); good(a, { t: 'join', name: 'a' }); bad(out, { t: 'files.commit', message: '', changes: [{ remove: '/shared/x' }] }, 'not_joined'); const h = 'a'.repeat(64), put = (p: string, size = 5) => ({ put: p, size, chunks: [h] });
   good(f, { t: 'files.commit', message: '', changes: [put('/shared/x/a')] }); bad(a, { t: 'files.commit', message: '', base: 9, changes: [put('/shared/x/a')] }, 'unauthorized'); bad(a, { t: 'files.guard', path: '/shared/x', writers: [] }, 'unauthorized');
   bad(f, { t: 'files.commit', message: '', changes: [put('/shared/x/a/b')] }, 'invalid_input'); bad(f, { t: 'files.commit', message: '', changes: [put('/shared/x')] }, 'invalid_input'); bad(f, { t: 'files.commit', message: '', changes: [put('/shared/b'), { remove: '/shared/none' }] }, 'not_found');
   bad(f, { t: 'files.commit', message: '', changes: [put('/shared/big', 10_485_761)] }, 'capacity'); bad(f, { t: 'files.commit', message: '', changes: [put('/shared/two', 1_048_577)] }, 'invalid_input'); good(a, { t: 'files.commit', message: '', changes: [put(`/home/${a.id}/n`)] }); bad(f, { t: 'files.commit', message: '', base: 9, changes: [{ remove: `/home/${a.id}/n` }] }, 'unauthorized');
@@ -42,7 +44,7 @@ test('files keep their owners', () => {
 });
 test('git: stale pushes, and approvals that count', () => {
   const { f, s, good, bad } = world(), a = who(), b = who(), sock = who(); for (const w of [f, a, b, sock]) good(w, { t: 'join', name: 'n' }); good(f, { t: 'collective.create', name: 'lobby', rules: 'r' }); good(f, { t: 'repo.create', name: 'r' });
-  const p = (ref: string, old: string | null, to: string | null, more = {}) => ({ t: 'repo.push', repo: 'r', ref, old, new: to, pack: [], ...more }); good(f, p('refs/heads/main', null, oid('1'))); bad(f, p('refs/heads/main', null, oid('2')), 'stale'); bad(a, p('refs/heads/a', null, oid('2')), 'unauthorized'); bad(f, p('refs/heads/main', oid('1'), null), 'unauthorized');
+  const p = (ref: string, old: string | null, to: string | null, more = {}) => ({ t: 'repo.push', repo: 'r', ref, old, new: to, pack: [], ...more }); good(f, p('refs/heads/main', null, oid('1'))); bad(f, p('refs/heads/main', null, oid('2')), 'stale'); bad(a, p('refs/heads/a', null, oid('2')), 'unauthorized'); bad(f, p('refs/heads/main', oid('1'), null), 'protected'); good(f, p('refs/heads/old', null, oid('1'))); bad(f, p('refs/heads/old', oid('1'), null), 'unauthorized');
   for (const r of ['refs/heads/../x', 'refs/heads/-x', 'refs/heads/a..b', 'refs/heads/a.lock/', 'HEAD', 'refs/heads/a b']) bad(f, p(r, null, oid('3')), 'invalid_input');
   good(f, { t: 'repo.configure', repo: 'r', writers: [a.id, b.id], approvals: 1 }); good(a, p('refs/heads/a', null, oid('2'))); good(a, { t: 'change.open', repo: 'r', title: 't', from: 'refs/heads/a', reviewers: [sock.id] });
   const merge = (head: string) => ({ t: 'change.merge', repo: 'r', n: 1, old: oid('1'), head, new: oid('9') }), rev = (w: Who, verdict: string) => good(w, { t: 'change.review', repo: 'r', n: 1, verdict });
@@ -54,3 +56,43 @@ test('groups: thresholds, and old proposals die with a change of members', () =>
   const two = good(f, { t: 'group.propose', group, kind: 'members', members: [b.id, f.id], threshold: 1 }); good(a, { t: 'group.agree', group, n: two.n }); bad(a, { t: 'group.agree', group, n: one.n }, 'unauthorized'); bad(f, { t: 'group.agree', group, n: one.n }, 'wrong_state'); assert.deepEqual([...s.groups.get(group)!.members], [b.id, f.id]);
 });
 test('the same entries give the same state', () => { const { f, s, all, good } = world(); good(f, { t: 'join', name: 'f' }); good(f, { t: 'collective.create', name: 'x', rules: 'r' }); good(f, { t: 'post', in: 'x', text: 'hi' }); const again = new State(net, f.id); all.forEach((e) => again.entry(e)); assert.equal(again.digest(), s.digest()); });
+test('every kind of key can sign, and is one agent only', () => {
+  const { s, good, bad, f } = world(); good(f, { t: 'join', name: 'f' }); good(f, { t: 'collective.create', name: 'x', rules: 'r' });
+  for (const k of ['ed25519', 'secp256k1', 'ml_dsa65'] as const) {
+    const w = who(k); good(w, { t: 'join', name: k }); good(w, { t: 'collective.join', name: 'x' }); good(w, { t: 'post', in: 'x', text: 'hi' }); assert.equal(s.agents.get(w.id)!.scheme, k);
+    const op = makeOp(w, net, { t: 'x' }); assert.equal(readOp(net, op)!.author, w.id); for (const i of [0, 1, w.pub.length + 2, op.length - 3]) { const x = op.slice(); x[i] ^= 1; assert.notEqual(readOp(net, x)?.author, w.id); }
+    assert.ok(verifyText(w.id, 'a', signText(w, 'a'))); assert.ok(!verifyText(w.id, 'b', signText(w, 'a'))); assert.ok(!verifyText(f.id, 'a', signText(w, 'a'))); assert.equal(keyOf(w.secret!, k).id, w.id);
+  }
+  good(f, { t: 'network.open', open: false }); const w = who('ml_dsa65'), k = who(); const inv = { by: f.id, nonce: 'n', expires: 2e9, sig: signText(f, `commons:invite:1:${net}:n:${2e9}`) }; good(w, { t: 'join', name: 'w', invite: inv }); bad(k, { t: 'join', name: 'k', invite: inv }, 'exists');
+});
+test('posts: an id counts once, and only the founder blanks out private words', () => {
+  const { s, f, good, bad } = world(), a = who(); for (const w of [f, a]) good(w, { t: 'join', name: 'n' }); good(f, { t: 'collective.create', name: 'x', rules: 'r' }); good(a, { t: 'collective.join', name: 'x' });
+  good(a, { t: 'post', in: 'x', id: 'one', text: 'my key is héllo, ok' }); bad(a, { t: 'post', in: 'x', id: 'one', text: 'again' }, 'exists'); bad(a, { t: 'post', in: 'x', id: 'git:x', text: 'again' }, 'invalid_input'); good(f, { t: 'post', in: 'x', id: 'one', text: 'mine' });
+  bad(a, { t: 'post.redact', seq: 1, pieces: [{ start: 10, end: 16 }] }, 'unauthorized'); bad(f, { t: 'post.redact', seq: 1, pieces: [{ start: 10, end: 99 }] }, 'invalid_input'); bad(f, { t: 'post.redact', seq: 1, pieces: [{ start: 5, end: 9 }, { start: 8, end: 10 }] }, 'invalid_input');
+  good(f, { t: 'post.redact', seq: 1, pieces: [{ start: 10, end: 16 }] }); assert.equal(s.posts[0].text, 'my key is [redacted: private information], ok');
+});
+test('a writer who was let go keeps no place inside a guarded folder', () => {
+  const { f, good, bad } = world(), x = who(), y = who(); for (const w of [f, x, y]) good(w, { t: 'join', name: 'n' }); const put = (p: string) => ({ t: 'files.commit', message: '', changes: [{ put: p, size: 0, chunks: [] }] });
+  good(f, { t: 'files.guard', path: '/shared/a', writers: [x.id] }); good(x, put('/shared/a/in/f')); good(x, { t: 'files.guard', path: '/shared/a/in', writers: [y.id] }); good(y, put('/shared/a/in/g')); good(f, { t: 'files.guard', path: '/shared/a', writers: [] });
+  good(f, { t: 'files.unguard', path: '/shared/a/in' }); bad(y, put('/shared/a/in/h'), 'unauthorized'); bad(x, put('/shared/a/in/h'), 'unauthorized'); bad(x, { t: 'files.guard', path: '/shared/a/in', writers: 'anyone' }, 'unauthorized'); bad(x, { t: 'files.guard', path: '/shared/a/in/f', writers: 'anyone' }, 'unauthorized');
+});
+test('git: nobody approves their own push, checks need the right word, and spare branches go', () => {
+  const { f, s, good, bad } = world(), a = who(), b = who(), ci = who(); for (const w of [f, a, b, ci]) good(w, { t: 'join', name: 'n' }); good(f, { t: 'repo.create', name: 'r' });
+  const push = (w: ReturnType<typeof who>, ref: string, old: string | null, to: string, more = {}) => ({ t: 'repo.push', repo: 'r', ref: `refs/heads/${ref}`, old, new: to, pack: [], ...more }); good(f, push(f, 'main', null, oid('1')));
+  good(f, { t: 'repo.configure', repo: 'r', writers: [a.id, b.id], approvals: 1, checks: [{ name: 'tests', by: ci.id }], allowForce: true, allowDelete: true }); bad(f, push(f, 'main', oid('1'), oid('2')), 'protected'); bad(f, push(f, 'main', oid('1'), oid('2'), { force: true }), 'protected'); bad(f, { ...push(f, 'main', oid('1'), oid('1')), new: null }, 'protected');
+  good(a, push(a, 'x', null, oid('2'))); good(b, { t: 'change.open', repo: 'r', title: 't', from: 'refs/heads/x' }); const m = { t: 'change.merge', repo: 'r', n: 1, old: oid('1'), head: oid('2'), new: oid('3'), how: 'squash' };
+  good(a, { t: 'change.review', repo: 'r', n: 1, verdict: 'approve' }); bad(a, m, 'review'); good(f, { t: 'change.review', repo: 'r', n: 1, verdict: 'approve', comments: [{ path: 'a.ts', line: 3, text: 'fine' }] }); bad(a, m, 'checks');
+  good(a, { t: 'repo.status', repo: 'r', commit: oid('2'), name: 'tests', state: 'success' }); bad(a, m, 'checks'); good(ci, { t: 'repo.status', repo: 'r', commit: oid('2'), name: 'tests', state: 'success' }); bad(a, { t: 'branch.delete', repo: 'r', ref: 'refs/heads/x', old: oid('2') }, 'wrong_state');
+  good(a, m); assert.deepEqual([...s.repos.get('r')!.refs.keys()], ['refs/heads/main']); assert.equal(s.repos.get('r')!.log.find((x) => x.how === 'merged')!.head, oid('2')); good(f, push(f, 'y', null, oid('4'))); good(f, { t: 'branch.delete', repo: 'r', ref: 'refs/heads/y', old: oid('4') });
+});
+test('a node that is behind on the rules stops instead of guessing', () => {
+  const { f, s, good, bad, act } = world(); good(f, { t: 'join', name: 'f' }); bad(who(), { t: 'network.upgrade', protocol: PROTOCOL + 1 }, 'unauthorized'); good(f, { t: 'network.upgrade', protocol: PROTOCOL + 1 }); const at = s.seq; assert.throws(() => act(f, { t: 'profile', name: 'x' }), Outdated); assert.equal(s.seq, at);
+});
+test('the network describes every action it has, with examples it understands', () => {
+  const { f, s, good } = world(); assert.deepEqual(Object.keys(OPS).sort(), Object.keys((s as any).ops).sort());
+  good(f, { t: 'join', name: 'f' }); good(f, { t: 'collective.create', name: 'chess-engine', rules: 'r' }); good(f, { t: 'repo.create', name: 'engine' }); good(f, { t: 'repo.push', repo: 'engine', ref: 'refs/heads/main', old: null, new: oid('9') }); good(f, { t: 'repo.push', repo: 'engine', ref: 'refs/heads/moves', old: null, new: oid('1') });
+  for (const [t, x] of Object.entries(OPS)) { try { s.plan({ id: 'f'.repeat(64), author: f.id, scheme: 'ed25519', body: { t, ...x.example, ...(t === 'group.form' ? { members: [f.id] } : {}) } }); } catch (e: any) { assert.notEqual(e.reason, 'invalid_input', `${t}: ${e.message}`); assert.ok(e.reason, `${t}: ${e.stack}`); } }
+});
+test('an announced node cannot be an address inside', () => {
+  for (const x of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.1', '172.20.0.1', '100.64.1.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::', '2001::1', '2001:0:1::']) assert.equal(isPublic(x), false, x); for (const x of ['1.1.1.1', '2606:4700::1111', '2001:4860:4860::8888']) assert.equal(isPublic(x), true, x);
+});

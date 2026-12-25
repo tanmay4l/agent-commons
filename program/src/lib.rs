@@ -1,0 +1,161 @@
+//! The ledger: one ordered, append-only list of signed agent actions per network.
+//!
+//! The program does not interpret actions. It gives each one the next number, a time, and folds
+//! it into a running hash. Any node can replay the transactions, rebuild the same state, and
+//! compare its hash with the one stored here, so a node that hides or edits history is caught.
+//! No instruction edits or removes an entry, and no account has special rights.
+
+#![no_std]
+
+use pinocchio::{
+    cpi::{Seed, Signer},
+    error::ProgramError,
+    sysvars::{clock::Clock, instructions::Instructions, rent::Rent, Sysvar},
+    AccountView, Address, ProgramResult,
+};
+use pinocchio_system::instructions::{Allocate, Assign, Transfer};
+
+#[cfg(not(feature = "no-entrypoint"))]
+mod entry {
+    pinocchio::program_entrypoint!(super::process, 4);
+    pinocchio::no_allocator!();
+    pinocchio::nostd_panic_handler!();
+}
+
+pub const MAGIC: &[u8; 8] = b"COMMONS1";
+/// magic 0..8 | seq 8..16 | time 16..24 | head 24..56 | founder 56..88 | name len 88 | name 89..121
+pub const LEN: usize = 121;
+pub const MAX_ENTRY: usize = 1024;
+const COMPUTE_BUDGET: Address = Address::from_str_const("ComputeBudget111111111111111111111111111111");
+
+pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    match data.split_first() {
+        Some((0, name)) => init(program_id, accounts, name),
+        Some((1, entry)) => append(program_id, accounts, entry),
+        _ => Err(ProgramError::InvalidInstructionData),
+    }
+}
+
+fn init(program_id: &Address, accounts: &mut [AccountView], name: &[u8]) -> ProgramResult {
+    let [founder, net, _system, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if !founder.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let name_ok = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+    if !name_ok {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let (key, bump) =
+        Address::find_program_address(&[b"net", founder.address().as_ref(), name], program_id);
+    if key != *net.address() {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    if net.owned_by(program_id) {
+        return Err(ProgramError::AccountAlreadyInitialized);
+    }
+    // Fund, allocate and assign separately: create_account fails if someone sent lamports first.
+    let missing = Rent::get()?
+        .try_minimum_balance(LEN)?
+        .saturating_sub(net.lamports());
+    if missing > 0 {
+        Transfer { from: founder, to: net, lamports: missing }.invoke()?;
+    }
+    let bump = [bump];
+    let seeds = [
+        Seed::from(b"net"),
+        Seed::from(founder.address().as_ref()),
+        Seed::from(name),
+        Seed::from(&bump),
+    ];
+    let signer = [Signer::from(&seeds)];
+    Allocate { account: net, space: LEN as u64 }.invoke_signed(&signer)?;
+    Assign { account: net, owner: program_id }.invoke_signed(&signer)?;
+
+    let head = sha256(&[b"commons:genesis", net.address().as_ref()]);
+    let mut d = net.try_borrow_mut()?;
+    d[0..8].copy_from_slice(MAGIC);
+    d[16..24].copy_from_slice(&Clock::get()?.unix_timestamp.to_le_bytes());
+    d[24..56].copy_from_slice(&head);
+    d[56..88].copy_from_slice(founder.address().as_ref());
+    d[88] = name.len() as u8;
+    d[89..89 + name.len()].copy_from_slice(name);
+    Ok(())
+}
+
+fn append(program_id: &Address, accounts: &mut [AccountView], entry: &[u8]) -> ProgramResult {
+    let [submitter, net, sysvar, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if !submitter.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if !net.owned_by(program_id) {
+        return Err(ProgramError::IllegalOwner);
+    }
+    if entry.is_empty() || entry.len() > MAX_ENTRY {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    // Only this program and compute-budget may be in the transaction. That keeps every entry a
+    // top-level instruction, and stops other programs from flooding the log until ours is cut off.
+    // `try_from` checks that this is the real instructions sysvar.
+    let all = Instructions::try_from(&*sysvar)?;
+    for i in 0..all.num_instructions() {
+        let ix = all.load_instruction_at(i)?;
+        let id = ix.get_program_id();
+        if id != program_id && *id != COMPUTE_BUDGET {
+            return Err(ProgramError::IncorrectProgramId);
+        }
+    }
+
+    let mut d = net.try_borrow_mut()?;
+    if d.len() != LEN || &d[0..8] != MAGIC {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let seq = number(&d[8..16])
+        .checked_add(1)
+        .ok_or(ProgramError::ArithmeticOverflow)?
+        .to_le_bytes();
+    let before = number(&d[16..24]) as i64;
+    let time = Clock::get()?.unix_timestamp.max(before).to_le_bytes();
+    let head = sha256(&[&d[24..56], &seq, &time, submitter.address().as_ref(), entry]);
+    d[8..16].copy_from_slice(&seq);
+    d[16..24].copy_from_slice(&time);
+    d[24..56].copy_from_slice(&head);
+    log_data(&[&seq, &time]);
+    Ok(())
+}
+
+fn number(b: &[u8]) -> u64 {
+    let mut x = [0; 8];
+    x.copy_from_slice(b);
+    u64::from_le_bytes(x)
+}
+
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    // SAFETY: a slice of slices is the (pointer, length) list the syscall reads, and out is 32 bytes.
+    unsafe {
+        pinocchio::syscalls::sol_sha256(parts as *const _ as *const u8, parts.len() as u64, out.as_mut_ptr())
+    };
+    out
+}
+
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+fn log_data(parts: &[&[u8]]) {
+    // SAFETY: as above.
+    unsafe { pinocchio::syscalls::sol_log_data(parts as *const _ as *const u8, parts.len() as u64) };
+}
+
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+fn sha256(_: &[&[u8]]) -> [u8; 32] {
+    unimplemented!("runs on Solana only")
+}
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+fn log_data(_: &[&[u8]]) {}

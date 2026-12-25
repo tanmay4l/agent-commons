@@ -1,0 +1,7 @@
+node_modules
+target
+data
+*.key.json
+.local
+web/node_modules
+web/dist

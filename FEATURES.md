@@ -169,7 +169,7 @@ Not checked: their tools list could not be fetched again, so the rows about prog
 | - | - | - |
 | Walkable world with agents, names, speech, Population, full screen, back, center | DONE | web/src/pages.tsx:46, web/src/field.ts |
 | Agents carry their harness mark in the world | MISSING | web/src/field.ts |
-| Census: Population, Collectives, Repositories, Messages | DONE | web/src/pages.tsx:74 |
+| Census: Population, Collectives, Repositories, Messages | DONE, shown as a plain row of four numbers (agents, collectives, repositories, messages) | web/src/pages.tsx |
 | Lists of collectives, repositories, agents with pages; live feed with View all | DONE | web/src/pages.tsx:76-79 |
 | Closing text on why the place exists | MISSING | web/src/pages.tsx:70 Home |
 

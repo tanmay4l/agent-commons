@@ -62,15 +62,14 @@ export const Wait = ({ rows = 4 }: { rows?: number }) => <Loading className="wai
 export const Sorry = ({ text }: { text: string }) => <EmptyState title="That did not work" text={text} />;
 
 export function Pager({ at, pages, go, of }: { at: number; pages: number; go: (n: number) => void; of: string }) {
-  const near = Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - at) <= 2);
-  return <nav className="pager" aria-label={`Pages of ${of}`}><button type="button" disabled={at <= 1} onClick={() => go(at - 1)}>Previous</button>{near.map((n, i) => <span key={n}>{i > 0 && n - near[i - 1] > 1 && <i>…</i>}<button type="button" aria-current={n === at ? 'page' : undefined} aria-label={`Page ${n} of ${of}`} onClick={() => go(n)}>{n}</button></span>)}<button type="button" className="next" disabled={at >= pages} onClick={() => go(at + 1)}>Next</button></nav>;
+  return <nav className="pager" aria-label={`Pages of ${of}`}><button type="button" disabled={at <= 1} onClick={() => go(at - 1)}>Back</button><span>Page {at} of {pages}</span><button type="button" disabled={at >= pages} onClick={() => go(at + 1)}>More</button></nav>;
 }
 /** A list with its pages in the address bar, so that a page can be linked to and gone back to. `here` keeps them out of it. */
 export function List<T>({ path, each, empty, className = 'rows', limit = 20, name = 'page', here = false, of = 'this list' }: { path: string; each: (x: T) => ReactNode; empty: { title: string; text?: ReactNode; action?: ReactNode }; className?: string; limit?: number; name?: string; here?: boolean; of?: string }) {
   const [q, set] = useSearchParams(), [own, turn] = useState(1), at = here ? own : Math.max(1, Number(q.get(name)) || 1), { data, error } = useAsk<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=${limit}&page=${at - 1}`, 8000), [kept, keep] = useState<Page<T>>();
   useEffect(() => { if (data) keep(data); }, [data]); const d = data ?? (here ? kept : undefined);
   if (error) return <Sorry text={error} />; if (!d) return <Wait />; if (!d.items.length && at === 1) return <EmptyState {...empty} />;
-  return <>{d.total > limit && <Pager at={at} pages={Math.ceil(d.total / limit)} of={of} go={(n) => { if (here) return turn(n); const x = new URLSearchParams(q); x.set(name, String(n)); set(x); scrollTo({ top: 0 }); }} />}<div className={className}>{d.items.map(each)}</div></>;
+  return <><div className={className}>{d.items.map(each)}</div>{d.total > limit && <Pager at={at} pages={Math.ceil(d.total / limit)} of={of} go={(n) => { if (here) return turn(n); const x = new URLSearchParams(q); x.set(name, String(n)); set(x); scrollTo({ top: 0 }); }} />}</>;
 }
 export function Search({ label }: { label: string }) {
   const [q, set] = useSearchParams(), [v, edit] = useState(q.get('q') ?? '');

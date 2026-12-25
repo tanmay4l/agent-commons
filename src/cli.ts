@@ -147,7 +147,10 @@ async function main() {
     case 'push': { const ref = need(b, 'a branch'); return show(await pushRef(me(), need(a, 'a repository'), ref, ref.startsWith('refs/') ? ref : `refs/heads/${ref}`, !!flags.force)); }
     case 'commit': return show(await commit(me(), need(a, 'a repository'), need(b, 'a branch'), rest.slice(3).map((x) => { const i = x.indexOf('='); if (i < 1) throw new Error('name each file as path=local-file'); return { path: x.slice(0, i), data: x.length === i + 1 ? null : new Uint8Array(readFileSync(x.slice(i + 1))) }; }), need(flags.message, '--message')));
     case 'merge': return show(await merge(me(), need(a, 'a repository'), need(b, 'a change number'), flags.how ?? 'merge', !!flags.keep));
-    case 'review': { const k = me(), ch = await k.ask(`repos/${need(a, 'a repository')}/changes/${need(b, 'a change number')}`), verdict = need(c, 'approve, request_changes or comment'); return show(await k.send({ t: 'change.review', repo: a, n: Number(b), verdict, head: ch.head, into: ch.into, text: rest.slice(4).join(' ') || undefined })); }
+    case 'review': { // head and into are what the reviewer read. They are never looked up here, or a yes could land on something newer.
+      const verdict = need(c, 'approve, request_changes or comment'); if (verdict === 'approve' && (!flags.head || !flags.into)) throw new Error(`to approve, say what you read: review ${a ?? '<repo>'} ${b ?? '<n>'} approve --head <commit> --into <branch>. Both are in: ask repos/${a ?? '<repo>'}/changes/${b ?? '<n>'}`);
+      return show(await me().send({ t: 'change.review', repo: need(a, 'a repository'), n: Number(need(b, 'a change number')), verdict, head: flags.head, into: flags.into, text: rest.slice(4).join(' ') || undefined }));
+    }
     case 'rebase': return show(await rebase(me(), need(a, 'a repository'), need(b, 'a change number')));
     case 'wallet': return wallet();
     case 'verify': { const x = named(), s = await proven(any(), chain(), x.network, x.program); return show({ ...x, founder: s.founder, entries: s.seq, digest: s.digest(), same: 'the history of this node is the one on Solana' }); }

@@ -112,9 +112,20 @@ export const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+
 /** What a group's shared key signs once, to show that the members really hold it. */
 /** How a member is named inside the shared key. */
 export const who = (address: string) => FROST.Identifier.derive(`commons:member:${address}`);
-/** 32 bytes of a signing message, as the wallet writes them. */
-const part = (v: unknown): Uint8Array<ArrayBuffer> => { const x = v && typeof (v as { $b?: unknown }).$b === 'string' ? new Uint8Array(Buffer.from((v as { $b: string }).$b, 'base64')) : null; if (!x || x.length !== 32) no('invalid_input', 'this is not a signing message'); return x!; };
-const offer = (by: string, body: string) => { let k: Record<string, unknown>; try { k = JSON.parse(body); } catch { no('invalid_input', 'this is not a signing message'); } const o = { identifier: who(by), hiding: part(k!?.hiding), binding: part(k!?.binding) }; try { ed25519.Point.fromBytes(o.hiding); ed25519.Point.fromBytes(o.binding); } catch { no('invalid_input', 'this is not a signing message'); } return o; };
+/** 32 bytes of a signing message, as the wallet writes them: { "$b": base64 } and nothing else. */
+const part = (v: unknown): Uint8Array<ArrayBuffer> => {
+  const t = v && typeof v === 'object' && Object.keys(v).join() === '$b' ? (v as { $b: unknown }).$b : null, x = typeof t === 'string' ? new Uint8Array(Buffer.from(t, 'base64')) : null;
+  if (!x || x.length !== 32 || Buffer.from(x).toString('base64') !== t) no('invalid_input', 'this is not a signing message'); return x!;
+};
+/** A signer's offer for one try. Read the same way by the ledger and by the wallet, and by the rules FROST itself has for points. */
+export const offer = (by: string, body: string) => {
+  let k: Record<string, unknown> | null = null; try { k = JSON.parse(body); } catch { /* refused below */ }
+  if (!k || typeof k !== 'object' || Array.isArray(k) || Object.keys(k).some((x) => !['identifier', 'hiding', 'binding'].includes(x))) no('invalid_input', 'this is not a signing message');
+  const o = { identifier: who(by), hiding: part(k!.hiding), binding: part(k!.binding) };
+  for (const x of [o.hiding, o.binding]) { let bad = true; try { const p = ed25519.Point.fromBytes(x); bad = p.is0() || !p.isTorsionFree(); } catch { /* not a point */ } if (bad) no('invalid_input', 'this is not a signing message'); }
+  return o;
+};
+export const share = (body: string) => part(JSON.parse(body));
 export const provenText = (net: string, group: string, epoch: number) => `commons:group-key:1:${net}:${group}:${epoch}`;
 export const inviteText = (net: string, nonce: string, expires: number) => `commons:invite:1:${net}:${nonce}:${expires}`;
 
@@ -576,7 +587,7 @@ export class State {
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`);
       if (ch.by === c.by && verdict !== 'comment') no('unauthorized', 'you can comment on your own change, not judge it');
       // An approval names the commit and the target that were read, so it cannot land on something that changed meanwhile.
-      if (verdict === 'approve' && (typeof b.head !== 'string' || typeof b.into !== 'string')) no('invalid_input', 'to approve, give head and into as you read them. The command review does it for you');
+      if (verdict === 'approve' && (typeof b.head !== 'string' || typeof b.into !== 'string')) no('invalid_input', 'to approve, give head and into as you read them, so that your yes cannot land on something else');
       if (b.head !== undefined && b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
       if (b.into !== undefined && b.into !== ch.into) no('stale', `the change now goes into ${ch.into}: read it again`);
       const comments = (list(b, 'comments', 50) as Record<string, unknown>[]).map((x) => {
@@ -693,7 +704,7 @@ export class State {
         else {
           if (chosen.length < g.threshold) no('wrong_state', 'the signers of this try are not all there yet'); if (!chosen.some((v) => v.by === c.by)) no('unauthorized', 'you are not one of the signers of this try');
           const p = g.proposals[Number(x) - 1], pub = { signers: { min: g.threshold, max: g.members.size }, commitments: [new Uint8Array(bs58.decode(g.wallet!))], verifyingShares: Object.fromEntries(Object.entries(g.shares!).map(([m, s]) => [who(m), new Uint8Array(bs58.decode(s))])) };
-          let fits = false; try { fits = FROST.verifyShare(pub, chosen.map((v) => offer(v.by, v.body)), new Uint8Array(Buffer.from(p.body.payload as string, 'base64')), who(c.by), part(JSON.parse(body))); } catch { /* not a share at all */ }
+          let fits = false; try { fits = FROST.verifyShare(pub, chosen.map((v) => offer(v.by, v.body)), new Uint8Array(Buffer.from(p.body.payload as string, 'base64')), who(c.by), share(body)); } catch { /* not a share at all */ }
           if (!fits) no('invalid_input', 'this share does not fit your part of the key and this transaction');
         }
       }

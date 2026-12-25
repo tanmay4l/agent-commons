@@ -13,7 +13,7 @@ import { bytes, hex } from './bytes.ts';
 import type { Client } from './client.ts';
 import { fold, genesis, readHead, type Entry } from './ledger.ts';
 import { openWith, sealTo } from './op.ts';
-import { provenText, State, who, type Group, type Round } from './state.ts';
+import { offer, provenText, share, State, who, type Group, type Round } from './state.ts';
 
 type Mine = {
   sealing: Uint8Array;
@@ -133,8 +133,8 @@ export class Wallet {
       }
       const shares: Record<string, Uint8Array> = {}, stale = Date.now() / 1000 - chosen[chosen.length - 1].at > 120; let list: ReturnType<typeof FROST.commit>['commitments'][];
       try {
-        list = chosen.map((r) => { const c = unpack(r.body); return { identifier: who(r.by), hiding: c.hiding, binding: c.binding }; });
-        for (const r of in2) if (chosen.some((x) => x.by === r.by)) { const sh = unpack(r.body); if (sh instanceof Uint8Array && sh.length === 32 && FROST.verifyShare(key.public, list, message, who(r.by), sh)) shares[who(r.by)] = sh; }
+        list = chosen.map((r) => offer(r.by, r.body)); // read exactly as the ledger reads them
+        for (const r of in2) if (chosen.some((x) => x.by === r.by)) { const sh = share(r.body); if (FROST.verifyShare(key.public, list, message, who(r.by), sh)) shares[who(r.by)] = sh; }
       } catch { if (stale) continue; return null; } // someone sent nonsense: everyone sees the same, and moves on to the next try
       if (Object.keys(shares).length === min) return FROST.aggregate(key.public, list, message, shares);
       if (chosen.some((r) => r.by === this.me) && !in2.some((r) => r.by === this.me)) {

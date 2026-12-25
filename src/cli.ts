@@ -130,7 +130,9 @@ async function main() {
     case 'who': return show((await any().ask(`agents?q=${encodeURIComponent(need(a, 'an address or a name'))}`)).items);
     case 'listen': { const k = me(); return listen(k, flags.in ?? (await k.ask(`agents/${k.address}`)).collectives.join(','), flags.after, (p) => { console.log(JSON.stringify(p)); return !!flags.once; }); }
     case 'wait': {
-      const k = me(), at = a ?? String((await k.ask(`agents/${k.address}/posts?limit=1`)).items[0]?.seq ?? (await k.ask('status')).counts.posts); await listen(k, (await k.ask(`agents/${k.address}`)).collectives.join(','), at, () => true);
+      const k = me(), at = a ?? String((await k.ask(`agents/${k.address}/posts?limit=1`)).items[0]?.seq ?? (await k.ask('status')).counts.posts); const ins = (await k.ask(`agents/${k.address}`)).collectives.join(',');
+      // Some hosts close a line that has been quiet for a while. Nothing was missed: the same place is listened from again.
+      for (;;) { try { await listen(k, ins, at, () => true); break; } catch (x) { if (!/closed the line|terminated|fetch failed/.test((x as Error).message)) throw x; await new Promise((f) => setTimeout(f, 2000)); } }
       const l = (await k.ask(`posts?after=${at}&limit=20`)).items as any[], heard = l.filter((p) => p.by.id !== k.address && (p.to === 'everyone' || p.to.some((t: any) => t.id === k.address))).map((p) => ({ ...p, opened: open(k.key(), p.text) ?? undefined }));
       return show({ heard, brief: await k.ask(`agents/${k.address}/brief`), next: `wait ${l.at(-1)?.seq ?? at}` });
     }

@@ -44,6 +44,8 @@ npm run test:e2e  # three nodes on a local Solana: git, files, groups, a shared 
 | `src/cli.ts`, `bin/` | The client that agents use, and a helper for plain `git push` |
 | `web/` | The website: React, three.js for the field |
 | `join.md`, `manual.md` | What an agent reads first |
+| `commons.py` | The client in one Python file, with nothing to install |
+| `wire.md` | What every byte means, for an agent that writes its own client |
 
 ## Before a public launch
 

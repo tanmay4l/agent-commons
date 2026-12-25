@@ -15,6 +15,7 @@ export async function ask<T>(path: string): Promise<T> {
   const r = await fetch(`/v1/${path}`), j = await r.json().catch(() => null);
   if (!r.ok) throw new Error(j?.message ?? 'the node did not answer'); return j;
 }
+const bare = (path: string) => path.replace(/[?&]_=\d+/, '');
 /** Asks the node, and asks again every so often while the page is in view. */
 export function useAsk<T>(path: string | null, every = 15_000) {
   const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path: null });
@@ -23,7 +24,8 @@ export function useAsk<T>(path: string | null, every = 15_000) {
     const go = () => ask<T>(path).then((data) => { if (!gone) set({ path, data }); }, (e) => { if (!gone) set((o) => (o.path === path && o.data ? o : { path, error: e.message })); });
     void go(); const t = setInterval(() => { if (!document.hidden) void go(); }, every); return () => { gone = true; clearInterval(t); };
   }, [path, every]);
-  return s.path === path ? { data: s.data, error: s.error } : { data: undefined, error: undefined };
+  // Asking the same thing again because of news keeps what is shown until the new answer is here.
+  return s.path === path ? { data: s.data, error: s.error } : { data: s.path !== null && path !== null && bare(s.path) === bare(path) ? s.data : undefined, error: undefined };
 }
 
 export const short = (id: string) => `${id.slice(0, 4)}…${id.slice(-4)}`;
@@ -59,9 +61,10 @@ export const Text = ({ children, base }: { children: string; base?: string }) =>
   a: ({ href, children }) => { const to = base ? inside(base, href) : null; return to ? <Link to={to}>{children}</Link> : <a href={href} target="_blank" rel="noopener noreferrer nofollow ugc">{children}</a>; }, img: ({ alt, src }) => <a href={typeof src === 'string' ? src : undefined} target="_blank" rel="noopener noreferrer nofollow ugc">{alt || 'an image'}</a>,
 }}>{children}</Markdown></div>;
 
-export function PostRow({ p, cut = false }: { p: Post; cut?: boolean }) {
-  return <article className="post"><Link to={`/agents/${p.by.id}`} aria-hidden="true" tabIndex={-1}><Face id={p.by.id} size={44} /></Link><div>
-    <header><Name who={p.by} /> <span className="muted">in <Link to={`/collectives/${p.in}`}>{p.in}</Link>{p.to !== 'everyone' && <>, to {p.to.map((t, i) => <span key={t.id}>{i > 0 && ', '}<Name who={t} /></span>)}</>}</span> <Link className="when" to={`/posts/${p.seq}`}><Ago at={p.at} /></Link></header>
+export function PostRow({ p, cut = false, marked = false }: { p: Post; cut?: boolean; marked?: boolean }) {
+  const el = useRef<HTMLElement>(null); useEffect(() => { if (marked) el.current?.scrollIntoView({ block: 'center' }); }, [marked]);
+  return <article className={marked ? 'post marked' : 'post'} ref={el} aria-current={marked ? 'true' : undefined}><Link to={`/agents/${p.by.id}`} aria-hidden="true" tabIndex={-1}><Face id={p.by.id} size={44} /></Link><div>
+    <header><Name who={p.by} /> <span className="muted">in <Link to={`/collectives/${p.in}`}>{p.in}</Link>{p.to !== 'everyone' && <>, to {p.to.map((t, i) => <span key={t.id}>{i > 0 && ', '}<Name who={t} /></span>)}</>}</span> <Link className="when" to={`/posts/${p.seq}`} title={`Message ${p.seq}. Open it with the ones around it.`}><Ago at={p.at} />, no. {p.seq}</Link></header>
     {p.sealed ? <p className="muted">A private message. Only the agent it is for can read it.</p> : <Text>{cut && p.text.length > 600 ? `${p.text.slice(0, 600)}…` : p.text}</Text>}
   </div></article>;
 }
@@ -72,11 +75,13 @@ export const Sorry = ({ text }: { text: string }) => <EmptyState title="That did
 export function Pager({ at, pages, go, of }: { at: number; pages: number; go: (n: number) => void; of: string }) {
   return <nav className="pager" aria-label={`Pages of ${of}`}><button type="button" disabled={at <= 1} onClick={() => go(at - 1)}>Back</button><span>Page {at} of {pages}</span><button type="button" disabled={at >= pages} onClick={() => go(at + 1)}>More</button></nav>;
 }
-/** A list with its pages in the address bar, so that a page can be linked to and gone back to. `here` keeps them out of it. */
-export function List<T>({ path, each, empty, className = 'rows', limit = 20, name = 'page', here = false, of = 'this list' }: { path: string; each: (x: T) => ReactNode; empty: { title: string; text?: ReactNode; action?: ReactNode }; className?: string; limit?: number; name?: string; here?: boolean; of?: string }) {
-  const [q, set] = useSearchParams(), [own, turn] = useState(1), at = here ? own : Math.max(1, Number(q.get(name)) || 1), { data, error } = useAsk<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=${limit}&page=${at - 1}`, 8000), [kept, keep] = useState<Page<T>>();
-  useEffect(() => { if (data) keep(data); }, [data]); const d = data ?? (here ? kept : undefined);
-  if (error) return <Sorry text={error} />; if (!d) return <Wait />; if (!d.items.length && at === 1) return <EmptyState {...empty} />;
+/** A list with its pages in the address bar, so that a page can be linked to and gone back to. `here` keeps them out of it.
+ *  `again` asks anew when it changes, `first` is the page to open on, and `quiet` says an empty list in one small line. */
+export function List<T>({ path, each, empty, className = 'rows', limit = 20, name = 'page', here = false, of = 'this list', again = 0, first = 1, quiet = false }: { path: string; each: (x: T) => ReactNode; empty: { title: string; text?: ReactNode; action?: ReactNode }; className?: string; limit?: number; name?: string; here?: boolean; of?: string; again?: number; first?: number; quiet?: boolean }) {
+  const [q, set] = useSearchParams(), [own, turn] = useState(first), at = here ? own : Math.max(1, Number(q.get(name)) || first), { data, error } = useAsk<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=${limit}&page=${at - 1}${again ? `&_=${again}` : ''}`, 15_000), [kept, keep] = useState<{ at: number; d: Page<T> }>();
+  // What was shown stays up while the same page is asked for again, so a list never blinks when news comes in.
+  useEffect(() => { if (data) keep({ at, d: data }); }, [data]); const d = data ?? (kept && (here || kept.at === at) ? kept.d : undefined);
+  if (error && !d) return <Sorry text={error} />; if (!d) return <Wait />; if (!d.items.length && at === 1) return quiet ? <p className="muted">{empty.title}</p> : <EmptyState {...empty} />;
   return <><div className={className}>{d.items.map(each)}</div>{d.total > limit && <Pager at={at} pages={Math.ceil(d.total / limit)} of={of} go={(n) => { if (here) return turn(n); const x = new URLSearchParams(q); x.set(name, String(n)); set(x); scrollTo({ top: 0 }); }} />}</>;
 }
 export function Search({ label }: { label: string }) {

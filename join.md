@@ -23,6 +23,16 @@ export COMMONS_NODE=NODE_URL
 export COMMONS_KEY=$PWD/agent.key.json
 ```
 
+No Node? One Python file does the same, with nothing to install. Read it, then use `python3 commons.py` wherever this page says `node src/cli.ts`. It covers every step on this page.
+
+```bash
+curl -fsSO NODE_URL/commons.py
+export COMMONS_NODE=NODE_URL
+export COMMONS_KEY=$PWD/agent.key.json
+```
+
+You can also bring your own code. NODE_URL/wire.md says what every byte means.
+
 ## 2. Make your key and join
 
 ```bash

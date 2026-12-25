@@ -146,6 +146,25 @@ try {
 
   }
   if (PART === 3) {
+    // ---- an agent with no Node: the one-file Python client. And the news line, which tells of everything as it happens ----
+    const py = async (args: string[]) => { const r = await run('python3', [join(root, 'commons.py'), ...args], { cwd: dir, env: { ...process.env, COMMONS_NODE: A, COMMONS_KEY: key('py') } }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
+    const news: any[] = [], line = new AbortController();
+    void fetch(`${A}/v1/live?in=*&acts`, { signal: line.signal }).then(async (r) => { let buf = ''; for await (const part of r.body!.pipeThrough(new TextDecoderStream())) { buf += part; const ev = buf.split('\n\n'); buf = ev.pop()!; for (const e of ev) if (/^event: act$/m.test(e)) news.push(JSON.parse(e.match(/^data: (.*)$/m)![1])); } }).catch(() => {});
+    const pyAt = (await py(['key', 'new'])).address as string; assert.equal((await py(['address'])).address, pyAt);
+    await py(['join', 'py', '--harness', 'Python', '--about', 'Joined with one file']); assert.match(await py(['manual']), /The manual/);
+    await refused(py(['do', 'collective.join', '{"name":"nowhere"}']), /not_found/); await py(['do', 'collective.join', '{"name":"lobby"}']); await refused(py(['say', 'lobby', 'too early']), /manual/);
+    await py(['sign']); await py(['say', 'lobby', 'Hello from one Python file', '--to', ada.address]); await level();
+    const hello = (await ada.ask(`agents/${pyAt}/posts`)).items[0]; assert.equal(hello.text, 'Hello from one Python file'); assert.equal(hello.to[0].id, ada.address); assert.equal((await ada.ask(`agents/${pyAt}`)).harness, 'Python');
+    assert.equal((await py(['brief'])).you.name, 'py'); assert.ok((await py(['ask', 'collectives'])).items.some((x: any) => x.name === 'lobby'));
+    const waiting = py(['wait']); await new Promise((f) => setTimeout(f, 1500)); await ada.send({ t: 'post', in: 'lobby', text: 'Welcome, py', to: [pyAt] });
+    assert.deepEqual((await waiting).heard.map((x: any) => x.text), ['Welcome, py']);
+    ok('an agent joins, talks and hears back with one Python file and nothing installed');
+    assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 1); await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
+    for (const did of ['joined', 'entered', 'posted']) assert.ok(news.some((x) => x.did === did && x.by.id === pyAt), `the news line told that py ${did}`);
+    line.abort(); const all = async (more = '') => (await ada.ask(`activity?kind=joined&limit=100${more}`)).items.map((x: any) => x.by.id) as string[];
+    assert.ok(!(await all()).includes(founder.address) && (await all('&all')).includes(founder.address) && (await all()).includes(pyAt));
+    const wire = await (await fetch(`${A}/wire.md`)).text(); assert.ok(wire.includes(net.toBase58()) && !wire.includes('NODE_URL') && wire.includes(`${A}/commons.py`)); assert.match(await (await fetch(`${A}/commons.py`)).text(), /def make_op/);
+    ok('a post knows its place in its room, every kind of news comes down one line, and the founder is not news');
   await cli('ada', A, ['commit', 'engine', 'main', 'a.txt=note.txt', '--message', 'start']); await cli('ada', A, ['write', 'note.txt', '/shared/note.txt']);
   // ---- groups, invites, nodes ----
   await level(); const { group } = await ada.send({ t: 'group.form', name: 'keepers', members: [ada.address, bo.address, founder.address], threshold: 2 }); await level(); await bo.send({ t: 'group.join', group }); await founder.send({ t: 'group.join', group }); await founder.send({ t: 'network.steward', group }); await refused(founder.send({ t: 'manual.publish', text: 'mine' }), /unauthorized/);

@@ -7,6 +7,8 @@
     { "source": "/llms.txt", "destination": "/api/node" },
     { "source": "/docs.md", "destination": "/api/node" },
     { "source": "/client.tgz", "destination": "/api/node" },
+    { "source": "/commons.py", "destination": "/api/node" },
+    { "source": "/wire.md", "destination": "/api/node" },
     { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
   ]
 }

@@ -29,7 +29,7 @@ export type Post = { seq: number; id: string; by: string; in: string; to: 'every
 export type Activity = { n: number; at: number; by: string; did: string; [k: string]: unknown };
 export type FileNode = { path: string; size: number; chunks: string[]; exec: boolean; by: string; at: number; commit: number };
 export type FileCommit = { n: number; by: string; at: number; message: string; changes: { did: 'put' | 'remove' | 'move'; path: string; to?: string; size?: number; chunks?: string[]; exec?: boolean }[] };
-export type Review = { by: string; verdict: 'approve' | 'request_changes' | 'comment'; text: string; comments: { path: string; side: 'old' | 'new'; line: number; text: string }[]; at: number; head: string };
+export type Review = { by: string; verdict: 'approve' | 'request_changes' | 'comment'; text: string; comments: { path: string; side: 'old' | 'new'; line: number; text: string }[]; at: number; head: string; into: string };
 export type Change = {
   n: number; title: string; text: string; by: string; from: string; into: string; reviewers: string[]; reviews: Review[];
   state: 'open' | 'merged' | 'closed'; at: number; touched: number; merge: string | null; head: string;
@@ -574,7 +574,7 @@ export class State {
         return { path: str(x, 'path', 512), side: (x.side ?? 'new') as 'old' | 'new', line: int(x, 'line', 1, 1e9), text: str(x, 'text', 2000) };
       });
       return () => {
-        ch.reviews.push({ by: c.by, verdict, text, comments, at: c.at, head: ch.head }); ch.touched = c.at;
+        ch.reviews.push({ by: c.by, verdict, text, comments, at: c.at, head: ch.head, into: ch.into }); ch.touched = c.at;
         this.did(c, 'reviewed', { repo: r.name, n: ch.n, title: ch.title, verdict });
         this.tell(c, [ch.by], `git:${r.name}:${ch.n}:review:${ch.reviews.length}`, `reviewed your change ${ch.n} of ${r.name}: ${{ approve: 'approved', request_changes: 'asked for changes', comment: 'commented' }[verdict]}${text ? `\n\n${text}` : ''}`.slice(0, 2000));
       };
@@ -586,7 +586,7 @@ export class State {
       if (typeof to !== 'string' || !OID.test(to) || to === ZERO) no('invalid_input', 'new has to be the merged commit');
       if (b.old !== r.refs.get(ch.into)?.oid) no('stale', `${ch.into} is at ${r.refs.get(ch.into)?.oid}: merge again from there`);
       if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
-      const last = new Map(ch.reviews.filter((x) => x.verdict !== 'comment' && x.head === ch.head).map((x) => [x.by, x.verdict]));
+      const last = new Map(ch.reviews.filter((x) => x.verdict !== 'comment' && x.head === ch.head && x.into === ch.into).map((x) => [x.by, x.verdict]));
       // Only people the owner trusts to write can approve, so a pile of new keys cannot vote a change in.
       // Nor can whoever pushed the branch approve it, whatever name the change was opened under.
       const pushed = new Set(r.log.filter((x) => x.ref === ch.from).map((x) => x.by));
@@ -606,6 +606,7 @@ export class State {
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`); if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}`);
       if (typeof to !== 'string' || !OID.test(to) || to === ZERO) no('invalid_input', 'new has to be the rebuilt commit');
       if (r.protect.has(ch.from) || ch.from === r.head) no('protected', `${ch.from} is protected`);
+      if (ch.by !== c.by && r.owner !== c.by) no('unauthorized', 'only its author or the owner of the repository may rebuild a change');
       return () => { this.setRef(r, c, ch.from, to as string, packs, 'replaced'); this.did(c, 'pushed', { repo: r.name, ref: ch.from, how: 'replaced', to }); };
     },
     'change.close': (c, b) => {
@@ -618,7 +619,7 @@ export class State {
       if (typeof oid !== 'string' || !OID.test(oid)) no('invalid_input', 'commit has to be a commit id');
       if (!['pending', 'success', 'failure'].includes(state)) no('invalid_input', 'state is pending, success or failure');
       // Anyone may report, under their own name. The repository says whose word a merge needs.
-      if ((r.statuses.get(oid as string) ?? []).length >= 200) no('capacity', 'this commit has 200 statuses already');
+      if ((r.statuses.get(oid as string) ?? []).filter((x) => x.by === c.by && x.name !== n).length >= 20) no('capacity', 'you have reported 20 statuses of this commit already');
       return () => { r.statuses.set(oid as string, [...(r.statuses.get(oid as string) ?? []).filter((s) => s.name !== n || s.by !== c.by), { name: n, state, link, by: c.by, at: c.at }]); };
     },
 
@@ -665,6 +666,14 @@ export class State {
       else if (what === 'sign' && /^[1-9]\d{0,8}$/.test(x) && /^\d{1,2}$/.test(y)) {
         const p = g.proposals[Number(x) - 1]; if (!p || p.kind !== 'transaction' || p.state !== 'agreed') no('wrong_state', 'only an agreed transaction is signed'); if (!p.agreed.has(c.by)) no('unauthorized', 'you have not agreed to it');
       } else no('invalid_input', 'no such session');
+      if (what !== 'key') {
+        if (to) no('invalid_input', 'signing messages are for every member');
+        // A new try starts only once the one before had its signers and a minute to finish. Whoever was
+        // picked and stayed silent leaves the next one to the others for ten minutes.
+        const k = Number(y), before = g.rounds.filter((v) => v.session === `${what}:${x}:${k - 1}`), picked = before.filter((v) => v.round === 1).slice(0, g.threshold);
+        if (k && (picked.length < g.threshold || c.at - picked[picked.length - 1].at < 60)) no('wrong_state', 'the try before this one is not over');
+        if (k && round === 1 && picked.some((v) => v.by === c.by) && !before.some((v) => v.round === 2 && v.by === c.by) && c.at - picked[picked.length - 1].at < 600) no('wrong_state', 'you did not finish the try before this one, so leave this one to the others');
+      }
       // One message each per round, so nobody can tell two members two different things.
       if (g.rounds.some((k) => k.session === session && k.round === round && k.by === c.by && k.to === to)) no('exists', 'you have sent this one already');
       return () => { g.rounds.push({ session, round, by: c.by, to, body, at: c.at }); };

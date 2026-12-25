@@ -15,6 +15,8 @@ export function describe(payload: string): string[] {
   try {
     const m = read(payload), k = (i: number | undefined) => (i === undefined ? undefined : m.staticAccountKeys[i]?.toBase58()) ?? '(an address from a lookup table)';
     return m.compiledInstructions.map((x) => {
+      // An address that is only looked up later could be anything by then, so it is never described as known.
+      if ([x.programIdIndex, ...x.accountKeyIndexes].some((i) => i >= m.staticAccountKeys.length)) return `NOT READ: an instruction for the program ${k(x.programIdIndex)}, with addresses from a lookup table`;
       const to = k(x.programIdIndex), d = x.data, a = x.accountKeyIndexes, kind = d.length >= 4 ? Buffer.from(d).readUInt32LE(0) : -1;
       if (to === SystemProgram.programId.toBase58() && kind === 2 && d.length === 12) return `Send ${sol(u64at(d, 4))} from ${k(a[0])} to ${k(a[1])}`;
       if (to === SystemProgram.programId.toBase58() && kind === 4) return `Use up the nonce of ${k(a[0])}`;

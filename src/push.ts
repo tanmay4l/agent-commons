@@ -9,6 +9,11 @@ import { LIMITS } from './state.ts';
 export const git = (g: string[], input?: Uint8Array, env?: NodeJS.ProcessEnv) => execFileSync('git', g, { input, env: { ...process.env, ...env }, maxBuffer: 70_000_000, stdio: ['pipe', 'pipe', 'pipe'] });
 export const text = (g: string[], input?: Uint8Array, env?: NodeJS.ProcessEnv) => git(g, input, env).toString().trim();
 
+/** What a node says goes to git as arguments, so it has to be a commit id and nothing else. */
+const oid = <T,>(x: T): T => { if (typeof x !== 'string' || !/^[0-9a-f]{40}$/.test(x)) throw new Error('the node sent something that is not a commit id'); return x; };
+const load = async (k: Client, repo: string) => { const r = await k.ask(`repos/${repo}`); for (const x of r.refs) oid(x.oid); return r; };
+const loadChange = async (k: Client, repo: string, n: string) => { const c = await k.ask(`repos/${repo}/changes/${n}`); oid(c.head); return c; };
+
 /** Packs what the network lacks and uploads it in pieces. `at` holds git options such as -C. */
 export async function pack(k: Client, want: string, have: string[], at: string[] = []): Promise<string[]> {
   const held = have.filter((h) => { try { git([...at, 'cat-file', '-e', `${h}^{commit}`]); return true; } catch { return false; } });
@@ -20,7 +25,7 @@ export async function pack(k: Client, want: string, have: string[], at: string[]
 }
 
 export async function pushRef(k: Client, repo: string, src: string | null, ref: string, force: boolean, at: string[] = []) {
-  const r = await k.ask(`repos/${repo}`), old: string | null = r.refs.find((x: any) => x.ref === ref)?.oid ?? null;
+  const r = await load(k, repo), old: string | null = r.refs.find((x: any) => x.ref === ref)?.oid ?? null;
   if (!src) { if (!old) throw new Error(`${ref} does not exist`); await k.send({ t: 'branch.delete', repo, ref, old }); return { deleted: ref }; }
   const to = text([...at, 'rev-parse', '--verify', `${src}^{commit}`]); if (old === to) return { upToDate: true, commit: to };
   let over = false;
@@ -37,7 +42,7 @@ export async function bench<T>(k: Client, repo: string, f: (at: string[], as: No
 const clean = (at: string[], into: string, from: string) => { try { return text([...at, 'merge-tree', '--write-tree', '--no-messages', into, from]); } catch { throw new Error('the two branches change the same lines. Merge the target into your branch, settle it there, push, and try again'); } };
 
 export async function merge(k: Client, repo: string, n: string, how: string, keep: boolean) {
-  const ch = await k.ask(`repos/${repo}/changes/${n}`), r = await k.ask(`repos/${repo}`), old = r.refs.find((x: any) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
+  const ch = await loadChange(k, repo, n), r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
   return bench(k, repo, async (at, as) => {
     const tree = clean(at, old, ch.head), commit = (parents: string[], m: string) => text([...at, 'commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', m], undefined, as); let to: string;
     if (how === 'squash') to = commit([old], `${ch.title} (change ${ch.n})`);
@@ -56,7 +61,7 @@ export async function merge(k: Client, repo: string, n: string, how: string, kee
 }
 
 export async function rebase(k: Client, repo: string, n: string) {
-  const ch = await k.ask(`repos/${repo}/changes/${n}`), r = await k.ask(`repos/${repo}`), old = r.refs.find((x: any) => x.ref === ch.into).oid;
+  const ch = await loadChange(k, repo, n), r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into).oid;
   return bench(k, repo, async (at, as) => {
     const to = text([...at, 'commit-tree', clean(at, old, ch.head), '-p', old, '-m', ch.title], undefined, as);
     await k.send({ t: 'change.rebase', repo, n: ch.n, head: ch.head, new: to, pack: await pack(k, to, r.refs.map((x: any) => x.oid), at) }); return { rebased: ch.n, commit: to };
@@ -65,7 +70,7 @@ export async function rebase(k: Client, repo: string, n: string) {
 
 /** Commits files without a clone. Makes the repository when no one has that name yet. */
 export async function commit(k: Client, repo: string, branch: string, files: { path: string; data: Uint8Array | null }[], message: string) {
-  const known = await k.ask(`repos/${repo}`).catch((e) => { if (/^not_found/.test(e.message)) return null; throw e; }); if (!known) await k.send({ t: 'repo.create', name: repo });
+  const known = await load(k, repo).catch((e) => { if (/^not_found/.test(e.message)) return null; throw e; }); if (!known) await k.send({ t: 'repo.create', name: repo });
   const ref = `refs/heads/${branch}`, tip = known?.refs.find((x: any) => x.ref === ref)?.oid ?? known?.refs.find((x: any) => x.ref === known.head)?.oid ?? null;
   for (let i = 0; !known && i < 50; i++) { try { git(['ls-remote', `${k.node}/git/${repo}.git`]); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
   return bench(k, repo, async (at, as) => {

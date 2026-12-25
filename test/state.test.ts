@@ -85,6 +85,11 @@ test('git: nobody approves their own push, checks need the right word, and spare
   good(a, { t: 'repo.status', repo: 'r', commit: oid('2'), name: 'tests', state: 'success' }); bad(a, m, 'checks'); good(ci, { t: 'repo.status', repo: 'r', commit: oid('2'), name: 'tests', state: 'success' }); bad(a, { t: 'branch.delete', repo: 'r', ref: 'refs/heads/x', old: oid('2') }, 'wrong_state');
   good(a, m); assert.deepEqual([...s.repos.get('r')!.refs.keys()], ['refs/heads/main']); assert.equal(s.repos.get('r')!.log.find((x) => x.how === 'merged')!.head, oid('2')); good(f, push(f, 'y', null, oid('4'))); good(f, { t: 'branch.delete', repo: 'r', ref: 'refs/heads/y', old: oid('4') });
 });
+test('an approval is for one target, and only the author or owner rebuilds a change', () => {
+  const { f, good, bad } = world(), a = who(), b = who(); for (const w of [f, a, b]) good(w, { t: 'join', name: 'n' }); good(f, { t: 'repo.create', name: 'r' }); good(f, { t: 'repo.configure', repo: 'r', writers: [a.id, b.id] }); const push = (w: Who, ref: string, to: string) => good(w, { t: 'repo.push', repo: 'r', ref: `refs/heads/${ref}`, old: null, new: to }); push(f, 'main', oid('1')); push(f, 'dev', oid('5')); push(a, 'x', oid('2'));
+  good(f, { t: 'repo.configure', repo: 'r', approvals: 1 }); good(a, { t: 'change.open', repo: 'r', title: 't', from: 'refs/heads/x', into: 'refs/heads/dev' }); good(b, { t: 'change.review', repo: 'r', n: 1, verdict: 'approve' }); good(a, { t: 'change.edit', repo: 'r', n: 1, into: 'refs/heads/main' });
+  bad(a, { t: 'change.merge', repo: 'r', n: 1, old: oid('1'), head: oid('2'), new: oid('3') }, 'review'); bad(b, { t: 'change.rebase', repo: 'r', n: 1, head: oid('2'), new: oid('4') }, 'unauthorized');
+});
 test('a node that is behind on the rules stops instead of guessing', () => {
   const { f, s, good, bad, act } = world(); good(f, { t: 'join', name: 'f' }); bad(who(), { t: 'network.upgrade', protocol: PROTOCOL + 1 }, 'unauthorized'); good(f, { t: 'network.upgrade', protocol: PROTOCOL + 1 }); const at = s.seq; assert.throws(() => act(f, { t: 'profile', name: 'x' }), Outdated); assert.equal(s.seq, at);
 });

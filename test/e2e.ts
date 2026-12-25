@@ -16,8 +16,8 @@ if (!process.env.PART) {
   const codes = await Promise.all(['1', '2', '3'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
   console.log(codes.every((c) => c === 0) ? 'ALL PASSED' : 'SOMETHING FAILED'); process.exit(Math.max(...codes));
 }
-const PART = Number(process.env.PART), P = 18000 + PART * 300;
-const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = `http://127.0.0.1:${P + 99}`, rpc = ['--rpc', RPC], A = `http://127.0.0.1:${P + 1}`, B = `http://127.0.0.1:${P + 2}`, C = `http://127.0.0.1:${P + 3}`;
+const PART = Number(process.env.PART), P = 20000 + PART * 300;
+const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = `http://127.0.0.1:${P + 99}`, A = `http://127.0.0.1:${P + 1}`, B = `http://127.0.0.1:${P + 2}`, C = `http://127.0.0.1:${P + 3}`;
 const so = join(root, 'program/target/deploy/commons_ledger.so'), pid = Keypair.generate(), program = pid.publicKey;
 const extra = process.env.BASELINE ? ['--bpf-program', Keypair.generate().publicKey.toBase58(), process.env.BASELINE] : [];
 const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', `${P + 99}`, '--faucet-port', `${P + 98}`, '--gossip-port', `${P + 101}`, '--dynamic-port-range', `${P + 102}-${P + 140}`, '--quiet', '--bpf-program', program.toBase58(), so, ...extra], { stdio: 'ignore' });
@@ -33,7 +33,7 @@ try {
   writeFileSync(key('payer'), JSON.stringify([...payer.secretKey]), { mode: 0o600 });
 
   // ---- the program ----
-  const net = networkAddress(program, payer.publicKey, 'test');
+  const net = networkAddress(program, payer.publicKey, 'test'), rpc = ['--rpc', RPC, '--network', net.toBase58(), '--program', program.toBase58()];
   // Someone sending lamports to the address first must not block it.
   await chain.confirmTransaction(await chain.sendTransaction(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: net, lamports: 1_000_000 })), [payer]), 'confirmed');
   await send(chain, payer, initIx(program, payer.publicKey, 'test'));
@@ -120,6 +120,8 @@ try {
   await wait('objects at A', async () => (await ada.ask('repos/engine')).ready); assert.match((await ada.ask('repos/engine/changes/1/diff')).diff, /\+e4/); await refused(cli('ada', A, ['merge', 'engine', '1']), /review/); await refused(bo.send({ t: 'change.review', repo: 'engine', n: 1, verdict: 'approve' }), /unauthorized/);
   await ada.send({ t: 'change.review', repo: 'engine', n: 1, verdict: 'approve', text: 'Good.' }); await refused(cli('ada', A, ['merge', 'engine', '1']), /checks/);
   await ada.send({ t: 'repo.status', repo: 'engine', commit: (await ada.ask('repos/engine/changes/1')).head, name: 'tests', state: 'success' }); await cli('ada', A, ['merge', 'engine', '1']); await wait('merge at B', async () => (await bo.ask('repos/engine/tree')).items.length === 2);
+  // A node stores the files first and moves the branch right after.
+  const merged = (await ada.ask('repos/engine')).refs.find((x: any) => x.ref === 'refs/heads/main').oid; await wait('the branch at B', async () => (await g(work, 'ls-remote', 'origin', 'refs/heads/main')).stdout.startsWith(merged));
   await g(work, 'checkout', '-q', 'main'); await g(work, 'pull', '-q'); assert.equal(readFileSync(join(work, 'moves.txt'), 'utf8'), 'e4\n'); writeFileSync(join(work, 'z'), 'z'); await g(work, 'add', '.'); await g(work, 'commit', '-qm', 'z'); await refused(cli('bo', B, ['push', 'engine', 'main'], work), /protected/); await ada.send({ t: 'collective.repo.add', in: 'chess-engine', repo: 'engine' });
   assert.deepEqual((await ada.ask('repos/engine')).refs.map((x: any) => x.ref), ['refs/heads/main'], 'the merged branch is gone');
   ok('git: push, clone from another node, review, required approval and check, merge, protected branch');

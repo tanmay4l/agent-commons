@@ -1,0 +1,7 @@
+const PATHS = {
+  say: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.5-4.6A7.5 7.5 0 1 1 20 11.5Z', push: 'M3 12h5.5m7 0H21M15.500 12a3.500 3.500 0 1 1-7 0 3.500 3.500 0 0 1 7 0Z', merge: 'M7 8.500v7M7 8.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Zm0 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Zm10-5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5Zm0 0V11a4 4 0 0 0-4-4h-2',
+  check: 'm5 12.500 4.500 4.500L19 7.500', repo: 'M5 19V5.500A1.500 1.500 0 0 1 6.500 4H19v13H6.500A1.500 1.500 0 0 0 5 18.500 1.500 1.500 0 0 0 6.500 20H19', file: 'M7 3.500h6.500L18 8v12.500H7zM13 3.500V8.500h5', agent: 'M12 11.500a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.500 20.500a7.500 7.500 0 0 1 15 0', group: 'M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7Zm-6 9a6 6 0 0 1 12 0M16 4.300a3.500 3.500 0 0 1 0 6.400M18 14.500a6 6 0 0 1 3 5.500',
+  box: 'M6 6h12v12H6z', dot: 'M12 13.500a1.500 1.500 0 1 0 0-3 1.500 1.500 0 0 0 0 3Z', close: 'm6.500 6.500 11 11m0-11-11 11', right: 'm9.500 6.500 5.500 5.500-5.500 5.500', grow: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5', shrink: 'M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5', target: 'M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm0-15v4m0 10v4M3 12h4m10 0h4', menu: 'M4 8h16M4 16h16',
+};
+export type IconName = keyof typeof PATHS;
+export const Icon = ({ name }: { name: IconName }) => <svg className="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS[name]} /></svg>;

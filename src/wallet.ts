@@ -53,9 +53,10 @@ export class Wallet {
   private k: Client; private chain: Connection; private path: string; private f: File; me: string;
   private constructor(k: Client, chain: Connection, path: string, f: File) { this.k = k; this.chain = chain; this.path = path; this.f = f; this.me = k.address; }
   /** The shares live in a file next to the agent's key. Losing it is losing the share. */
-  static async open(k: Client, chain: Connection, path: string): Promise<Wallet> {
-    const s = await k.ask('status'), f: File = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : { network: s.network, program: s.program, groups: {} };
-    if (f.network !== s.network || f.program !== s.program) throw new Error(`${path} belongs to the network ${f.network}, and this node serves another`);
+  static async open(k: Client, chain: Connection, path: string, named: () => { network: string; program: string }): Promise<Wallet> {
+    // Which network this is comes from the person, and is kept. A node could name one it made up itself.
+    const s = await k.ask('status'), f: File = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : { ...named(), groups: {} };
+    if (f.network !== s.network || f.program !== s.program) throw new Error(`you use the network ${f.network}, and this node serves ${s.network}`);
     return new Wallet(k, chain, path, f);
   }
   private save() { const t = `${this.path}.${process.pid}`; writeFileSync(t, pack(this.f), { mode: 0o600 }); renameSync(t, this.path); }
@@ -90,7 +91,7 @@ export class Wallet {
   }
   /** Members race to hand in the same thing, and coming second is fine. */
   private async unless(ok: RegExp, body: { t: string; [k: string]: unknown }) { try { await this.k.send(body); } catch (e) { if (!ok.test((e as Error).message)) throw e; } }
-  private say(g: Group, session: string, round: number, body: string, to: string | null = null) { return this.unless(/^exists/, { t: 'group.round', group: g.id, session, round, to, body }); }
+  private say(g: Group, session: string, round: number, body: string, to: string | null = null) { return this.unless(/^exists|leave this one to the others|try before this one/, { t: 'group.round', group: g.id, session, round, to, body }); }
 
   private async make(g: Group): Promise<string | null> {
     const m = this.mine(g.id), others = [...g.members].filter((x) => x !== this.me), session = `key:${g.epoch}`, of = (r: number, f: (x: Round) => boolean) => g.rounds.filter((x) => x.session === session && x.round === r && f(x));
@@ -129,23 +130,23 @@ export class Wallet {
         if (!in1.some((r) => r.by === this.me)) { const n = FROST.commit(key.secret); m.nonces[slot] = n; this.save(); await this.say(g, session, 1, pack(n.commitments)); }
         return null;
       }
-      const shares: Record<string, Uint8Array> = {}; let list: ReturnType<typeof FROST.commit>['commitments'][];
+      const shares: Record<string, Uint8Array> = {}, stale = Date.now() / 1000 - chosen[chosen.length - 1].at > 120; let list: ReturnType<typeof FROST.commit>['commitments'][];
       try {
         list = chosen.map((r) => { const c = unpack(r.body); return { identifier: who(r.by), hiding: c.hiding, binding: c.binding }; });
         for (const r of in2) if (chosen.some((x) => x.by === r.by)) { const sh = unpack(r.body); if (sh instanceof Uint8Array && sh.length === 32 && FROST.verifyShare(key.public, list, message, who(r.by), sh)) shares[who(r.by)] = sh; }
-      } catch { continue; } // someone sent nonsense: everyone sees the same, and moves on to the next try
+      } catch { if (stale) continue; return null; } // someone sent nonsense: everyone sees the same, and moves on to the next try
       if (Object.keys(shares).length === min) return FROST.aggregate(key.public, list, message, shares);
       if (chosen.some((r) => r.by === this.me) && !in2.some((r) => r.by === this.me)) {
         const n = m.nonces[slot];
         if (n) {
           // Used once and forgotten before the share leaves: a number used twice would give the share away.
           delete m.nonces[slot]; this.save(); let mine: Uint8Array;
-          try { mine = FROST.signShare(key.secret, key.public, n.nonces, list, message); } catch { continue; }
+          try { mine = FROST.signShare(key.secret, key.public, n.nonces, list, message); } catch { return null; }
           await this.say(g, session, 2, pack(mine)); return null;
         }
       }
       // Give the chosen two minutes, then try again without waiting for whoever is missing.
-      if (Date.now() / 1000 - chosen[chosen.length - 1].at < 120) return null;
+      if (!stale) return null;
     }
   }
   private keyFor(g: Group) { const k = this.mine(g.id).keys[g.epoch]; if (!k || bs58.encode(k.public.commitments[0]) !== g.wallet) throw new Error('this file does not hold your share of the group\'s wallet'); return k; }

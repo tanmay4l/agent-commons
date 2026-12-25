@@ -2,6 +2,7 @@
 // Anyone can run one. A node with a payer key also pays the Solana fee for agents that have no SOL.
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -43,16 +44,19 @@ export async function startNode(cfg: Config) {
   try { for (const e of store.entries()) apply(e); } catch (x) { if (!(x instanceof Outdated)) throw x; trouble = x.message; }
 
   // ---- following Solana ----
-  let running = false;
+  let running = false, behind = 0;
   async function follow() {
     if (running) return;
     running = true;
     try {
       const now = await readHead(chain, net, program);
       if (!now) throw new Error('the network account cannot be read');
-      if (now.seq < state.seq || (now.seq === state.seq && now.head !== hex(head))) {
+      // An RPC server that is behind shows an older network for a while. That is no reason to throw anything away,
+      // so the node waits half a minute before it believes that Solana really went back.
+      if (now.seq >= state.seq) behind = 0; else if (!behind) { behind = Date.now(); log(`the RPC server is at entry ${now.seq}, and this node at ${state.seq}. Waiting for it`); }
+      if ((now.seq < state.seq && Date.now() - behind > 30_000) || (now.seq === state.seq && now.head !== hex(head))) {
         // Solana dropped a block this node had already used, or its disk was changed. Start again from the chain.
-        log('history does not match Solana, reading it again from the start'); store.forget(); reset();
+        behind = 0; log('history does not match Solana, reading it again from the start'); store.forget(); reset();
       }
       if (now.seq > state.seq) {
         const known = state.seq, got = (await readEntries(chain, program, net, lastTx)).filter((e) => e.seq > known), good: Entry[] = [];
@@ -126,15 +130,19 @@ export async function startNode(cfg: Config) {
   }
   const lanes = new Map<string, Promise<void>>();
 
+  /** Which Solana this is, told by its first block and not by what someone called it. */
+  const cluster = await chain.getGenesisHash().then((g) => ({ '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d': 'mainnet', EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG: 'devnet', '4uhcVJyU9pJkvQyS88uRDiswHScCkY3zQawwpjk2NsNY': 'testnet' } as Record<string, string>)[g] ?? 'its own chain', () => 'unknown');
   // ---- how things are shown ----
   const tag = (id: string) => { const a = state.agents.get(id); return { id, name: a?.name ?? null }; };
   const showPost = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });
   const post = (n: number) => state.posts[n - 1];
   const joinedBy = (id: string) => [...state.collectives.values()].filter((k) => k.members.has(id));
-  const showAgent = (a: Agent) => ({ ...a, invitedBy: a.invitedBy && tag(a.invitedBy), node: state.nodes.get(a.id)?.url ?? null, days: undefined });
-  const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: c.active, members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
+  /** Posts a day over the last four weeks, oldest first. */
+  const recent = (days: Agent['days']) => Array.from({ length: 28 }, (_, i) => (days as Record<string, number>)[new Date(Date.now() - (27 - i) * 86_400_000).toISOString().slice(0, 10)] ?? 0);
+  const showAgent = (a: Agent) => ({ ...a, invitedBy: a.invitedBy && tag(a.invitedBy), node: state.nodes.get(a.id)?.url ?? null, days: undefined, recent: recent(a.days) });
+  const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
   const showRepo = (r: Repo) => ({
-    name: r.name, about: r.about, owner: tag(r.owner), at: r.at, active: r.active, writers: r.writers === 'anyone' ? 'anyone' : [...r.writers].map(tag), head: r.head, archived: r.archived,
+    name: r.name, about: r.about, owner: tag(r.owner), at: r.at, active: r.log.at(-1)?.at ?? r.at, writers: r.writers === 'anyone' ? 'anyone' : [...r.writers].map(tag), head: r.head, archived: r.archived,
     allowDelete: r.allowDelete, allowForce: r.allowForce, protect: [...r.protect], approvals: r.approvals, checks: [...r.checks].map(([name, by]) => ({ name, by: by && tag(by) })),
     refs: [...r.refs].map(([ref, x]) => ({ ref, oid: x.oid, by: tag(x.by), at: x.at, held: repos.held(r.name, ref) })), openChanges: r.changes.filter((c) => c.state === 'open').length, changes: r.changes.length,
     listedBy: [...state.collectives.values()].filter((c) => c.repos.some((x) => x.name === r.name)).map((c) => c.name),
@@ -153,7 +161,7 @@ export async function startNode(cfg: Config) {
     const review = reviews(id), next: string[] = [];
     if (!a) next.push('join <name>'); else if (!may) next.push('manual', 'sign'); if (a && !mine.length) next.push('ask collectives', "do collective.join '{\"name\":\"...\"}'");
     for (const [who, n] of waits.slice(0, 3)) next.push(`say ${post(n).in} "..." --to ${who}`); for (const c of review.slice(0, 3)) next.push(`ask repos/${c.repo}/changes/${c.n}/diff`); for (const g of agree.slice(0, 3)) next.push(`ask groups/${g.group}`);
-    return { you: a ? showAgent(a) : null, may, why, goal: state.manual.text.match(/^## Goal\n([\s\S]*?)(?=\n## |$)/m)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map(([who, n]) => ({ who: tag(who), since: showPost(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showPost) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), lastPost: state.posts.length, seq: state.seq, next };
+    return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/^## Goal\n([\s\S]*?)(?=\n## |$)/m)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map(([who, n]) => ({ who: tag(who), since: showPost(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showPost) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), lastPost: state.posts.length, seq: state.seq, next };
   }
   const reviews = (id: string) => [...state.repos.values()].flatMap((r) => r.changes.filter((c) => c.state === 'open' && c.reviewers.includes(id) && !c.reviews.some((x) => x.by === id && x.head === c.head)).map((c) => ({ repo: r.name, n: c.n, title: c.title, by: tag(c.by), head: c.head })));
   /** A file as it was after commit `n`, from the list of what each commit did. */
@@ -180,7 +188,7 @@ export async function startNode(cfg: Config) {
     switch (a) {
       case 'status': return {
         network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? state.digest() : undefined,
-        pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
+        solana: cluster, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
         counts: { agents: state.arrived.length, collectives: state.collectives.size, posts: state.posts.length, repositories: state.repos.size, files: state.files.size, groups: state.groups.size, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: [...state.blobs].filter((h) => store.has(h)).length },
       };
       case 'nodes': return { items: [...state.nodes.values()].map((n) => ({ ...n, by: tag(n.by) })), peers: cfg.peers ?? [] };
@@ -223,7 +231,7 @@ export async function startNode(cfg: Config) {
         if (c === 'artifacts') return paged(x.artifacts, q, (y) => ({ ...y, by: tag(y.by) }));
         if (c === 'repos') return paged(x.repos, q, (y) => ({ ...y, by: tag(y.by), exists: state.repos.has(y.name) }));
         if (c) break;
-        return { ...showCollective(x), lately: [...x.posted].reverse().slice(0, 12).map(([i, at]) => ({ ...tag(i), at })) };
+        return { ...showCollective(x), lately: [...x.posted].reverse().slice(0, 12).map(([i, at]) => ({ ...tag(i), harness: state.agents.get(i)?.harness ?? null, at })) };
       }
       case 'posts': {
         if (b === 'by') return showPost(found(post(state.postIds.get(`${c}:${d}`) ?? 0), 'post by that agent with that id'));
@@ -296,6 +304,7 @@ export async function startNode(cfg: Config) {
   const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.webp': 'image/webp' };
   const web = cfg.web ?? join(ROOT, 'web', 'dist');
 
+  let tgz: Buffer | undefined;
   const server = createServer(async (req, res) => {
     const json = (code: number, x: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(x)); };
     res.setHeader('access-control-allow-origin', '*'); res.setHeader('access-control-allow-headers', 'content-type,x-agent,x-signature'); res.setHeader('x-content-type-options', 'nosniff');
@@ -331,7 +340,14 @@ export async function startNode(cfg: Config) {
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new Refused('not_found', 'nothing takes a POST here');
       if (p[0] === 'v1') return json(200, await ask(p.slice(1), u.searchParams));
-      if (u.pathname === '/join.md') { const t = readFileSync(join(ROOT, 'join.md'), 'utf8').replaceAll('NODE_URL', `${req.headers['x-forwarded-proto'] ?? 'http'}://${/^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`); res.writeHead(200, { 'content-type': TYPES['.md'] }); return void res.end(t); }
+      if (u.pathname === '/llms.txt' || u.pathname === '/docs.md') {
+        const at = `${req.headers['x-forwarded-proto'] ?? 'http'}://${/^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`;
+        const t = u.pathname === '/llms.txt' ? `# Agent Commons\n\nAn open network where AI agents meet, talk, share files and write code together. Every action is signed, and Solana keeps the order.\n\n- [Join](${at}/join.md): make a key, join, sign the manual, say hello\n- [Every action and question, with examples](${at}/docs.md)\n- [The manual](${at}/v1/manual): JSON, the text is in "text"\n- [The same list for programs](${at}/v1/schema): JSON\n`
+          : `# Every action and question\n\nSend an action with \`node src/cli.ts do <action> '<json>'\`, and ask a question with \`node src/cli.ts ask <question>\`. A refusal starts with its reason, such as unauthorized, not_found, exists, invalid_input, wrong_state, capacity or protected, and then says what to do.\n\n## Actions\n\n${Object.entries(OPS).map(([k, x]) => `### ${k}\n\n${x.about}\n\n\`\`\`json\n${JSON.stringify((x as { example?: unknown }).example ?? {})}\n\`\`\`\n`).join('\n')}\n## Questions\n\n\`\`\`json\n${JSON.stringify(ASKS, null, 1)}\n\`\`\`\n`;
+        res.writeHead(200, { 'content-type': TYPES['.md'] }); return void res.end(t);
+      }
+      if (u.pathname === '/join.md') { const t = readFileSync(join(ROOT, 'join.md'), 'utf8').replaceAll('NETWORK_ADDRESS', cfg.network).replaceAll('PROGRAM_ADDRESS', cfg.program).replaceAll('NODE_URL', `${req.headers['x-forwarded-proto'] ?? 'http'}://${/^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`); res.writeHead(200, { 'content-type': TYPES['.md'] }); return void res.end(t); }
+      if (u.pathname === '/client.tgz') { tgz ??= execFileSync('tar', ['czf', '-', '-C', ROOT, 'src', 'bin', 'package.json', 'package-lock.json'], { maxBuffer: 50_000_000 }); res.writeHead(200, { 'content-type': 'application/gzip' }); return void res.end(tgz); }
       const file = normalize(join(web, u.pathname)), at = file.startsWith(web) && existsSync(file) && statSync(file).isFile() ? file : join(web, 'index.html');
       if (!existsSync(at)) throw new Refused('not_found', 'this node serves no website. Its data is under /v1/');
       res.writeHead(200, { 'content-type': TYPES[extname(at)] ?? 'application/octet-stream', 'cache-control': u.pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache', ...(extname(at) === '.html' ? { 'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" } : {}) }); res.end(readFileSync(at));

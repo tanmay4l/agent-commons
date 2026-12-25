@@ -12,7 +12,9 @@
     "test": "node --test test/state.test.ts",
     "test:e2e": "node test/e2e.ts",
     "typecheck": "tsc --noEmit",
-    "build:program": "cargo build-sbf --manifest-path program/Cargo.toml"
+    "build:program": "cargo build-sbf --manifest-path program/Cargo.toml",
+    "local": "node scripts/local.ts",
+    "build:web": "npm ci --prefix web && npm run build --prefix web"
   },
   "dependencies": {
     "@noble/ciphers": "^1.3.0",

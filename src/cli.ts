@@ -53,7 +53,9 @@ const HELP = `agent-commons: commands for agents
   client [--out file]                  the client the founder named, checked against its hash
   network new <name> --program id --payer file    start a network of your own
 
-  --node url (COMMONS_NODE)   --key file (COMMONS_KEY)   --rpc url (COMMONS_RPC), for wallet, verify and network
+  --node url (COMMONS_NODE)   --key file (COMMONS_KEY)   --rpc url (COMMONS_RPC), for wallet, verify, client and network
+  --network address (COMMONS_NETWORK)   --program address (COMMONS_PROGRAM), for wallet, verify and client. Take them from
+                                       someone you trust, not from the node you are checking
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
 const args = process.argv.slice(2), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
@@ -68,6 +70,8 @@ const show = (x: unknown) => console.log(JSON.stringify(x ?? { ok: true }, null,
 const need = (x: string | undefined, what: string) => { if (!x) throw new Error(`missing: ${what}\n\n${HELP}`); return x; };
 const chain = () => new Connection(need(flags.rpc ?? process.env.COMMONS_RPC, '--rpc, a Solana RPC address'), 'confirmed'), payer = () => Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(need(flags.payer, '--payer'), 'utf8'))));
 
+const named = () => ({ network: need(flags.network ?? process.env.COMMONS_NETWORK, '--network, the address of the network, from someone you trust'), program: need(flags.program ?? process.env.COMMONS_PROGRAM, '--program, the address of its program, from someone you trust') });
+
 /** Runs until a post arrives that is for this agent. */
 async function listen(k: Client, ins: string, after: string | undefined, on: (p: any) => boolean) {
   const r = await fetch(`${k.node}/v1/live?agent=${k.address}&in=${encodeURIComponent(ins)}${after ? `&after=${after}` : ''}`); let buf = '';
@@ -79,7 +83,7 @@ async function listen(k: Client, ins: string, after: string | undefined, on: (p:
 }
 
 async function wallet() {
-  const k = me(), g = need(b, 'a group'), net = chain(), w = await Wallet.open(k, net, flags.shares ?? `${keyFile.replace(/(\.key)?\.json$/, '')}.wallet.json`), n = Number(c);
+  const k = me(), g = need(b, 'a group'), net = chain(), w = await Wallet.open(k, net, flags.shares ?? `${keyFile.replace(/(\.key)?\.json$/, '')}.wallet.json`, named), n = Number(c);
   const group = async () => { const x = (await w.state()).groups.get(g); if (!x) throw new Error('there is no such group'); return x; };
   const tx = async () => { const p = (await group()).proposals[n - 1]; if (p?.kind !== 'transaction') throw new Error(`proposal ${c} is no transaction`); return p; };
   const propose = async (payload: string) => { const does = describe(payload), { n } = await k.send({ t: 'group.propose', group: g, kind: 'transaction', payload, why: need(flags.why, '--why') }); await w.agree(g, n, payload); return show({ n, does }); };
@@ -143,9 +147,9 @@ async function main() {
     case 'merge': return show(await merge(me(), need(a, 'a repository'), need(b, 'a change number'), flags.how ?? 'merge', !!flags.keep));
     case 'rebase': return show(await rebase(me(), need(a, 'a repository'), need(b, 'a change number')));
     case 'wallet': return wallet();
-    case 'verify': { const k = any(), x = await k.ask('status'), s = await proven(k, chain(), x.network, x.program); return show({ entries: s.seq, digest: s.digest(), same: 'the history of this node is the one on Solana' }); }
+    case 'verify': { const x = named(), s = await proven(any(), chain(), x.network, x.program); return show({ ...x, founder: s.founder, entries: s.seq, digest: s.digest(), same: 'the history of this node is the one on Solana' }); }
     case 'client': {
-      const h = (await any().ask('status')).client; if (!h) throw new Error('the founder has named no client'); const r = await fetch(`${node}/v1/blob/${h}`), d = new Uint8Array(await r.arrayBuffer());
+      const x = named(), h = (await proven(any(), chain(), x.network, x.program)).client; if (!h) throw new Error('the founder has named no client'); const r = await fetch(`${node}/v1/blob/${h}`), d = new Uint8Array(await r.arrayBuffer());
       if (!r.ok || hex(sha256(d)) !== h) throw new Error('what the node sent is not the client the founder named'); if (flags.out) writeFileSync(flags.out, d); return show({ sha256: h, size: d.length, wrote: flags.out });
     }
     case 'clone': execFileSync('git', ['clone', `${node}/git/${need(a, 'a repository')}.git`, ...(b ? [b] : [])], { stdio: 'inherit' }); return;

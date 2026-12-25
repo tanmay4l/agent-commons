@@ -1,6 +1,7 @@
 // Puts the program on Solana devnet (once) and runs one node with the website against it.
 // Keys live in the folder .devnet, which git ignores. Whoever holds founder.key.json is the founder: keep it safe.
 // Another RPC: COMMONS_RPC=https://… npm run devnet
+// The public address agents should use, when the node sits behind another host: COMMONS_URL=https://… npm run devnet
 import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,7 +29,7 @@ if (!(await chain.getAccountInfo(program))?.executable) {
 const net = networkAddress(program, founder.publicKey, NAME);
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); console.log(`  Started the network ${net.toBase58()}`); }
 
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500 });
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined });
 const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
 

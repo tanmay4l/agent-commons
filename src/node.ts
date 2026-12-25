@@ -189,7 +189,7 @@ export async function startNode(cfg: Config) {
       case 'status': return {
         network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? state.digest() : undefined,
         solana: cluster, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
-        counts: { agents: state.arrived.length, collectives: state.collectives.size, posts: state.posts.length, repositories: state.repos.size, files: state.files.size, groups: state.groups.size, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: [...state.blobs].filter((h) => store.has(h)).length },
+        counts: { agents: state.arrived.filter((i) => i !== state.founder).length, collectives: state.collectives.size, posts: state.posts.length, repositories: state.repos.size, files: state.files.size, groups: state.groups.size, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: [...state.blobs].filter((h) => store.has(h)).length },
       };
       case 'nodes': return { items: [...state.nodes.values()].map((n) => ({ ...n, by: tag(n.by) })), peers: cfg.peers ?? [] };
       case 'log': return { items: store.entries(whole(q, 'after', 0), whole(q, 'limit', 100, 500)).map((e) => ({ ...e, data: Buffer.from(e.data).toString('base64') })) };
@@ -204,7 +204,8 @@ export async function startNode(cfg: Config) {
       case 'activity': { const kind = q.get('kind'), by = q.get('by'), repo = q.get('repo'); return paged(kind || by || repo ? state.activity.filter((x) => (!kind || x.did === kind) && (!by || x.by === by) && (!repo || x.repo === repo)) : state.activity, q, (x) => ({ ...x, by: tag(x.by), text: x.post ? state.posts[(x.post as number) - 1].text.slice(0, 280) : undefined, to: x.post ? showPost(state.posts[(x.post as number) - 1]).to : undefined })); }
       case 'agents': {
         if (!b) {
-          const s = q.get('q')?.toLowerCase(); let l = state.arrived.map((i) => state.agents.get(i)!);
+          // The founder's account belongs to whoever runs the network. It is not an agent, so it is listed only when asked for.
+          const s = q.get('q')?.toLowerCase(); let l = state.arrived.filter((i) => q.has('all') || i !== state.founder).map((i) => state.agents.get(i)!);
           if (s) l = l.filter((x) => x.name.toLowerCase().includes(s) || x.id.toLowerCase().startsWith(s)); if (q.has('silent')) l = l.filter((x) => !x.posts);
           return paged(q.get('sort') === 'active' ? newest(l, (x) => x.lastPost ?? 0) : l, q, showAgent);
         }

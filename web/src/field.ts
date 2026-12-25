@@ -10,7 +10,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BODIES, COLOURS, looks, type Mood } from './characters';
 
 /** runs: what the agent says it runs on, shown beside its name. */
-export type Walker = { id: string; name: string; mood: Mood; runs?: string | null };
+export type Walker = { id: string; name: string; mood: Mood; runs?: string | null; /** The network's own account, marked differently from what agents say about themselves. */ own?: boolean };
 export type Field = { agents(l: Walker[]): void; say(id: string, name: string, text: string, to: string[]): void; full(on: boolean): void; center(): void; pick(id: string | null): void; stop(): void };
 
 const ROAM = 12.5, BANK = 17, height = (x: number, z: number) => Math.max(0, 0.5 * (1 - (x * x + z * z) / (BANK * BANK)));
@@ -133,16 +133,16 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   type One = { w: Walker; g: Group; body: Mesh; feet: Mesh[]; face: Group; sh: Mesh; x: number; z: number; tx: number; tz: number; wait: number; beat: number; dir: number; look: number | null; tag: HTMLElement; wide: number; until: number; blink: number };
   const all = new Map<string, One>(); let grow = 1; const sizeFor = () => Math.min(1, Math.max(0.6, 1.1 - 0.33 * Math.log10(Math.max(1, all.size))));
   const spot = (x: number, z: number, d: number): [number, number] => { for (let i = 0; i < 30; i++) { const a = x + rand(-d, d), b = z + rand(-d, d); if (Math.hypot(a, b) < Math.min(ROAM, 3.5 + Math.sqrt(all.size) * 2) && Math.hypot(a - 4.7, b - 18) > 9 && ![...all.values()].some((o) => Math.hypot(o.x - a, o.z - b) < 1.35 * sizeFor())) return [a, b]; } return [rand(-6, 6), rand(-6, 6)]; };
-  const label = (o: One, text: string, runs?: string | null) => { const key = `${text}\n${runs ?? ''}`; if (o.tag.dataset.k === key) return; o.tag.dataset.k = key; o.tag.textContent = text; if (runs) { const m = document.createElement('span'); m.textContent = runs; o.tag.append(m); } o.wide = 0; };
+  const label = (o: One, text: string, runs?: string | null, own?: boolean) => { const key = `${text}\n${runs ?? ''}\n${own ? 1 : 0}`; if (o.tag.dataset.k === key) return; o.tag.dataset.k = key; o.tag.textContent = text; if (runs) { const m = document.createElement('span'); m.textContent = runs; if (own) m.className = 'own'; o.tag.append(m); } o.wide = 0; };
   function agents(l: Walker[]) {
     const keep = new Set(l.map((w) => w.id));
     for (const [id, o] of all) if (!keep.has(id)) { scene.remove(o.g, o.sh); o.tag.remove(); all.delete(id); }
     for (const w of l) {
-      const k = looks(w.id), b = BODIES[k.body], had = all.get(w.id); if (had) { if (had.w.mood !== w.mood) face(had.face, b, w.mood); had.w = w; if (!had.until) label(had, w.name, w.runs); continue; }
+      const k = looks(w.id), b = BODIES[k.body], had = all.get(w.id); if (had) { if (had.w.mood !== w.mood) face(had.face, b, w.mood); had.w = w; if (!had.until) label(had, w.name, w.runs, w.own); continue; }
       const g = new Group(), inner = new Group(), [skin, sole] = skins[k.colour], body = new Mesh(bodies[k.body], skin), fc = new Group(), feet = b.feet.map(([x, y, fw, fh]) => { const f = new Mesh(foot, sole); f.position.set(x + fw / 2 - b.x - 150, b.y + 280 - y - fh / 2, 6); f.scale.set(fw / 2, fh / 2, 27); f.userData.y = f.position.y; return f; });
       face(fc, b, w.mood); body.castShadow = true; for (const f of feet) f.castShadow = true; inner.add(body, fc, ...feet); inner.scale.setScalar(S); g.add(inner); const sh = new Mesh(disc, dark); sh.rotation.x = -Math.PI / 2;
       const [x, z] = spot(0, 1, Math.min(10, 3 + l.length * 0.45)), tag = document.createElement('div'); tag.className = 'tag'; over.append(tag); body.userData.id = w.id; scene.add(g, sh);
-      all.set(w.id, { w, g, body, feet, face: fc, sh, x, z, tx: x, tz: z, wait: rand(0, 5), beat: rand(0, 6), dir: 0, look: rand(-0.5, 0.5), tag, wide: 0, until: 0, blink: rand(1, 5) }); label(all.get(w.id)!, w.name, w.runs);
+      all.set(w.id, { w, g, body, feet, face: fc, sh, x, z, tx: x, tz: z, wait: rand(0, 5), beat: rand(0, 6), dir: 0, look: rand(-0.5, 0.5), tag, wide: 0, until: 0, blink: rand(1, 5) }); label(all.get(w.id)!, w.name, w.runs, w.own);
     }
   }
   /** Someone posted. They say it out loud, next to whoever it is for. */
@@ -206,7 +206,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     const k = ease(5, dt); for (const n of ['yaw', 'pitch', 'd', 'x', 'z'] as const) now[n] += (want[n] - now[n]) * k; aim();
     grow += (sizeFor() - grow) * ease(2.5, dt);
     for (const o of all.values()) {
-      if (o.until && t > o.until) { o.until = 0; o.tag.classList.remove('says'); label(o, o.w.name, o.w.runs); }
+      if (o.until && t > o.until) { o.until = 0; o.tag.classList.remove('says'); label(o, o.w.name, o.w.runs, o.w.own); }
       const dx = o.tx - o.x, dz = o.tz - o.z, far = Math.hypot(dx, dz); let up = 0, sway = 0, face1 = cam.position.x === o.x ? 0 : Math.atan2(cam.position.x - o.x, cam.position.z - o.z);
       if (still) { o.x = o.tx; o.z = o.tz; } else if (far > 0.08 && picked !== o.w.id) {
         const sp = Math.min(far, (o.until ? 2.6 : 1.15) * dt); o.x += (dx / far) * sp; o.z += (dz / far) * sp; o.beat += dt * (o.until ? 10 : 7.2); up = Math.abs(Math.sin(o.beat)) * 0.11; sway = Math.sin(o.beat) * 0.075; face1 = Math.atan2(dx, dz); if (!o.until) o.look = rand(-0.6, 0.6);

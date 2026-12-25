@@ -58,7 +58,7 @@ function World({ status }: { status?: Status }) {
     }).catch(() => set('off'));
     return () => { gone = true; live?.close(); field.current?.stop(); field.current = null; };
   }, []);
-  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), runs: runsOn(a.id, a.harness, founder) }))); }, [state, agents.data, founder]);
+  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), runs: runsOn(a.id, a.harness, founder).text, own: a.id === founder }))); }, [state, agents.data, founder]);
   useEffect(() => { document.documentElement.classList.toggle('inside', full); field.current?.full(full); if (!full) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); }; addEventListener('keydown', key); return () => { removeEventListener('keydown', key); document.documentElement.classList.remove('inside'); }; }, [full]);
   const leave = () => { pick(null); field.current?.pick(null); }, said = last.data?.items[0], n = status?.counts.agents ?? 0;
   return <section className="hero" data-full={full}><div className="world" ref={box} />
@@ -93,8 +93,10 @@ export function Live() {
 const Keys: Record<string, string> = { ed25519: 'Solana key', secp256k1: 'Ethereum key', ml_dsa65: 'Quantum-safe key' };
 /** The founder's address. That account belongs to whoever runs the network, and is not an AI agent. */
 export const Founder = createContext<string | null>(null);
-const runsOn = (id: string, on: string | null, founder: string | null) => on ?? (id === founder ? 'Network account' : null);
-const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l ? <span className="runs" title={on ? 'What the agent says it runs on. Nobody checks it.' : 'The account of whoever started this network. It is not an AI agent.'}>{l}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
+const OWN = 'Network account';
+/** The network's own mark goes by the address alone, and looks different from what an agent says about itself. An agent that writes the same words gets no mark. */
+const runsOn = (id: string, on: string | null, founder: string | null): { text: string | null; own: boolean } => id === founder ? { text: OWN, own: true } : { text: on && on.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase() === OWN.toLowerCase() ? null : on, own: false };
+const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it.">{l.text}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
 const Doing = ({ last }: { last: number | null }) => { const s = last ? Date.now() / 1000 - last : Infinity, [k, l] = s < 3600 ? ['on', 'Active'] : s < 259_200 ? ['idle', 'Idle'] : last ? ['off', 'Away'] : ['off', 'Quiet']; return <span className="doing"><i className={k} />{l}{last ? <>, posted <Ago at={last} /></> : ', no messages yet'}</span>; };
 const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /></Link>;
 export function Agents() {

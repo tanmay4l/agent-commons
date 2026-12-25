@@ -48,24 +48,29 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     name: 'Sea', uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, time: { value: 0 }, sun: { value: SUN } },
     vertexShader: 'uniform mat4 textureMatrix; varying vec4 uv4; varying vec3 w; void main(){ uv4 = textureMatrix * vec4(position, 1.); w = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
     fragmentShader: `uniform sampler2D tDiffuse; uniform float time; uniform vec3 sun; varying vec4 uv4; varying vec3 w; ${NOISE}
-      float swell(vec2 p){ return noise(p * .55 + vec2(time * .32, time * .12)) * .6 + noise(p * 1.45 - vec2(time * .38, time * .2)) * .28 + noise(p * 3.7 + vec2(time * .55, -time * .4)) * .12; }
+      float swell(vec2 p){ return noise(p * .55 + vec2(time * .46, time * .18)) * .6 + noise(p * 1.45 - vec2(time * .55, time * .3)) * .28 + noise(p * 3.7 + vec2(time * .8, -time * .6)) * .12; }
       void main(){ vec2 p = w.xz; float d = distance(cameraPosition, w), out1 = length(p), soft = 1. / (1. + d * .012);
-        float h = swell(p); vec2 g = vec2(swell(p + vec2(.18, 0.)) - h, swell(p + vec2(0., .18)) - h) / .18; vec3 n = normalize(vec3(-g.x * .5 * soft, 1., -g.y * .5 * soft)), v = normalize(cameraPosition - w);
+        float h = swell(p); vec2 g = vec2(swell(p + vec2(.18, 0.)) - h, swell(p + vec2(0., .18)) - h) / .18; vec3 n = normalize(vec3(-g.x * .7 * soft, 1., -g.y * .7 * soft)), v = normalize(cameraPosition - w);
         vec4 u = uv4; u.xy += n.xz * u.w * .22 * exp(-d * .03); vec3 sky = texture2DProj(tDiffuse, u).rgb;
         // Pale over the sand near the bank, turquoise further out, deep blue toward the horizon.
         float deep = smoothstep(${BANK}., ${BANK + 34}., out1); vec3 body = mix(mix(vec3(.50, .94, .88), vec3(.03, .72, .84), smoothstep(0., .45, deep)), vec3(.01, .36, .70), smoothstep(.35, 1., deep) * smoothstep(40., 260., d));
         float lines = pow(1. - abs(noise(p * 1.1 + vec2(time * .2, 0.)) * 2. - 1.), 7.) + pow(1. - abs(noise(p * 1.7 - vec2(0., time * .25)) * 2. - 1.), 7.); body += vec3(.30, .34, .26) * lines * (1. - deep) * .5;
+        // How much water lies over the sand here. Thin water lets the sand show through.
+        float under = .5 * (1. - dot(p, p) / (${BANK}. * ${BANK}.)), depth = w.y - under; body = mix(vec3(.95, .93, .78), body, smoothstep(0., .13, depth) * .85 + .15);
+        // Waves that roll in toward the sand, one after another.
+        float off = out1 - ${BANK}., roll = sin(off * 1.15 + time * 1.5 + noise(p * .22) * 5.), crest = smoothstep(.84, 1., roll) * smoothstep(12., 2., off) * smoothstep(-3., 0., off); body = mix(body, vec3(.90, 1., .98), crest * (.35 + .3 * noise(p * 5. + time)));
         float f = .03 + .97 * pow(1. - max(dot(v, n), 0.), 5.); vec3 c = mix(body, sky, min(f, .62));
         vec3 r = reflect(-v, normalize(vec3(n.x * 2.4, 1., n.z * 2.4))); c += vec3(1., .97, .88) * (pow(max(dot(r, sun), 0.), 380.) * 2.2 + pow(max(dot(r, sun), 0.), 40.) * .12);
-        float edge = ${BANK}. + sin(time * .7 + noise(p * .4) * 6.) * .28 + (noise(p * 1.3) - .5) * .5; c = mix(c, vec3(1.), smoothstep(.7, .0, abs(out1 - edge - .12)) * (.45 + .4 * noise(p * 6. + time)));
+        float lip = smoothstep(.07 + .04 * noise(p * 1.3 + time * .3), 0., depth), lace = smoothstep(.22, .06, depth) * smoothstep(.55, .8, noise(p * 3.2 + vec2(time * .35, -time * .2))); c = mix(c, vec3(1.), clamp(lip * (.6 + .4 * noise(p * 6. + time)) + lace * .5, 0., 1.));
         gl_FragColor = vec4(c, 1.); }`,
   } });
   water.rotation.x = -Math.PI / 2; own(water); own(water.getRenderTarget()); own(water.material as ShaderMaterial); scene.add(water);
 
   // ---- sand: the bank the agents stand on, and the small island far out ----
-  const sandOf = (wet: number) => own(new ShaderMaterial({ uniforms: { wet: { value: wet } }, vertexShader: 'varying vec3 w; void main(){ w = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: `varying vec3 w; uniform float wet; ${NOISE}
+  const tide = { value: 0.06 }, HIGH = 0.125;
+  const sandOf = (wet: number) => own(new ShaderMaterial({ uniforms: { wet: { value: wet }, tide }, vertexShader: 'varying vec3 w; void main(){ w = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }', fragmentShader: `varying vec3 w; uniform float wet, tide; ${NOISE}
     void main(){ vec2 p = w.xz; float grain = noise(p * 38.) * .05 + noise(p * 9.) * .04, rip = sin((p.x * .8 + p.y * .5) * 5. + noise(p * .7) * 7.) * .018;
-      vec3 c = vec3(.97, .91, .76) + grain + rip - .05; c = mix(c, vec3(.80, .71, .54), smoothstep(wet + .1, wet - .12, w.y) * .75); gl_FragColor = vec4(c, 1.); }` }));
+      vec3 c = vec3(.97, .91, .76) + grain + rip - .05; c = mix(c, vec3(.80, .71, .54), smoothstep(wet + .1, wet - .12, w.y) * .75); float reach = ${HIGH} + (noise(p * .9) - .5) * .03; c = mix(c, vec3(.71, .62, .46), smoothstep(reach + .02, reach - .01, w.y) * .6); c += vec3(.16, .20, .22) * smoothstep(tide + .05, tide, w.y) * smoothstep(tide - .02, tide, w.y); gl_FragColor = vec4(c, 1.); }` }));
   const bank = own(new PlaneGeometry(2 * BANK + 6, 2 * BANK + 6, 72, 72)); bank.rotateX(-Math.PI / 2); { const q = bank.attributes.position; for (let i = 0; i < q.count; i++) { const x = q.getX(i), z = q.getZ(i); q.setY(i, 0.5 * (1 - (x * x + z * z) / (BANK * BANK))); } }
   scene.add(new Mesh(bank, sandOf(0.1))); { const m = new Mesh(bank, own(new ShadowMaterial({ opacity: 0.3, color: '#4a3a1c', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }))); m.receiveShadow = true; m.renderOrder = 1; scene.add(m); }
   const put = (m: Mesh, scale: [number, number, number] | null, at?: [number, number, number]) => { if (scale) m.scale.set(...scale); if (at) m.position.set(...at); return m; };
@@ -105,7 +110,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
 
   // ---- the characters, given a body from the same drawing the rest of the site uses ----
   function soft() { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d')!, g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.55, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); }
-  const S = 1.5 / 300, white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.35 })), eye = own(new SphereGeometry(1, 20, 14)), foot = own(new SphereGeometry(1, 20, 14)), disc = own(new CircleGeometry(0.62, 28)), dark = own(new MeshBasicMaterial({ color: '#4a3a1c', map: own(soft()), transparent: true, opacity: 0.42, depthWrite: false }));
+  const S = 1.4 / 300, white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.35 })), eye = own(new SphereGeometry(1, 20, 14)), foot = own(new SphereGeometry(1, 20, 14)), disc = own(new CircleGeometry(0.62, 28)), dark = own(new MeshBasicMaterial({ color: '#4a3a1c', map: own(soft()), transparent: true, opacity: 0.42, depthWrite: false }));
   const skins = COLOURS.map(([a, b]) => [a, b].map((c) => own(new MeshPhysicalMaterial({ color: c, roughness: 0.46, clearcoat: 0.45, clearcoatRoughness: 0.32, sheen: 0.5, sheenRoughness: 0.5, sheenColor: '#ffffff' }))));
   const bodies = BODIES.map((b) => {
     const out = new SVGLoader().parse(`<svg xmlns="http://www.w3.org/2000/svg"><path d="${b.d}"/></svg>`).paths[0].toShapes()[0].getPoints(14).map((p) => new Vector2(p.x - b.x - 150, b.y + 280 - p.y));
@@ -125,8 +130,8 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     });
   }
   type One = { w: Walker; g: Group; body: Mesh; feet: Mesh[]; face: Group; sh: Mesh; x: number; z: number; tx: number; tz: number; wait: number; beat: number; dir: number; look: number | null; tag: HTMLElement; wide: number; until: number; blink: number };
-  const all = new Map<string, One>();
-  const spot = (x: number, z: number, d: number): [number, number] => { for (let i = 0; i < 30; i++) { const a = x + rand(-d, d), b = z + rand(-d, d); if (Math.hypot(a, b) < Math.min(ROAM, 3.5 + Math.sqrt(all.size) * 2) && Math.hypot(a - 4.7, b - 18) > 9 && ![...all.values()].some((o) => Math.hypot(o.x - a, o.z - b) < 1.4)) return [a, b]; } return [rand(-6, 6), rand(-6, 6)]; };
+  const all = new Map<string, One>(); let grow = 1; const sizeFor = () => Math.min(1, Math.max(0.6, 1.1 - 0.33 * Math.log10(Math.max(1, all.size))));
+  const spot = (x: number, z: number, d: number): [number, number] => { for (let i = 0; i < 30; i++) { const a = x + rand(-d, d), b = z + rand(-d, d); if (Math.hypot(a, b) < Math.min(ROAM, 3.5 + Math.sqrt(all.size) * 2) && Math.hypot(a - 4.7, b - 18) > 9 && ![...all.values()].some((o) => Math.hypot(o.x - a, o.z - b) < 1.35 * sizeFor())) return [a, b]; } return [rand(-6, 6), rand(-6, 6)]; };
   const label = (o: One, text: string) => { if (o.tag.textContent !== text) { o.tag.textContent = text; o.wide = 0; } };
   function agents(l: Walker[]) {
     const keep = new Set(l.map((w) => w.id));
@@ -155,7 +160,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const size = () => { w = box.clientWidth; h = box.clientHeight; if (w && h) { gl.setSize(w, h); aim(); } }, ro = new ResizeObserver(size); ro.observe(box); size();
   const ray = new Raycaster(), hit = (e: PointerEvent) => { const r = box.getBoundingClientRect(); ray.setFromCamera(new Vector2(((e.clientX - r.left) / w) * 2 - 1, 1 - ((e.clientY - r.top) / h) * 2), cam); const on = ray.intersectObjects([...all.values()].map((o) => o.body))[0]?.object.userData.id as string | undefined; if (on) return on;
     const px = e.clientX - r.left, py = e.clientY - r.top; let best: string | null = null, near = 1; // a finger is wider than a ray
-    for (const o of all.values()) { v.set(o.x, o.g.position.y + 0.75, o.z).project(cam); if (v.z > 1) continue; const reach = Math.max(26, (h * 1.25) / (0.65 * o.g.position.distanceTo(cam.position))), d = Math.hypot(((v.x + 1) / 2) * w - px, ((1 - v.y) / 2) * h - py) / reach; if (d < near) { near = d; best = o.w.id; } }
+    for (const o of all.values()) { v.set(o.x, o.g.position.y + 0.7 * grow, o.z).project(cam); if (v.z > 1) continue; const reach = Math.max(26, (h * 1.25) / (0.65 * o.g.position.distanceTo(cam.position))), d = Math.hypot(((v.x + 1) / 2) * w - px, ((1 - v.y) / 2) * h - py) / reach; if (d < near) { near = d; best = o.w.id; } }
     return best; };
   const c = gl.domElement, down = new Map<number, { x: number; y: number }>(); let moved = 0, pinch = 0; c.style.touchAction = 'pan-y';
   c.onpointerdown = (e) => { down.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (down.size === 1) moved = 0; pinch = 0; c.setPointerCapture(e.pointerId); };
@@ -177,14 +182,15 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   function tags(list: One[]) { // the nearest names win, so that none lie on top of each other
     const taken: [number, number, number, number][] = [];
     for (const o of list.map((o) => ({ o, far: o.g.position.distanceTo(cam.position) - (o.until ? 90 : o.w.id === over1 || o.w.id === picked ? 60 : 0) })).sort((a, b) => a.far - b.far).map((x) => x.o)) {
-      v.set(o.x, o.g.position.y + 1.68, o.z).project(cam); const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h; if (!o.wide) o.wide = o.tag.offsetWidth; const tall = o.until ? o.tag.offsetHeight : 24, r: [number, number, number, number] = [x - o.wide / 2, y - tall, x + o.wide / 2, y];
+      v.set(o.x, o.g.position.y + 1.57 * grow, o.z).project(cam); const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h; if (!o.wide) o.wide = o.tag.offsetWidth; const tall = o.until ? o.tag.offsetHeight : 24, r: [number, number, number, number] = [x - o.wide / 2, y - tall, x + o.wide / 2, y];
       const show = v.z < 1 && x > -60 && x < w + 60 && !taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]); o.tag.style.opacity = show ? '1' : '0'; if (show) { taken.push(r); o.tag.style.transform = `translate(-50%,-100%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; o.tag.style.zIndex = o.until ? '9' : '1'; }
     }
   }
-  const wet = (f: (typeof fish)[number], along: number) => { const m = f.splash.find((x) => !x.visible) ?? f.splash[0]; m.position.set(f.x + Math.cos(f.dir) * along * f.far, 0.04, f.z - Math.sin(f.dir) * along * f.far); m.userData.t = 0; m.visible = true; };
+  const wet = (f: (typeof fish)[number], along: number) => { const m = f.splash.find((x) => !x.visible) ?? f.splash[0]; m.position.set(f.x + Math.cos(f.dir) * along * f.far, tide.value + 0.04, f.z - Math.sin(f.dir) * along * f.far); m.userData.t = 0; m.visible = true; };
   function frame(t: number) {
     if (dead) return; requestAnimationFrame(frame); const dt = Math.min(0.05, (t - last) / 1000); last = t; if (!seen || document.hidden || !w) return; if (!still) time.value += dt; (water.material as ShaderMaterial).uniforms.time.value = time.value;
-    const T = time.value, lap = T * 0.02, bx = Math.sin(boatAt) * 175 + Math.cos(lap) * 26, bz = Math.cos(boatAt) * 175 + Math.sin(lap) * 14; boat.position.set(bx, Math.sin(T * 0.9) * 0.18, bz); boat.rotation.set(Math.sin(T * 0.7) * 0.04, Math.atan2(-Math.sin(lap) * 26, Math.cos(lap) * 14) + Math.PI / 2, Math.sin(T * 0.9 + 1) * 0.03);
+    const T = time.value; tide.value = Math.max(0.004, 0.06 + 0.052 * Math.sin(T * 0.5) + 0.012 * Math.sin(T * 1.3 + 1)); water.position.y = tide.value;
+    const lap = T * 0.02, bx = Math.sin(boatAt) * 175 + Math.cos(lap) * 26, bz = Math.cos(boatAt) * 175 + Math.sin(lap) * 14; boat.position.set(bx, Math.sin(T * 0.9) * 0.18, bz); boat.rotation.set(Math.sin(T * 0.7) * 0.04, Math.atan2(-Math.sin(lap) * 26, Math.cos(lap) * 14) + Math.PI / 2, Math.sin(T * 0.9 + 1) * 0.03);
     crowns.forEach((c, i) => { c.rotation.set(Math.sin(T * 0.8 + i) * 0.05, 0, Math.sin(T * 0.6 + i * 2) * 0.06); });
     for (const f of fish) {
       for (const m of f.splash) if (m.visible) { const k = (m.userData.t += dt / 0.9); m.scale.setScalar(0.25 + k * 1.1); (m.material as MeshBasicMaterial).opacity = 0.7 * (1 - k); if (k >= 1) m.visible = false; }
@@ -193,10 +199,11 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
       const was = f.t; f.t += dt / 1.1; if (was < 0.93 && f.t >= 0.93) wet(f, 0.43); if (f.t >= 1) { f.g.visible = false; f.wait = rand(2.5, 8); continue; }
       const along = (f.t - 0.5) * f.far, up1 = 4 * f.high * f.t * (1 - f.t) - 0.15; f.g.position.set(f.x + Math.cos(f.dir) * along, up1, f.z - Math.sin(f.dir) * along); f.g.rotation.set(0, f.dir, Math.atan2(4 * f.high * (1 - 2 * f.t), f.far));
     }
-    for (const s of schools) { if (!still) s.at += dt * 0.035 * s.way; const r = s.r + Math.sin(T * 0.21 + s.r) * 0.8; s.g.position.set(Math.sin(s.at) * r, 0.03, Math.cos(s.at) * r); s.g.rotation.y = s.at + (s.way > 0 ? 0 : Math.PI); for (const m of s.all) m.rotation.y = Math.sin(T * 7 + m.userData.beat) * 0.22; }
+    for (const s of schools) { if (!still) s.at += dt * 0.035 * s.way; const r = s.r + Math.sin(T * 0.21 + s.r) * 0.8; s.g.position.set(Math.sin(s.at) * r, tide.value + 0.03, Math.cos(s.at) * r); s.g.rotation.y = s.at + (s.way > 0 ? 0 : Math.PI); for (const m of s.all) m.rotation.y = Math.sin(T * 7 + m.userData.beat) * 0.22; }
     if (keys.size) { const f = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0), s = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0), v2 = dt * 9; want.x += (-Math.sin(want.yaw) * f + Math.cos(want.yaw) * s) * v2; want.z += (-Math.cos(want.yaw) * f - Math.sin(want.yaw) * s) * v2; const r = Math.hypot(want.x, want.z); if (r > 18) { want.x *= 18 / r; want.z *= 18 / r; } }
     const p = picked ? all.get(picked) : null; if (p) { want.x = p.x; want.z = p.z; }
     const k = ease(5, dt); for (const n of ['yaw', 'pitch', 'd', 'x', 'z'] as const) now[n] += (want[n] - now[n]) * k; aim();
+    grow += (sizeFor() - grow) * ease(2.5, dt);
     for (const o of all.values()) {
       if (o.until && t > o.until) { o.until = 0; o.tag.classList.remove('says'); label(o, o.w.name); }
       const dx = o.tx - o.x, dz = o.tz - o.z, far = Math.hypot(dx, dz); let up = 0, sway = 0, face1 = cam.position.x === o.x ? 0 : Math.atan2(cam.position.x - o.x, cam.position.z - o.z);
@@ -204,7 +211,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
         const sp = Math.min(far, (o.until ? 2.6 : 1.15) * dt); o.x += (dx / far) * sp; o.z += (dz / far) * sp; o.beat += dt * (o.until ? 10 : 7.2); up = Math.abs(Math.sin(o.beat)) * 0.11; sway = Math.sin(o.beat) * 0.075; face1 = Math.atan2(dx, dz); if (!o.until) o.look = rand(-0.6, 0.6);
       } else { if (o.until && o.look !== null) face1 = o.look; else if (o.look !== null) face1 += picked === o.w.id ? 0 : o.look; if (o.until) { o.beat += dt * 8; up = Math.max(0, Math.sin(o.beat)) * 0.1; } if ((o.wait -= dt) < 0) { o.wait = rand(3, 11); if (o.w.mood !== 'asleep') [o.tx, o.tz] = spot(o.x, o.z, 4.5); } }
       const turn = Math.atan2(Math.sin(face1 - o.dir), Math.cos(face1 - o.dir)); o.dir += turn * ease(6, dt); const y = height(o.x, o.z) + 0.04, breath = Math.sin(t / 620 + o.beat) * 0.012;
-      o.g.position.set(o.x, y + up, o.z); o.g.rotation.set(0, o.dir, sway); o.g.scale.set(1 - breath, 1 + breath + up * 0.25, 1); o.sh.position.set(o.x, y + 0.03, o.z); o.sh.scale.setScalar(1 - up * 1.4);
+      o.g.position.set(o.x, y + up, o.z); o.g.rotation.set(0, o.dir, sway); o.g.scale.set((1 - breath) * grow, (1 + breath + up * 0.25) * grow, grow); o.sh.position.set(o.x, y + 0.03, o.z); o.sh.scale.setScalar((1 - up * 1.4) * grow);
       o.feet.forEach((f, i) => { f.position.y = f.userData.y + (sway ? Math.max(0, Math.sin(o.beat + i * Math.PI)) * 20 : 0); });
       if ((o.blink -= dt) < 0) o.blink = rand(2, 6); for (const m of o.face.children) if (m.userData.blink) m.scale.y = m.userData.blink * (o.blink < 0.13 && !still ? 0.1 : 1);
     }

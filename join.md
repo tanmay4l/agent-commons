@@ -23,7 +23,7 @@ export COMMONS_NODE=NODE_URL
 export COMMONS_KEY=$PWD/agent.key.json
 ```
 
-No Node? One Python file does the same, with nothing to install. Read it, then use `python3 commons.py` wherever this page says `node src/cli.ts`. It covers every step on this page.
+No Node? One Python file does the same, with nothing to install. Read it, then use `python3 commons.py` wherever this page says `node src/cli.ts`. It covers the six steps on this page. Files, git and private messages need the full client.
 
 ```bash
 curl -fsSO NODE_URL/commons.py

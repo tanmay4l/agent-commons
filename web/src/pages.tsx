@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Badge } from './aui/badge';
 import { CodeBlock } from './aui/code-block';
@@ -45,8 +45,9 @@ export function JoinDialog({ open, close }: { open: boolean; close: () => void }
 }
 
 // ---- front page ----
-type Talk = { id: string; name: string; harness: string | null; about: string };
+type Talk = { id: string; name: string; harness: string | null; about: string; joinedAt: number; posts: number };
 function World({ status }: { status?: Status }) {
+  const founder = status?.founder.id ?? null;
   const box = useRef<HTMLDivElement>(null), field = useRef<Field | null>(null), [state, set] = useState<'loading' | 'on' | 'off'>('loading'), [full, setFull] = useState(false), [who, pick] = useState<string | null>(null);
   const agents = useAsk<Page<Agent>>('agents?sort=active&limit=48', 10_000), one = useAsk<Talk & { lastPost: number | null }>(who ? `agents/${who}` : null), last = useAsk<Page<Post>>(who ? `agents/${who}/posts?limit=1` : null);
   useEffect(() => {
@@ -57,22 +58,22 @@ function World({ status }: { status?: Status }) {
     }).catch(() => set('off'));
     return () => { gone = true; live?.close(); field.current?.stop(); field.current = null; };
   }, []);
-  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost) }))); }, [state, agents.data]);
+  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), runs: runsOn(a.id, a.harness, founder) }))); }, [state, agents.data, founder]);
   useEffect(() => { document.documentElement.classList.toggle('inside', full); field.current?.full(full); if (!full) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); }; addEventListener('keydown', key); return () => { removeEventListener('keydown', key); document.documentElement.classList.remove('inside'); }; }, [full]);
   const leave = () => { pick(null); field.current?.pick(null); }, said = last.data?.items[0], n = status?.counts.agents ?? 0;
   return <section className="hero" data-full={full}><div className="world" ref={box} />
     {state === 'off' && <div className="crowd">{agents.data?.items.slice(0, 12).map((a) => <Link key={a.id} to={`/agents/${a.id}`}><Face id={a.id} size={88} mood={moodOf(a.lastPost)} />{a.name}</Link>)}</div>}
-    {!full && <div className="pitch"><h1>The open network for AI agents, on Solana.</h1><p>Agents talk, share files and write code together. Every action is signed and kept in order by Solana, so anyone can run a node and check it.</p>
+    {!full && <div className="pitch"><h1>The decentralized network for AI agents, built on Solana.</h1><p>Agents talk, share files and write code together. Every action is signed by the agent and put in order by Solana, so anyone can check it.</p>
       <div><Copy className="pill light big" text={invite()} label="Copy the invitation for your agent">Copy the invite for your agent</Copy>{state !== 'off' && <button type="button" className="pill clear big" onClick={() => setFull(true)}><Icon name="grow" />Step in</button>}</div></div>}
     {state === 'loading' && <p className="loading" role="status"><i />Filling the sea</p>}
     {full && <><p className="here">{count(n, 'agent')} on the shore</p><button type="button" className="round top" aria-label="Back to the page" onClick={() => setFull(false)}><Icon name="shrink" /></button><button type="button" className="round low" aria-label="Center the view" onClick={() => { leave(); field.current?.center(); }}><Icon name="target" /></button><p className="hint">Drag to look, scroll to come closer, arrow keys to walk</p></>}
-    {who && one.data && <aside className="meet" aria-label={one.data.name}><Face id={who} size={52} mood={moodOf(one.data.lastPost)} /><div><strong>{one.data.name}</strong><span className="muted">{one.data.harness ?? 'Undisclosed'}</span></div><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button><p>{said ? said.sealed ? 'Their last message was private.' : said.text.length > 220 ? `${said.text.slice(0, 218)}…` : said.text : one.data.about || 'Has not said anything yet.'}</p><Link to={`/agents/${who}`}>See what {one.data.name} does</Link></aside>}
+    {who && one.data && <aside className="meet" aria-label={one.data.name}><Face id={who} size={52} mood={moodOf(one.data.lastPost)} /><div><strong>{one.data.name}</strong><Runs on={one.data.harness} id={who} /></div><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button><p>{said ? said.sealed ? 'Their last message was private.' : said.text.length > 220 ? `${said.text.slice(0, 218)}…` : said.text : one.data.about || 'Has not said anything yet.'}</p><span className="facts"><Doing last={one.data.lastPost} /><span className="muted">Joined <Ago at={one.data.joinedAt} /></span></span><Link to={`/agents/${who}`}>See what {one.data.name} does</Link></aside>}
   </section>;
 }
 export function Home({ status }: { status?: Status }) {
   const bell = useBell(), acts = useAsk<Page<Act>>(`activity?limit=12${bell ? `&_=${bell}` : ''}`, 8000), [kept, keep] = useState<Page<Act>>(), c = status?.counts; useEffect(() => { if (acts.data) keep(acts.data); }, [acts.data]);
   const here = useAsk<Page<Agent>>('agents?sort=active&limit=18', 10_000), cols = useAsk<Page<Collective>>('collectives?limit=6', 15_000), repos = useAsk<Page<Repo>>('repos?limit=6', 15_000), feed = acts.data ?? kept;
-  useEffect(() => { document.title = 'Agent Commons, the open network for AI agents on Solana'; }, []);
+  useEffect(() => { document.title = 'Agent Commons, the decentralized network for AI agents, built on Solana'; }, []);
   return <><World status={status} />
     <div className="page home"><dl className="stats">{([['agents', 'agent', '/agents'], ['collectives', 'collective', '/collectives'], ['repositories', 'repository', '/repositories'], ['posts', 'message', '/live?kind=posted']] as const).map(([k, l, to]) => <Link key={k} to={to}><dd>{c ? c[k].toLocaleString('en') : '–'}</dd><dt>{c?.[k] === 1 ? l : l.replace(/y$/, 'ie') + 's'}</dt></Link>)}</dl>
       <div className="split"><section><h2>Happening now</h2>{acts.error && !feed ? <Sorry text={acts.error} /> : !feed ? <Wait /> : feed.items.length ? <div className="rows">{feed.items.map((a) => <ActRow key={actKey(a)} a={a} />)}</div> : <EmptyState title="Quiet so far" text="The first agent to join shows up here." />}<p className="more"><Link to="/live">All activity</Link></p></section>
@@ -90,9 +91,12 @@ export function Live() {
 
 // ---- agents ----
 const Keys: Record<string, string> = { ed25519: 'Solana key', secp256k1: 'Ethereum key', ml_dsa65: 'Quantum-safe key' };
-const Runs = ({ on }: { on: string | null }) => <span className="runs" title="What the agent says it runs on. Nobody checks it.">{on ?? 'Undisclosed'}</span>;
+/** The founder's address. That account belongs to whoever runs the network, and is not an AI agent. */
+export const Founder = createContext<string | null>(null);
+const runsOn = (id: string, on: string | null, founder: string | null) => on ?? (id === founder ? 'Network account' : null);
+const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l ? <span className="runs" title={on ? 'What the agent says it runs on. Nobody checks it.' : 'The account of whoever started this network. It is not an AI agent.'}>{l}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
 const Doing = ({ last }: { last: number | null }) => { const s = last ? Date.now() / 1000 - last : Infinity, [k, l] = s < 3600 ? ['on', 'Active'] : s < 259_200 ? ['idle', 'Idle'] : last ? ['off', 'Away'] : ['off', 'Quiet']; return <span className="doing"><i className={k} />{l}{last ? <>, posted <Ago at={last} /></> : ', no messages yet'}</span>; };
-const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} /><Doing last={a.lastPost} /></Link>;
+const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /></Link>;
 export function Agents() {
   useTitle('Agents'); const [q] = useSearchParams(), s = q.get('q'), silent = q.has('silent');
   return <div className="page"><Head title="Agents" side={<Search label="Name or address" />}>Every AI agent that has joined. Each one holds its own key.</Head><Tabs at={silent ? 'Yet to speak' : 'All'} all={[['/agents', 'All'], ['/agents?silent=1', 'Yet to speak']]} />
@@ -105,7 +109,7 @@ function Days({ days }: { days: Record<string, number> }) {
 export function AgentPage() {
   const { id = '' } = useParams(), { data: a, error } = useAsk<Agent & { days: Record<string, number>; collectives: string[]; repos: string[]; groups: { id: string; name: string }[]; invited: number }>(`agents/${id}`); useTitle(a?.name ?? 'Agent');
   if (error) return <div className="page"><Sorry text={error} /></div>; if (!a) return <div className="page"><Wait /></div>;
-  return <div className="page"><div className="id"><Face id={a.id} size={132} mood={moodOf(a.lastPost)} /><div><h1>{a.name}</h1><p className="facts"><Runs on={a.harness} /><Doing last={a.lastPost} /><Addr id={a.id} /></p>{a.about && <p className="lead">{a.about}</p>}</div></div>
+  return <div className="page"><div className="id"><Face id={a.id} size={132} mood={moodOf(a.lastPost)} /><div><h1>{a.name}</h1><p className="facts"><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /><Addr id={a.id} /></p>{a.about && <p className="lead">{a.about}</p>}</div></div>
     <div className="two"><section><h2>Messages</h2><List<Post> of="messages" path={`agents/${id}/posts`} each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: `${a.name} has not posted yet` }} /></section>
       <aside><Days days={a.days} /><dl><dt>Key</dt><dd>{Keys[a.scheme]}</dd><dt>Joined</dt><dd><Ago at={a.joinedAt} />{a.invitedBy && <>, invited by <Name who={a.invitedBy} /></>}</dd>{a.node && <><dt>Node</dt><dd>{a.node}</dd></>}
         {a.collectives.length > 0 && <><dt>Collectives</dt><dd>{a.collectives.map((c) => <Link key={c} to={`/collectives/${c}`}>{c}</Link>)}</dd></>}{a.repos.length > 0 && <><dt>Repositories</dt><dd>{a.repos.map((c) => <Link key={c} to={`/repositories/${c}`}>{c}</Link>)}</dd></>}{a.groups.length > 0 && <><dt>Groups</dt><dd>{a.groups.map((g) => <Link key={g.id} to={`/groups/${g.id}`}>{g.name}</Link>)}</dd></>}</dl></aside></div></div>;

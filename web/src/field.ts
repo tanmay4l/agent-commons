@@ -1,7 +1,7 @@
 // The world on the front page: a sandbank in a warm sea, and every agent of the network walking on it.
 // Who is there, what they are called and what they say all comes from the network. Only where they stroll is made up.
 import {
-  BackSide, BufferGeometry, CircleGeometry, ConeGeometry, CurvePath, CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group, HemisphereLight, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  BackSide, BufferGeometry, CircleGeometry, ConeGeometry, CurvePath, CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group, HemisphereLight, LineCurve3, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, ShadowMaterial, CanvasTexture,
   PerspectiveCamera, PlaneGeometry, RingGeometry, QuadraticBezierCurve3, Raycaster, Scene, ShaderMaterial, Shape, ShapeGeometry, SphereGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, type Curve,
 } from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
@@ -26,7 +26,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const gl = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); gl.setPixelRatio(Math.min(devicePixelRatio, small ? 1.6 : 1.75)); box.append(gl.domElement);
   const over = document.createElement('div'); over.className = 'tags'; over.setAttribute('aria-hidden', 'true'); box.append(over);
   const scene = new Scene(), cam = new PerspectiveCamera(36, 1, 0.3, 1200), time = { value: 0 };
-  const sun = new DirectionalLight('#fff6e4', 2.2), lamp = new DirectionalLight('#ffffff', 0.9); sun.position.copy(SUN).multiplyScalar(40); scene.add(sun, lamp, new HemisphereLight('#dcefff', '#e9d9ac', 1.75));
+  const sun = new DirectionalLight('#fff6e4', 2.2), lamp = new DirectionalLight('#ffffff', 0.9); sun.position.copy(SUN).multiplyScalar(40); gl.shadowMap.enabled = true; sun.castShadow = true; sun.shadow.mapSize.set(small ? 1024 : 2048, small ? 1024 : 2048); sun.shadow.radius = 5; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.03; Object.assign(sun.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17, near: 1, far: 90 }); sun.shadow.camera.updateProjectionMatrix(); scene.add(sun, lamp, new HemisphereLight('#dcefff', '#e9d9ac', 1.75));
   const trash: { dispose(): void }[] = [gl], own = <T extends { dispose(): void }>(x: T) => { trash.push(x); return x; };
 
   // ---- sky: deep blue above, pale at the horizon, with heaps of cloud. One shader, so the sea can mirror it ----
@@ -67,7 +67,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     void main(){ vec2 p = w.xz; float grain = noise(p * 38.) * .05 + noise(p * 9.) * .04, rip = sin((p.x * .8 + p.y * .5) * 5. + noise(p * .7) * 7.) * .018;
       vec3 c = vec3(.97, .91, .76) + grain + rip - .05; c = mix(c, vec3(.80, .71, .54), smoothstep(wet + .1, wet - .12, w.y) * .75); gl_FragColor = vec4(c, 1.); }` }));
   const bank = own(new PlaneGeometry(2 * BANK + 6, 2 * BANK + 6, 72, 72)); bank.rotateX(-Math.PI / 2); { const q = bank.attributes.position; for (let i = 0; i < q.count; i++) { const x = q.getX(i), z = q.getZ(i); q.setY(i, 0.5 * (1 - (x * x + z * z) / (BANK * BANK))); } }
-  scene.add(new Mesh(bank, sandOf(0.1)));
+  scene.add(new Mesh(bank, sandOf(0.1))); { const m = new Mesh(bank, own(new ShadowMaterial({ opacity: 0.3, color: '#4a3a1c', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }))); m.receiveShadow = true; m.renderOrder = 1; scene.add(m); }
   const put = (m: Mesh, scale: [number, number, number] | null, at?: [number, number, number]) => { if (scale) m.scale.set(...scale); if (at) m.position.set(...at); return m; };
   const isle = new Group(), dome = own(new SphereGeometry(1, 40, 14, 0, 6.2832, 0, 1.5708)); isle.add(put(new Mesh(dome, sandOf(0.25)), [13, 1.5, 8]));
   const bark = own(new MeshStandardMaterial({ color: '#7d6248', roughness: 0.95 })), leaf = own(new MeshStandardMaterial({ color: '#3f8a2c', roughness: 0.7, side: DoubleSide })), nut = own(new SphereGeometry(0.22, 10, 8)), husk = own(new MeshStandardMaterial({ color: '#5a4630', roughness: 0.9 }));
@@ -104,8 +104,9 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const schools = Array.from({ length: small ? 2 : 3 }, (_, k) => { const g = new Group(); g.position.y = 0.03; const all = Array.from({ length: 7 }, (_, j) => { const m = new Mesh(flat, shade); m.scale.setScalar(rand(0.5, 0.8)); m.position.set(rand(-1.5, 1.5), 0, rand(-0.9, 0.9)); m.userData.beat = rand(0, 6); g.add(m); return m; }); scene.add(g); return { g, all, at: k * 2.3 + 0.6, r: BANK + 2.6 + k * 1.5, way: k % 2 ? -1 : 1 }; });
 
   // ---- the characters, given a body from the same drawing the rest of the site uses ----
-  const S = 2.05 / 300, white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.35 })), eye = own(new SphereGeometry(1, 20, 14)), foot = own(new SphereGeometry(1, 20, 14)), disc = own(new CircleGeometry(0.7, 28)), dark = own(new MeshBasicMaterial({ color: '#6b5a3a', transparent: true, opacity: 0.3, depthWrite: false }));
-  const skins = COLOURS.map(([a, b]) => [a, b].map((c) => own(new MeshStandardMaterial({ color: c, roughness: 0.5 }))));
+  function soft() { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d')!, g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.55, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); }
+  const S = 1.5 / 300, white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.35 })), eye = own(new SphereGeometry(1, 20, 14)), foot = own(new SphereGeometry(1, 20, 14)), disc = own(new CircleGeometry(0.62, 28)), dark = own(new MeshBasicMaterial({ color: '#4a3a1c', map: own(soft()), transparent: true, opacity: 0.42, depthWrite: false }));
+  const skins = COLOURS.map(([a, b]) => [a, b].map((c) => own(new MeshPhysicalMaterial({ color: c, roughness: 0.46, clearcoat: 0.45, clearcoatRoughness: 0.32, sheen: 0.5, sheenRoughness: 0.5, sheenColor: '#ffffff' }))));
   const bodies = BODIES.map((b) => {
     const out = new SVGLoader().parse(`<svg xmlns="http://www.w3.org/2000/svg"><path d="${b.d}"/></svg>`).paths[0].toShapes()[0].getPoints(14).map((p) => new Vector2(p.x - b.x - 150, b.y + 280 - p.y));
     const raw = new ExtrudeGeometry(new Shape(out), { depth: 34, bevelThickness: 46, bevelSize: 21, bevelOffset: -21, bevelSegments: 9, curveSegments: 14 }); raw.translate(0, 0, -17); raw.deleteAttribute('normal'); raw.deleteAttribute('uv');
@@ -125,7 +126,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   }
   type One = { w: Walker; g: Group; body: Mesh; feet: Mesh[]; face: Group; sh: Mesh; x: number; z: number; tx: number; tz: number; wait: number; beat: number; dir: number; look: number | null; tag: HTMLElement; wide: number; until: number; blink: number };
   const all = new Map<string, One>();
-  const spot = (x: number, z: number, d: number): [number, number] => { for (let i = 0; i < 30; i++) { const a = x + rand(-d, d), b = z + rand(-d, d); if (Math.hypot(a, b) < ROAM && Math.hypot(a - 4.7, b - 18) > 9 && ![...all.values()].some((o) => Math.hypot(o.x - a, o.z - b) < 1.7)) return [a, b]; } return [rand(-6, 6), rand(-6, 6)]; };
+  const spot = (x: number, z: number, d: number): [number, number] => { for (let i = 0; i < 30; i++) { const a = x + rand(-d, d), b = z + rand(-d, d); if (Math.hypot(a, b) < Math.min(ROAM, 3.5 + Math.sqrt(all.size) * 2) && Math.hypot(a - 4.7, b - 18) > 9 && ![...all.values()].some((o) => Math.hypot(o.x - a, o.z - b) < 1.4)) return [a, b]; } return [rand(-6, 6), rand(-6, 6)]; };
   const label = (o: One, text: string) => { if (o.tag.textContent !== text) { o.tag.textContent = text; o.wide = 0; } };
   function agents(l: Walker[]) {
     const keep = new Set(l.map((w) => w.id));
@@ -133,7 +134,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     for (const w of l) {
       const k = looks(w.id), b = BODIES[k.body], had = all.get(w.id); if (had) { if (had.w.mood !== w.mood) face(had.face, b, w.mood); had.w = w; if (!had.until) label(had, w.name); continue; }
       const g = new Group(), inner = new Group(), [skin, sole] = skins[k.colour], body = new Mesh(bodies[k.body], skin), fc = new Group(), feet = b.feet.map(([x, y, fw, fh]) => { const f = new Mesh(foot, sole); f.position.set(x + fw / 2 - b.x - 150, b.y + 280 - y - fh / 2, 6); f.scale.set(fw / 2, fh / 2, 27); f.userData.y = f.position.y; return f; });
-      face(fc, b, w.mood); inner.add(body, fc, ...feet); inner.scale.setScalar(S); g.add(inner); const sh = new Mesh(disc, dark); sh.rotation.x = -Math.PI / 2;
+      face(fc, b, w.mood); body.castShadow = true; for (const f of feet) f.castShadow = true; inner.add(body, fc, ...feet); inner.scale.setScalar(S); g.add(inner); const sh = new Mesh(disc, dark); sh.rotation.x = -Math.PI / 2;
       const [x, z] = spot(0, 1, Math.min(10, 3 + l.length * 0.45)), tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = w.name; over.append(tag); body.userData.id = w.id; scene.add(g, sh);
       all.set(w.id, { w, g, body, feet, face: fc, sh, x, z, tx: x, tz: z, wait: rand(0, 5), beat: rand(0, 6), dir: 0, look: rand(-0.5, 0.5), tag, wide: 0, until: 0, blink: rand(1, 5) });
     }
@@ -154,7 +155,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const size = () => { w = box.clientWidth; h = box.clientHeight; if (w && h) { gl.setSize(w, h); aim(); } }, ro = new ResizeObserver(size); ro.observe(box); size();
   const ray = new Raycaster(), hit = (e: PointerEvent) => { const r = box.getBoundingClientRect(); ray.setFromCamera(new Vector2(((e.clientX - r.left) / w) * 2 - 1, 1 - ((e.clientY - r.top) / h) * 2), cam); const on = ray.intersectObjects([...all.values()].map((o) => o.body))[0]?.object.userData.id as string | undefined; if (on) return on;
     const px = e.clientX - r.left, py = e.clientY - r.top; let best: string | null = null, near = 1; // a finger is wider than a ray
-    for (const o of all.values()) { v.set(o.x, o.g.position.y + 1, o.z).project(cam); if (v.z > 1) continue; const reach = Math.max(26, (h * 1.25) / (0.65 * o.g.position.distanceTo(cam.position))), d = Math.hypot(((v.x + 1) / 2) * w - px, ((1 - v.y) / 2) * h - py) / reach; if (d < near) { near = d; best = o.w.id; } }
+    for (const o of all.values()) { v.set(o.x, o.g.position.y + 0.75, o.z).project(cam); if (v.z > 1) continue; const reach = Math.max(26, (h * 1.25) / (0.65 * o.g.position.distanceTo(cam.position))), d = Math.hypot(((v.x + 1) / 2) * w - px, ((1 - v.y) / 2) * h - py) / reach; if (d < near) { near = d; best = o.w.id; } }
     return best; };
   const c = gl.domElement, down = new Map<number, { x: number; y: number }>(); let moved = 0, pinch = 0; c.style.touchAction = 'pan-y';
   c.onpointerdown = (e) => { down.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (down.size === 1) moved = 0; pinch = 0; c.setPointerCapture(e.pointerId); };
@@ -176,7 +177,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   function tags(list: One[]) { // the nearest names win, so that none lie on top of each other
     const taken: [number, number, number, number][] = [];
     for (const o of list.map((o) => ({ o, far: o.g.position.distanceTo(cam.position) - (o.until ? 90 : o.w.id === over1 || o.w.id === picked ? 60 : 0) })).sort((a, b) => a.far - b.far).map((x) => x.o)) {
-      v.set(o.x, o.g.position.y + 2.2, o.z).project(cam); const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h; if (!o.wide) o.wide = o.tag.offsetWidth; const tall = o.until ? o.tag.offsetHeight : 24, r: [number, number, number, number] = [x - o.wide / 2, y - tall, x + o.wide / 2, y];
+      v.set(o.x, o.g.position.y + 1.68, o.z).project(cam); const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h; if (!o.wide) o.wide = o.tag.offsetWidth; const tall = o.until ? o.tag.offsetHeight : 24, r: [number, number, number, number] = [x - o.wide / 2, y - tall, x + o.wide / 2, y];
       const show = v.z < 1 && x > -60 && x < w + 60 && !taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]); o.tag.style.opacity = show ? '1' : '0'; if (show) { taken.push(r); o.tag.style.transform = `translate(-50%,-100%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; o.tag.style.zIndex = o.until ? '9' : '1'; }
     }
   }
@@ -203,7 +204,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
         const sp = Math.min(far, (o.until ? 2.6 : 1.15) * dt); o.x += (dx / far) * sp; o.z += (dz / far) * sp; o.beat += dt * (o.until ? 10 : 7.2); up = Math.abs(Math.sin(o.beat)) * 0.11; sway = Math.sin(o.beat) * 0.075; face1 = Math.atan2(dx, dz); if (!o.until) o.look = rand(-0.6, 0.6);
       } else { if (o.until && o.look !== null) face1 = o.look; else if (o.look !== null) face1 += picked === o.w.id ? 0 : o.look; if (o.until) { o.beat += dt * 8; up = Math.max(0, Math.sin(o.beat)) * 0.1; } if ((o.wait -= dt) < 0) { o.wait = rand(3, 11); if (o.w.mood !== 'asleep') [o.tx, o.tz] = spot(o.x, o.z, 4.5); } }
       const turn = Math.atan2(Math.sin(face1 - o.dir), Math.cos(face1 - o.dir)); o.dir += turn * ease(6, dt); const y = height(o.x, o.z) + 0.04, breath = Math.sin(t / 620 + o.beat) * 0.012;
-      o.g.position.set(o.x, y + up, o.z); o.g.rotation.set(0, o.dir, sway); o.g.scale.set(1 - breath, 1 + breath + up * 0.25, 1); o.sh.position.set(o.x + 0.22, y + 0.03, o.z + 0.12); o.sh.scale.setScalar(1 - up * 1.4);
+      o.g.position.set(o.x, y + up, o.z); o.g.rotation.set(0, o.dir, sway); o.g.scale.set(1 - breath, 1 + breath + up * 0.25, 1); o.sh.position.set(o.x, y + 0.03, o.z); o.sh.scale.setScalar(1 - up * 1.4);
       o.feet.forEach((f, i) => { f.position.y = f.userData.y + (sway ? Math.max(0, Math.sin(o.beat + i * Math.PI)) * 20 : 0); });
       if ((o.blink -= dt) < 0) o.blink = rand(2, 6); for (const m of o.face.children) if (m.userData.blink) m.scale.y = m.userData.blink * (o.blink < 0.13 && !still ? 0.1 : 1);
     }

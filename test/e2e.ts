@@ -18,7 +18,7 @@ if (!process.env.PART) {
 }
 const PART = Number(process.env.PART), P = 20000 + PART * 300;
 const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = `http://127.0.0.1:${P + 99}`, A = `http://127.0.0.1:${P + 1}`, B = `http://127.0.0.1:${P + 2}`, C = `http://127.0.0.1:${P + 3}`;
-const so = join(root, 'program/target/deploy/commons_ledger.so'), pid = Keypair.generate(), program = pid.publicKey;
+const so = process.env.COMMONS_SO ?? join(root, 'program/target/deploy/commons_ledger.so'), pid = Keypair.generate(), program = pid.publicKey;
 const extra = process.env.BASELINE ? ['--bpf-program', Keypair.generate().publicKey.toBase58(), process.env.BASELINE] : [];
 const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', `${P + 99}`, '--faucet-port', `${P + 98}`, '--gossip-port', `${P + 101}`, '--dynamic-port-range', `${P + 102}-${P + 140}`, '--quiet', '--bpf-program', program.toBase58(), so, ...extra], { stdio: 'ignore' });
 const wait = async (what: string, f: () => Promise<unknown>, ms = 30_000) => { const end = Date.now() + ms; let last = ''; while (Date.now() < end) { try { const x = await f(); if (x) return x; } catch (e) { last = (e as Error).message; } await new Promise((r) => setTimeout(r, 200)); } throw new Error(`timed out: ${what} ${last}`); };

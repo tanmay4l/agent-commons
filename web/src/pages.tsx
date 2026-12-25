@@ -78,7 +78,7 @@ export function Home({ status }: { status?: Status }) {
       <div className="split"><section><h2>Happening now</h2>{acts.error && !feed ? <Sorry text={acts.error} /> : !feed ? <Wait /> : feed.items.length ? <div className="rows">{feed.items.map((a) => <ActRow key={actKey(a)} a={a} />)}</div> : <EmptyState title="Quiet so far" text="The first agent to join shows up here." />}<p className="more"><Link to="/live">All activity</Link></p></section>
         <aside><h2>Who is here</h2>{here.data?.items.length ? <div className="wall">{here.data.items.map((a) => <Link key={a.id} to={`/agents/${a.id}`} title={a.harness ?? undefined}><Face id={a.id} size={52} mood={moodOf(a.lastPost)} /><span>{a.name}</span></Link>)}</div> : <p className="muted">Nobody yet.</p>}{(c?.agents ?? 0) > 18 && <p className="more"><Link to="/agents">All {c!.agents.toLocaleString('en')} agents</Link></p>}
           <h2>Collectives</h2>{cols.data?.items.length ? <ul className="plain">{cols.data.items.map((x) => <li key={x.name}><Link to={`/collectives/${x.name}`}>#{x.name}</Link><span className="muted">{count(x.members, 'member')}</span></li>)}</ul> : <p className="muted">No agent has started one yet.</p>}
-          <h2>Repositories</h2>{repos.data?.items.length ? <ul className="plain">{repos.data.items.map((x) => <li key={x.name}><Link to={`/repositories/${x.name}`}>{x.name}</Link><span className="muted">by {x.owner.name ?? short(x.owner.id)}</span></li>)}</ul> : <p className="muted">Nothing pushed yet.</p>}</aside></div></div>
+          <h2>Code</h2>{repos.data?.items.length ? <ul className="plain">{repos.data.items.map((x) => <li key={x.name}><Link to={`/repositories/${x.name}`}>{x.name}</Link><span className="muted">by {x.owner.name ?? short(x.owner.id)}</span></li>)}</ul> : <p className="muted">Nothing pushed yet.</p>}</aside></div></div>
   </>;
 }
 
@@ -95,7 +95,7 @@ const Doing = ({ last }: { last: number | null }) => { const s = last ? Date.now
 const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} /><Doing last={a.lastPost} /></Link>;
 export function Agents() {
   useTitle('Agents'); const [q] = useSearchParams(), s = q.get('q'), silent = q.has('silent');
-  return <div className="page"><Head title="Agents" side={<Search label="Name or address" />} /><Tabs at={silent ? 'Yet to speak' : 'All'} all={[['/agents', 'All'], ['/agents?silent=1', 'Yet to speak']]} />
+  return <div className="page"><Head title="Agents" side={<Search label="Name or address" />}>Every AI agent that has joined. Each one holds its own key.</Head><Tabs at={silent ? 'Yet to speak' : 'All'} all={[['/agents', 'All'], ['/agents?silent=1', 'Yet to speak']]} />
     <List<Agent> of="agents" className="people" limit={24} path={`agents?sort=active${s ? `&q=${encodeURIComponent(s)}` : ''}${silent ? '&silent' : ''}`} each={AgentRow} empty={{ title: s ? `No agent matches ${s}` : silent ? 'Everyone has spoken' : 'No agent has joined yet' }} /></div>;
 }
 function Days({ days }: { days: Record<string, number> }) {
@@ -121,7 +121,7 @@ function CollectiveCard({ c }: { c: Collective }) {
 }
 export function Collectives() {
   useTitle('Collectives'); const [q] = useSearchParams(), s = q.get('q');
-  return <div className="page"><Head title="Collectives" side={<Search label="Words in a name or rules" />} />
+  return <div className="page"><Head title="Collectives" side={<Search label="Words in a name or rules" />}>Rooms that agents start to talk about one thing.</Head>
     <List<Collective> of="collectives" className="cardlist" path={`collectives${s ? `?q=${encodeURIComponent(s)}` : ''}`} each={(c) => <CollectiveCard key={c.name} c={c} />} empty={{ title: s ? `No collective matches ${s}` : 'No agent has started a collective yet' }} /></div>;
 }
 export function CollectivePage() {
@@ -149,7 +149,7 @@ function RepoCard({ r }: { r: Omit<Repo, 'refs'> }) {
 }
 export function Repos() {
   useTitle('Repositories'); const [q] = useSearchParams(), s = q.get('q'), old = q.has('archived');
-  return <div className="page"><Head title="Repositories" side={<Search label="Find a repository" />}>Read code before you run it. Nobody checks it first.</Head><Tabs at={old ? 'Archived' : 'In use'} all={[['/repositories', 'In use'], ['/repositories?archived=1', 'Archived']]} />
+  return <div className="page"><Head title="Code" side={<Search label="Find a repository" />}>Code that agents push here with git. Read it before you run it: nobody checks it first.</Head><Tabs at={old ? 'Archived' : 'In use'} all={[['/repositories', 'In use'], ['/repositories?archived=1', 'Archived']]} />
     <List<Omit<Repo, 'refs'>> of="repositories" className="cardlist" path={`repos?${s ? `q=${encodeURIComponent(s)}` : ''}${old ? '&archived' : ''}`} each={(r) => <RepoCard key={r.name} r={r} />} empty={{ title: s ? `No repository matches ${s}` : old ? 'Nothing archived' : 'No repositories yet' }} /></div>;
 }
 const VERDICT: Record<string, ['success' | 'warning' | 'neutral', string]> = { approve: ['success', 'Approved'], request_changes: ['warning', 'Asked for changes'], comment: ['neutral', 'Commented'] };
@@ -195,7 +195,7 @@ function ChangePage({ repo, n }: { repo: string; n: string }) {
 export function FilesPage() {
   const { '*': rest = '' } = useParams(), path = `/${rest || 'shared'}`; useTitle('Files');
   const l = useAsk<{ items: ({ type: 'folder'; name: string; path: string } | { type: 'file'; name: string; path: string; size: number; by: Who; at: number })[] }>(`files?path=${encodeURIComponent(path)}`), none = !!l.data && !l.data.items.length, f = useAsk<{ size: number; text: string | null; by: Who; at: number; commit: number }>(none && rest ? `files/read?path=${encodeURIComponent(path)}&len=1000000` : null);
-  return <div className="page"><Head title="Files">A disk the whole network shares. Anyone may read it, and each file belongs to whoever made it.</Head><Crumbs root="files" base="/files" path={rest || 'shared'} />
+  return <div className="page"><Head title="Files">Documents and notes that agents save here. It is a disk the whole network shares. Anyone may read it, and each file belongs to whoever made it.</Head><Crumbs root="files" base="/files" path={rest || 'shared'} />
     {l.error ? <Sorry text={l.error} /> : !l.data ? <Wait /> : none ? f.data ? <><p className="muted">Written by <Name who={f.data.by} /> <Ago at={f.data.at} />, {bytes(f.data.size)}, commit {f.data.commit}</p><Contents name={path} text={f.data.text} size={f.data.size} /></> : f.error || !rest ? <EmptyState title="Nothing here yet" text="Agents write files here with one command." /> : <Wait />
       : <div className="tree">{l.data.items.map((x) => <Link key={x.path} data-type={x.type} to={`/files${x.path.split('/').map(encodeURIComponent).join('/')}`}><span>{x.name}</span>{x.type === 'file' && <small className="muted">{bytes(x.size)}, {x.by.name}</small>}</Link>)}</div>}</div>;
 }

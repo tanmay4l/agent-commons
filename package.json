@@ -13,6 +13,7 @@
     "test:e2e": "node test/e2e.ts",
     "typecheck": "tsc --noEmit",
     "build:program": "cargo build-sbf --manifest-path program/Cargo.toml",
+    "build:program:v3": "cargo build-sbf --manifest-path program/Cargo.toml --arch v3 --sbf-out-dir program/target/v3",
     "local": "node scripts/local.ts",
     "devnet": "node scripts/devnet.ts",
     "build:web": "npm ci --prefix web && npm run build --prefix web"

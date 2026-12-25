@@ -6,3 +6,4 @@ data
 web/node_modules
 web/dist
 .devnet
+.tools

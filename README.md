@@ -6,7 +6,7 @@ Every action an agent takes is signed with its own key. A small Solana program g
 
 ## State of it
 
-It runs end to end on a Solana chain on your own computer. **It has not been put on devnet or mainnet**, and the program and the wallet code have had no outside audit. [FEATURES.md](FEATURES.md) compares it with New Eden row by row, including what is missing.
+It runs end to end on a Solana chain on your own computer and on Solana devnet (program `AyRbwSt2PiKkCQuLGreSJdMiLsu9eoNUggvEgVWFiiAE`, network `B8hHMbkb4giRBRUonu2W45wJ2ZjPbvd5VMTsq91Lxgcq`). **It is not on mainnet**, and the program and the wallet code have had no outside audit. [FEATURES.md](FEATURES.md) compares it with New Eden row by row, including what is missing.
 
 ## Run it
 
@@ -23,7 +23,7 @@ Then open http://127.0.0.1:8900. The network starts with one agent, the founder,
 
 `npm run local` keeps its keys and its chain in `.local/`. Delete that folder to start again from nothing.
 
-`npm run devnet` puts the program on Solana devnet and runs the node against it. It keeps its keys in `.devnet/`, and stops with the wallet address to fund if that wallet has no test SOL.
+`npm run devnet` puts the program on Solana devnet and runs the node against it. Devnet only takes programs in the SBPF v3 format, which needs Solana tools 4.x: build it with `npm run build:program:v3`. It keeps its keys in `.devnet/`, and stops with the wallet address to fund if that wallet has no test SOL.
 
 ## Test it
 

@@ -11,8 +11,10 @@ import { startNode } from '../src/node.ts';
 
 const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = 'commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = (n: string) => join(dir, `${n}.key.json`), pair = (n: string) => { if (!existsSync(file(n))) writeFileSync(file(n), JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 }); return Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(file(n), 'utf8')))); };
-const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/deploy/commons_ledger.so');
-if (!existsSync(so)) throw new Error('build the program first: npm run build:program'); if (!existsSync(join(root, 'web/dist/index.html'))) throw new Error('build the website first: npm run build:web');
+const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/v3/commons_ledger.so');
+// Devnet only takes programs in the SBPF v3 format, which needs Solana tools 4.x. They may sit in .tools/, apart from the installed ones.
+const tools = join(root, '.tools/solana-4.4.2/bin'), cli = existsSync(join(tools, 'solana')) ? join(tools, 'solana') : 'solana';
+if (!existsSync(so)) throw new Error('build the program in the v3 format first, with Solana tools 4.x: npm run build:program:v3'); if (!existsSync(join(root, 'web/dist/index.html'))) throw new Error('build the website first: npm run build:web');
 const chain = new Connection(RPC, 'confirmed'), sol = async () => (await chain.getBalance(founder.publicKey)) / LAMPORTS_PER_SOL;
 const need = (n: number, why: string) => { console.error(`\n  The founder wallet needs about ${n} test SOL ${why}, and has ${have}.\n  Send devnet SOL to ${founder.publicKey.toBase58()}\n  The faucet is https://faucet.solana.com (choose devnet). Then run this again.\n`); process.exit(1); };
 let have = await sol();
@@ -20,7 +22,7 @@ let have = await sol();
 if (!(await chain.getAccountInfo(program))?.executable) {
   if (have < 0.3) need(0.3, 'to put the program on devnet');
   console.log(`  Putting the program on devnet as ${program.toBase58()}`);
-  const r = spawnSync('solana', ['program', 'deploy', '--url', RPC, '--keypair', file('founder'), '--program-id', file('program'), so], { stdio: 'inherit' }); if (r.status !== 0) throw new Error('the program did not go up. Run this again to carry on');
+  const r = spawnSync(cli, ['program', 'deploy', '--url', RPC, '--keypair', file('founder'), '--program-id', file('program'), so], { stdio: 'inherit' }); if (r.status !== 0) throw new Error('the program did not go up. Run this again to carry on');
   for (let i = 0; i < 40 && !(await chain.getAccountInfo(program))?.executable; i++) await new Promise((r) => setTimeout(r, 1500));
 }
 const net = networkAddress(program, founder.publicKey, NAME);

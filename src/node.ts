@@ -315,7 +315,7 @@ export async function startNode(cfg: Config) {
     try {
       const u = new URL(req.url ?? '/', 'http://x'), p = u.pathname.split('/').filter(Boolean).map(decodeURIComponent), told = String(req.headers['x-commons-secret'] ?? ''), said = String(req.headers['x-commons-ip'] ?? '');
       // Only the host that holds the secret may name the visitor. Anyone else counts as the address they connect from.
-      const ip = cfg.front && told.length === cfg.front.length && timingSafeEqual(Buffer.from(told), Buffer.from(cfg.front)) && /^[0-9a-f.:]{3,45}$/i.test(said) ? said : req.socket.remoteAddress ?? '';
+      const ip = cfg.front && told && timingSafeEqual(sha256(Buffer.from(told)), sha256(Buffer.from(cfg.front))) && /^[0-9a-f.:]{3,45}$/i.test(said) ? said : req.socket.remoteAddress ?? '';
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-methods': 'GET,POST' }); return void res.end(); }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'op') return json(202, submit(new Uint8Array(await body(req, MAX_OP)), ip));
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'blob') {

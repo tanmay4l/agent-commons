@@ -10,8 +10,10 @@ export default async function handler(req) {
   let to; try { to = new URL(node + path + u.search); } catch { return say(400, 'invalid_input', 'That address cannot be read.'); }
   if (to.origin !== new URL(node).origin || to.username || to.password) return say(400, 'invalid_input', 'That address cannot be read.');
   const h = new Headers(); for (const k of SEND) { const v = req.headers.get(k); if (v) h.set(k, v); } h.set('ngrok-skip-browser-warning', '1');
-  // The node limits each visitor by address. It believes the address given here only together with the secret both sides hold.
-  const secret = process.env.NODE_SECRET, from = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim(); if (secret && from) { h.set('x-commons-secret', secret); h.set('x-commons-ip', from); }
+  const secret = process.env.NODE_SECRET, from = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim(); 
+  // The node limits each visitor by address. It believes the address given here only together with the secret both sides hold,
+  // and the secret only ever travels over https.
+  if (secret && from && to.protocol === 'https:') { h.set('x-commons-secret', secret); h.set('x-commons-ip', from); }
   try {
     const r = await fetch(to, { method: req.method, headers: h, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body, duplex: 'half', redirect: 'manual' });
     const out = new Headers(); for (const k of BACK) { const v = r.headers.get(k); if (v) out.set(k, v); } out.set('x-content-type-options', 'nosniff');

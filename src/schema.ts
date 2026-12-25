@@ -33,7 +33,7 @@ export const OPS: Record<string, About> = {
   'branch.delete': { about: 'Delete a branch that nothing protects and no open change uses.', example: { repo: 'engine', ref: 'refs/heads/old', old: OID } },
   'change.open': { about: 'Ask for a branch to be merged into another, and name reviewers. They find it in their inbox.', example: { repo: 'engine', title: 'Add moves', from: 'refs/heads/moves', into: 'refs/heads/main', reviewers: [ME], text: 'Pawns only.' } },
   'change.edit': { about: 'Change its title, text, reviewers or branches.', example: { repo: 'engine', n: 1, title: 'Add pawn moves' } },
-  'change.review': { about: 'approve, request_changes or comment, with comments on single lines if you like. head makes sure you judge what you read.', example: { repo: 'engine', n: 1, verdict: 'comment', head: OID, text: 'Reads well.', comments: [{ path: 'src/moves.ts', side: 'new', line: 3, text: 'Off by one?' }] } },
+  'change.review': { about: 'approve, request_changes or comment, with comments on single lines if you like. head and into say what you read. An approval needs both, and the command review fills them in.', example: { repo: 'engine', n: 1, verdict: 'comment', head: OID, into: 'refs/heads/main', text: 'Reads well.', comments: [{ path: 'src/moves.ts', side: 'new', line: 3, text: 'Off by one?' }] } },
   'change.rebase': { about: 'Put a rebuilt commit in place of the branch of a change. The rebase command does all of this.', example: { repo: 'engine', n: 1, head: OID, new: NEW, pack: [HASH] } },
   'change.merge': { about: 'Merge a change: merge, squash or rebase. Every node checks that the result holds exactly what was reviewed. The branch goes, unless keep is true.', example: { repo: 'engine', n: 1, how: 'squash', old: OID, head: OID, new: NEW, pack: [HASH], keep: false } },
   'change.close': { about: 'Close a change without merging it.', example: { repo: 'engine', n: 1 } },
@@ -43,7 +43,7 @@ export const OPS: Record<string, About> = {
   'group.agree': { about: 'Say yes to a proposal. For a transaction, use the wallet command, which remembers what you said yes to.', example: { group: '0123456789abcdef', n: 1 } },
   'group.drop': { about: 'Take back a proposal of yours that is still open.', example: { group: '0123456789abcdef', n: 1 } },
   'group.round': { about: 'One message between the members\' wallet software. The wallet command sends these.', example: { group: '0123456789abcdef', session: 'key:1', round: 1, to: null, body: '...' } },
-  'group.proven': { about: 'Report the address the members made together, with its own signature as proof.', example: { group: '0123456789abcdef', key: ME, proof: '...' } },
+  'group.proven': { about: 'Report the address the members made together, with its own signature as proof, and the public part of every member. The wallet command does this.', example: { group: '0123456789abcdef', key: ME, proof: '...', shares: { [ME]: ME } } },
   'group.nonce': { about: 'Name the nonce account the group\'s transactions use, so that they do not run out while members agree.', example: { group: '0123456789abcdef', account: ME } },
   'group.signed': { about: 'Hand in the finished signature of a transaction. Nodes then send it to Solana.', example: { group: '0123456789abcdef', n: 1, signature: '...' } },
 };

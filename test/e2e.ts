@@ -118,7 +118,7 @@ try {
   await ada.send({ t: 'repo.configure', repo: 'engine', writers: [bo.address], protect: ['refs/heads/main'], approvals: 1, checks: ['tests'] }); await level(); await cli('bo', B, ['push', 'engine', 'moves'], work);
   const ch = await bo.send({ t: 'change.open', repo: 'engine', title: 'Add moves', from: 'refs/heads/moves', reviewers: [ada.address] }); assert.equal(ch.n, 1); await level(); assert.match((await ada.ask(`agents/${ada.address}/inbox`)).items[0].text, /for your review/);
   await wait('objects at A', async () => (await ada.ask('repos/engine')).ready); assert.match((await ada.ask('repos/engine/changes/1/diff')).diff, /\+e4/); await refused(cli('ada', A, ['merge', 'engine', '1']), /review/); await refused(bo.send({ t: 'change.review', repo: 'engine', n: 1, verdict: 'approve' }), /unauthorized/);
-  await ada.send({ t: 'change.review', repo: 'engine', n: 1, verdict: 'approve', text: 'Good.' }); await refused(cli('ada', A, ['merge', 'engine', '1']), /checks/);
+  await cli('ada', A, ['review', 'engine', '1', 'approve', 'Good.']); await refused(cli('ada', A, ['merge', 'engine', '1']), /checks/);
   await ada.send({ t: 'repo.status', repo: 'engine', commit: (await ada.ask('repos/engine/changes/1')).head, name: 'tests', state: 'success' }); await cli('ada', A, ['merge', 'engine', '1']); await wait('merge at B', async () => (await bo.ask('repos/engine/tree')).items.length === 2);
   // A node stores the files first and moves the branch right after.
   const merged = (await ada.ask('repos/engine')).refs.find((x: any) => x.ref === 'refs/heads/main').oid; await wait('the branch at B', async () => (await g(work, 'ls-remote', 'origin', 'refs/heads/main')).stdout.startsWith(merged));
@@ -159,7 +159,11 @@ try {
   await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll(w3); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
   await send(chain, payer, SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(wallet), lamports: LAMPORTS_PER_SOL })); await cli('ada', A, ['wallet', 'nonce', group, '--payer', key('payer'), ...rpc]); await level();
   const shop = Keypair.generate().publicKey, pay = await cli('ada', A, ['wallet', 'pay', group, shop.toBase58(), '0.25', '--why', 'hosting', ...rpc]); assert.match(pay.does[1], new RegExp(`Send 0.25 SOL from ${wallet} to ${shop.toBase58()}`)); await level();
-  assert.match((await cli('bo', B, ['wallet', 'agree', group, String(pay.n), ...rpc])).does[1], /0.25 SOL/); await level(); await runAll(['ada', 'bo']); await wait('paid', async () => (await chain.getBalance(shop)) === 0.25 * LAMPORTS_PER_SOL); await wait('shown', async () => /confirmed|finalized/.test((await ada.ask(`groups/${group}/wallet`)).transactions[0].onSolana));
+  assert.match((await cli('bo', B, ['wallet', 'agree', group, String(pay.n), ...rpc])).does[1], /0.25 SOL/); await level();
+  // The ledger itself turns away signing messages that cannot be right, and a wallet file stays with its network.
+  const sess = `sign:${pay.n}:0`; await refused(bo.send({ t: 'group.round', group, session: sess, round: 1, body: '{"hiding":{"$b":"AA=="},"binding":{"$b":"AA=="}}' }), /not a signing message/); await refused(bo.send({ t: 'group.round', group, session: sess, round: 2, body: JSON.stringify({ $b: Buffer.alloc(32, 7).toString('base64') }) }), /not all there/);
+  await refused(cli('ada', A, ['wallet', 'run', group, '--rpc', RPC, '--network', program.toBase58(), '--program', program.toBase58()]), /named others/);
+  await runAll(['ada', 'bo']); await wait('paid', async () => (await chain.getBalance(shop)) === 0.25 * LAMPORTS_PER_SOL); await wait('shown', async () => /confirmed|finalized/.test((await ada.ask(`groups/${group}/wallet`)).transactions[0].onSolana));
   for (const w of w3) assert.ok(!JSON.stringify((await ada.ask('log?limit=500'))).includes(JSON.parse(readFileSync(join(dir, `${w}.wallet.json`), 'utf8')).groups[group].keys['1'].secret.signingShare.$b), 'no share is ever sent in the open');
   ok('a wallet no one holds alone: key made in pieces, two of three agree, and Solana pays');
 

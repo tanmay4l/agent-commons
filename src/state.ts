@@ -2,7 +2,7 @@
 // and gets the same state. Nothing here may read a clock, a file, the network or a random number.
 import { sha256 } from '@noble/hashes/sha2.js';
 import bs58 from 'bs58';
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { ed25519, ed25519_FROST as FROST } from '@noble/curves/ed25519.js';
 import { bytes, concat, hex } from './bytes.ts';
 import { MAX_OP, readOp, verifyText, type Op, type Scheme } from './op.ts';
 import type { Entry } from './ledger.ts';
@@ -53,6 +53,8 @@ export type Group = {
   id: string; name: string; members: Set<string>; joined: Set<string>; threshold: number; epoch: number; at: number; proposals: Proposal[];
   /** Each member's X25519 key, for the shares sent to that member alone. */
   sealing: Map<string, string>; rounds: Round[]; proven: Map<string, string>;
+  /** Each member's public part of the key, once all members reported the same ones. The ledger checks signing shares against them. */
+  parts: Map<string, string>; shares: Record<string, string> | null;
   /** The Solana address the members hold together, once every one of them has reported the same. */
   wallet: string | null; nonce: string | null; past: string[];
 };
@@ -108,6 +110,11 @@ const path = (v: unknown): string => {
 };
 export const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 /** What a group's shared key signs once, to show that the members really hold it. */
+/** How a member is named inside the shared key. */
+export const who = (address: string) => FROST.Identifier.derive(`commons:member:${address}`);
+/** 32 bytes of a signing message, as the wallet writes them. */
+const part = (v: unknown): Uint8Array<ArrayBuffer> => { const x = v && typeof (v as { $b?: unknown }).$b === 'string' ? new Uint8Array(Buffer.from((v as { $b: string }).$b, 'base64')) : null; if (!x || x.length !== 32) no('invalid_input', 'this is not a signing message'); return x!; };
+const offer = (by: string, body: string) => { let k: Record<string, unknown>; try { k = JSON.parse(body); } catch { no('invalid_input', 'this is not a signing message'); } const o = { identifier: who(by), hiding: part(k!?.hiding), binding: part(k!?.binding) }; try { ed25519.Point.fromBytes(o.hiding); ed25519.Point.fromBytes(o.binding); } catch { no('invalid_input', 'this is not a signing message'); } return o; };
 export const provenText = (net: string, group: string, epoch: number) => `commons:group-key:1:${net}:${group}:${epoch}`;
 export const inviteText = (net: string, nonce: string, expires: number) => `commons:invite:1:${net}:${nonce}:${expires}`;
 
@@ -280,7 +287,7 @@ export class State {
       p.state = 'done';
       // The new members make a new key. Old shares still open the old address, so it is kept in sight.
       if (g.wallet) g.past.push(g.wallet);
-      g.wallet = null; g.nonce = null; g.proven.clear(); g.rounds = [];
+      g.wallet = null; g.nonce = null; g.proven.clear(); g.parts.clear(); g.shares = null; g.rounds = [];
       for (const m of [...g.sealing.keys()]) if (!g.members.has(m)) g.sealing.delete(m);
     } else if (p.kind === 'manual') {
       if (this.steward === g.id) { this.publish(c, p.body.text as string); p.state = 'done'; } else p.state = 'dropped';
@@ -568,7 +575,10 @@ export class State {
       if (!['approve', 'request_changes', 'comment'].includes(verdict)) no('invalid_input', 'verdict is approve, request_changes or comment');
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`);
       if (ch.by === c.by && verdict !== 'comment') no('unauthorized', 'you can comment on your own change, not judge it');
+      // An approval names the commit and the target that were read, so it cannot land on something that changed meanwhile.
+      if (verdict === 'approve' && (typeof b.head !== 'string' || typeof b.into !== 'string')) no('invalid_input', 'to approve, give head and into as you read them. The command review does it for you');
       if (b.head !== undefined && b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
+      if (b.into !== undefined && b.into !== ch.into) no('stale', `the change now goes into ${ch.into}: read it again`);
       const comments = (list(b, 'comments', 50) as Record<string, unknown>[]).map((x) => {
         if (!x || typeof x !== 'object' || (x.side !== undefined && x.side !== 'old' && x.side !== 'new')) no('invalid_input', 'each comment has a path, a line, a text, and maybe side: old or new');
         return { path: str(x, 'path', 512), side: (x.side ?? 'new') as 'old' | 'new', line: int(x, 'line', 1, 1e9), text: str(x, 'text', 2000) };
@@ -606,7 +616,8 @@ export class State {
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`); if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}`);
       if (typeof to !== 'string' || !OID.test(to) || to === ZERO) no('invalid_input', 'new has to be the rebuilt commit');
       if (r.protect.has(ch.from) || ch.from === r.head) no('protected', `${ch.from} is protected`);
-      if (ch.by !== c.by && r.owner !== c.by) no('unauthorized', 'only its author or the owner of the repository may rebuild a change');
+      // Rebuilding replaces the branch, so it takes the owner, or the author of the change when the branch is theirs alone.
+      if (r.owner !== c.by && (ch.by !== c.by || r.log.some((x) => x.ref === ch.from && x.by !== c.by))) no('unauthorized', 'only the owner of the repository may rebuild this change, or its author if nobody else has pushed to its branch');
       return () => { this.setRef(r, c, ch.from, to as string, packs, 'replaced'); this.did(c, 'pushed', { repo: r.name, ref: ch.from, how: 'replaced', to }); };
     },
     'change.close': (c, b) => {
@@ -627,7 +638,7 @@ export class State {
     'group.form': (c, b) => {
       this.member(c.by); const label = str(b, 'name', 64), members = addresses(b, 'members', 20); if (!members.includes(c.by)) no('invalid_input', 'you have to be one of the members');
       members.forEach((m) => this.member(m)); const threshold = int(b, 'threshold', 1, members.length), id = c.opId.slice(0, 16), key = sealing(b);
-      return () => { this.groups.set(id, { id, name: label, members: new Set(members), joined: new Set([c.by]), threshold, epoch: 1, at: c.at, proposals: [], sealing: new Map(key ? [[c.by, key]] : []), rounds: [], proven: new Map(), wallet: null, nonce: null, past: [] }); this.did(c, 'formed_group', { group: id, name: label }); return { group: id }; };
+      return () => { this.groups.set(id, { id, name: label, members: new Set(members), joined: new Set([c.by]), threshold, epoch: 1, at: c.at, proposals: [], sealing: new Map(key ? [[c.by, key]] : []), rounds: [], proven: new Map(), parts: new Map(), shares: null, wallet: null, nonce: null, past: [] }); this.did(c, 'formed_group', { group: id, name: label }); return { group: id }; };
     },
     'group.join': (c, b) => { const g = this.group(b); if (!g.members.has(c.by)) no('unauthorized', 'the group does not name you'); const key = sealing(b);
       if (key && g.sealing.has(c.by) && g.rounds.length) no('wrong_state', 'your sealing key is in use'); return () => { g.joined.add(c.by); if (key) g.sealing.set(c.by, key); }; },
@@ -674,6 +685,18 @@ export class State {
         if (k && (picked.length < g.threshold || c.at - picked[picked.length - 1].at < 60)) no('wrong_state', 'the try before this one is not over');
         if (k && round === 1 && picked.some((v) => v.by === c.by) && !before.some((v) => v.round === 2 && v.by === c.by) && c.at - picked[picked.length - 1].at < 600) no('wrong_state', 'you did not finish the try before this one, so leave this one to the others');
       }
+      // A signing message that cannot be right is refused here. So whoever was picked and sends nonsense has sent nothing,
+      // and waits like anyone who stayed silent. (While the key is made there is nothing yet to check against.)
+      if (what === 'sign') {
+        const chosen = g.rounds.filter((v) => v.session === session && v.round === 1).slice(0, g.threshold);
+        if (round === 1) offer(c.by, body);
+        else {
+          if (chosen.length < g.threshold) no('wrong_state', 'the signers of this try are not all there yet'); if (!chosen.some((v) => v.by === c.by)) no('unauthorized', 'you are not one of the signers of this try');
+          const p = g.proposals[Number(x) - 1], pub = { signers: { min: g.threshold, max: g.members.size }, commitments: [new Uint8Array(bs58.decode(g.wallet!))], verifyingShares: Object.fromEntries(Object.entries(g.shares!).map(([m, s]) => [who(m), new Uint8Array(bs58.decode(s))])) };
+          let fits = false; try { fits = FROST.verifyShare(pub, chosen.map((v) => offer(v.by, v.body)), new Uint8Array(Buffer.from(p.body.payload as string, 'base64')), who(c.by), part(JSON.parse(body))); } catch { /* not a share at all */ }
+          if (!fits) no('invalid_input', 'this share does not fit your part of the key and this transaction');
+        }
+      }
       // One message each per round, so nobody can tell two members two different things.
       if (g.rounds.some((k) => k.session === session && k.round === round && k.by === c.by && k.to === to)) no('exists', 'you have sent this one already');
       return () => { g.rounds.push({ session, round, by: c.by, to, body, at: c.at }); };
@@ -681,9 +704,12 @@ export class State {
     'group.proven': (c, b) => {
       const g = this.group(b), key = address(b.key, 'key'); if (!g.joined.has(c.by)) no('unauthorized', 'only a member who has joined may report the key'); if (g.wallet) no('wrong_state', 'the group has its wallet');
       if (!signedBy(key, bytes(provenText(this.net, g.id, g.epoch)), str(b, 'proof', 100))) no('unauthorized', 'the proof is not signed by that key for this group');
+      const given = b.shares as Record<string, unknown>, all = [...g.members].sort();
+      if (!given || typeof given !== 'object' || Object.keys(given).sort().join() !== all.join()) no('invalid_input', 'shares names the public part of every member');
+      const parts = JSON.stringify(all.map((m) => [m, address(given[m], 'a share')]));
       return () => {
-        g.proven.set(c.by, key);
-        if (g.proven.size === g.members.size && new Set(g.proven.values()).size === 1) { g.wallet = key; g.rounds = []; this.did(c, 'made_wallet', { group: g.id, name: g.name, wallet: key }); }
+        g.proven.set(c.by, key); g.parts.set(c.by, parts);
+        if (g.proven.size === g.members.size && new Set(g.proven.values()).size === 1 && new Set(g.parts.values()).size === 1) { g.shares = Object.fromEntries(JSON.parse(parts)); g.wallet = key; g.rounds = []; this.did(c, 'made_wallet', { group: g.id, name: g.name, wallet: key }); }
         return { wallet: g.wallet };
       };
     },

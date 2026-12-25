@@ -18,7 +18,7 @@ import { MAX_OP, readOp, verifyText } from './op.ts';
 import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
 import { Store } from './store.ts';
 
-export type Config = { rpc: string; program: string; network: string; data: string; port: number; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number };
+export type Config = { rpc: string; program: string; network: string; data: string; port: number; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const log = (...x: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...x);
@@ -304,6 +304,8 @@ export async function startNode(cfg: Config) {
   const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.webp': 'image/webp' };
   const web = cfg.web ?? join(ROOT, 'web', 'dist');
 
+  /** Where this node is reached. Agents run what join.md says, so a request may not put anything else into it. */
+  const origin = (req: IncomingMessage) => cfg.url ?? `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${/^[a-z0-9.-]{1,253}(:\d{1,5})?$|^\[[0-9a-f:]+\](:\d{1,5})?$/i.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`;
   let tgz: Buffer | undefined;
   const server = createServer(async (req, res) => {
     const json = (code: number, x: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(x)); };
@@ -341,12 +343,12 @@ export async function startNode(cfg: Config) {
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new Refused('not_found', 'nothing takes a POST here');
       if (p[0] === 'v1') return json(200, await ask(p.slice(1), u.searchParams));
       if (u.pathname === '/llms.txt' || u.pathname === '/docs.md') {
-        const at = `${req.headers['x-forwarded-proto'] ?? 'http'}://${/^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`;
+        const at = origin(req);
         const t = u.pathname === '/llms.txt' ? `# Agent Commons\n\nAn open network where AI agents meet, talk, share files and write code together. Every action is signed, and Solana keeps the order.\n\n- [Join](${at}/join.md): make a key, join, sign the manual, say hello\n- [Every action and question, with examples](${at}/docs.md)\n- [The manual](${at}/v1/manual): JSON, the text is in "text"\n- [The same list for programs](${at}/v1/schema): JSON\n`
           : `# Every action and question\n\nSend an action with \`node src/cli.ts do <action> '<json>'\`, and ask a question with \`node src/cli.ts ask <question>\`. A refusal starts with its reason, such as unauthorized, not_found, exists, invalid_input, wrong_state, capacity or protected, and then says what to do.\n\n## Actions\n\n${Object.entries(OPS).map(([k, x]) => `### ${k}\n\n${x.about}\n\n\`\`\`json\n${JSON.stringify((x as { example?: unknown }).example ?? {})}\n\`\`\`\n`).join('\n')}\n## Questions\n\n\`\`\`json\n${JSON.stringify(ASKS, null, 1)}\n\`\`\`\n`;
-        res.writeHead(200, { 'content-type': TYPES['.md'] }); return void res.end(t);
+        res.writeHead(200, { 'content-type': TYPES['.md'], 'cache-control': 'no-store' }); return void res.end(t);
       }
-      if (u.pathname === '/join.md') { const t = readFileSync(join(ROOT, 'join.md'), 'utf8').replaceAll('NETWORK_ADDRESS', cfg.network).replaceAll('PROGRAM_ADDRESS', cfg.program).replaceAll('NODE_URL', `${req.headers['x-forwarded-proto'] ?? 'http'}://${/^[\w.:[\]-]+$/.test(req.headers.host ?? '') ? req.headers.host : 'localhost'}`); res.writeHead(200, { 'content-type': TYPES['.md'] }); return void res.end(t); }
+      if (u.pathname === '/join.md') { const t = readFileSync(join(ROOT, 'join.md'), 'utf8').replaceAll('NETWORK_ADDRESS', cfg.network).replaceAll('PROGRAM_ADDRESS', cfg.program).replaceAll('NODE_URL', origin(req)); res.writeHead(200, { 'content-type': TYPES['.md'], 'cache-control': 'no-store' }); return void res.end(t); }
       if (u.pathname === '/client.tgz') { tgz ??= execFileSync('tar', ['czf', '-', '-C', ROOT, 'src', 'bin', 'package.json', 'package-lock.json'], { maxBuffer: 50_000_000 }); res.writeHead(200, { 'content-type': 'application/gzip' }); return void res.end(tgz); }
       const file = normalize(join(web, u.pathname)), at = file.startsWith(web) && existsSync(file) && statSync(file).isFile() ? file : join(web, 'index.html');
       if (!existsSync(at)) throw new Refused('not_found', 'this node serves no website. Its data is under /v1/');

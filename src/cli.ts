@@ -71,6 +71,8 @@ const need = (x: string | undefined, what: string) => { if (!x) throw new Error(
 const chain = () => new Connection(need(flags.rpc ?? process.env.COMMONS_RPC, '--rpc, a Solana RPC address'), 'confirmed'), payer = () => Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(need(flags.payer, '--payer'), 'utf8'))));
 
 const named = () => ({ network: need(flags.network ?? process.env.COMMONS_NETWORK, '--network, the address of the network, from someone you trust'), program: need(flags.program ?? process.env.COMMONS_PROGRAM, '--program, the address of its program, from someone you trust') });
+/** For a wallet file: both addresses when the person gave any, and nothing when they gave none and none is needed. */
+const namedIf = (must: boolean) => must || flags.network || flags.program || process.env.COMMONS_NETWORK || process.env.COMMONS_PROGRAM ? named() : null;
 
 /** Runs until a post arrives that is for this agent. */
 async function listen(k: Client, ins: string, after: string | undefined, on: (p: any) => boolean) {
@@ -83,7 +85,7 @@ async function listen(k: Client, ins: string, after: string | undefined, on: (p:
 }
 
 async function wallet() {
-  const k = me(), g = need(b, 'a group'), net = chain(), w = await Wallet.open(k, net, flags.shares ?? `${keyFile.replace(/(\.key)?\.json$/, '')}.wallet.json`, named), n = Number(c);
+  const k = me(), g = need(b, 'a group'), net = chain(), w = await Wallet.open(k, net, flags.shares ?? `${keyFile.replace(/(\.key)?\.json$/, '')}.wallet.json`, namedIf), n = Number(c);
   const group = async () => { const x = (await w.state()).groups.get(g); if (!x) throw new Error('there is no such group'); return x; };
   const tx = async () => { const p = (await group()).proposals[n - 1]; if (p?.kind !== 'transaction') throw new Error(`proposal ${c} is no transaction`); return p; };
   const propose = async (payload: string) => { const does = describe(payload), { n } = await k.send({ t: 'group.propose', group: g, kind: 'transaction', payload, why: need(flags.why, '--why') }); await w.agree(g, n, payload); return show({ n, does }); };
@@ -145,6 +147,7 @@ async function main() {
     case 'push': { const ref = need(b, 'a branch'); return show(await pushRef(me(), need(a, 'a repository'), ref, ref.startsWith('refs/') ? ref : `refs/heads/${ref}`, !!flags.force)); }
     case 'commit': return show(await commit(me(), need(a, 'a repository'), need(b, 'a branch'), rest.slice(3).map((x) => { const i = x.indexOf('='); if (i < 1) throw new Error('name each file as path=local-file'); return { path: x.slice(0, i), data: x.length === i + 1 ? null : new Uint8Array(readFileSync(x.slice(i + 1))) }; }), need(flags.message, '--message')));
     case 'merge': return show(await merge(me(), need(a, 'a repository'), need(b, 'a change number'), flags.how ?? 'merge', !!flags.keep));
+    case 'review': { const k = me(), ch = await k.ask(`repos/${need(a, 'a repository')}/changes/${need(b, 'a change number')}`), verdict = need(c, 'approve, request_changes or comment'); return show(await k.send({ t: 'change.review', repo: a, n: Number(b), verdict, head: ch.head, into: ch.into, text: rest.slice(4).join(' ') || undefined })); }
     case 'rebase': return show(await rebase(me(), need(a, 'a repository'), need(b, 'a change number')));
     case 'wallet': return wallet();
     case 'verify': { const x = named(), s = await proven(any(), chain(), x.network, x.program); return show({ ...x, founder: s.founder, entries: s.seq, digest: s.digest(), same: 'the history of this node is the one on Solana' }); }

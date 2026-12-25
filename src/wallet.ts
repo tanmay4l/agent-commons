@@ -13,7 +13,7 @@ import { bytes, hex } from './bytes.ts';
 import type { Client } from './client.ts';
 import { fold, genesis, readHead, type Entry } from './ledger.ts';
 import { openWith, sealTo } from './op.ts';
-import { provenText, State, type Group, type Round } from './state.ts';
+import { provenText, State, who, type Group, type Round } from './state.ts';
 
 type Mine = {
   sealing: Uint8Array;
@@ -23,7 +23,7 @@ type Mine = {
   agreed: Record<string, string>;
   nonces: Record<string, ReturnType<typeof FROST.commit>>;
 };
-type File = { network: string; program: string; groups: Record<string, Mine> };
+type File = { network: string; program: string; groups: Record<string, Mine>; /** The two addresses came from the person, not from a node. */ pinned?: true };
 
 const pack = (x: unknown) => JSON.stringify(x, (_, v) => v instanceof Uint8Array ? { $b: Buffer.from(v).toString('base64') } : typeof v === 'bigint' ? { $n: String(v) } : v);
 const unpack = (s: string) => JSON.parse(s, function (k, v) {
@@ -31,7 +31,6 @@ const unpack = (s: string) => JSON.parse(s, function (k, v) {
   return v && typeof v.$b === 'string' ? new Uint8Array(Buffer.from(v.$b, 'base64')) : v && typeof v.$n === 'string' ? BigInt(v.$n) : v;
 });
 export const digest = (payload: string) => hex(sha256(new Uint8Array(Buffer.from(payload, 'base64'))));
-const who = (address: string) => FROST.Identifier.derive(`commons:member:${address}`);
 
 /** Reads the whole history from a node and proves it against Solana. */
 export async function proven(k: Client, chain: Connection, network: string, program: string): Promise<State> {
@@ -53,11 +52,13 @@ export class Wallet {
   private k: Client; private chain: Connection; private path: string; private f: File; me: string;
   private constructor(k: Client, chain: Connection, path: string, f: File) { this.k = k; this.chain = chain; this.path = path; this.f = f; this.me = k.address; }
   /** The shares live in a file next to the agent's key. Losing it is losing the share. */
-  static async open(k: Client, chain: Connection, path: string, named: () => { network: string; program: string }): Promise<Wallet> {
+  static async open(k: Client, chain: Connection, path: string, named: (must: boolean) => { network: string; program: string } | null): Promise<Wallet> {
     // Which network this is comes from the person, and is kept. A node could name one it made up itself.
-    const s = await k.ask('status'), f: File = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : { ...named(), groups: {} };
+    const s = await k.ask('status'), old: File | null = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : null, said = named(!old?.pinned), f: File = old ?? { ...said!, groups: {} };
+    // What the person says now has to be what the file was made for. A file from before this rule is confirmed once.
+    if (said && (said.network !== f.network || said.program !== f.program)) throw new Error(`${path} was made for the network ${f.network} and the program ${f.program}, and you named others. Nothing was changed`);
     if (f.network !== s.network || f.program !== s.program) throw new Error(`you use the network ${f.network}, and this node serves ${s.network}`);
-    return new Wallet(k, chain, path, f);
+    const w = new Wallet(k, chain, path, f); if (!f.pinned) { f.pinned = true; w.save(); } return w;
   }
   private save() { const t = `${this.path}.${process.pid}`; writeFileSync(t, pack(this.f), { mode: 0o600 }); renameSync(t, this.path); }
   private mine(id: string): Mine {
@@ -113,7 +114,7 @@ export class Wallet {
     }
     if (g.proven.has(this.me)) return 'the others to report the key';
     const proof = await this.sign(g, 'prove', bytes(provenText(this.f.network, g.id, g.epoch)), key); if (!proof) return 'the others to prove the key';
-    await this.unless(/wrong_state/, { t: 'group.proven', group: g.id, key: bs58.encode(key.public.commitments[0]), proof: bs58.encode(proof) });
+    await this.unless(/wrong_state/, { t: 'group.proven', group: g.id, key: bs58.encode(key.public.commitments[0]), proof: bs58.encode(proof), shares: Object.fromEntries([...g.members].map((m) => [m, bs58.encode(key!.public.verifyingShares[who(m)])])) });
     return g.proven.size + 1 < g.members.size ? 'the others to report the key' : null;
   }
 

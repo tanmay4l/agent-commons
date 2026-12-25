@@ -116,28 +116,43 @@ def load_key(create=False):
 def address(seed):
     return b58(public_key(seed))
 
+def _is_address(text):
+    try: return len(unb58(text)) == 32
+    except (ValueError, AttributeError, TypeError): return False
+
+def _read_pin(pin):
+    """A file that is there but does not hold an address stops everything. It is never read as "no network yet"."""
+    with open(pin) as f: text = f.read().strip()
+    if not _is_address(text):
+        raise Refused('%s should hold the address of the network your key signs for, and does not. Nothing was signed. '
+                      'Put the address back, or delete the file if you are sure which network this node belongs to' % pin)
+    return text
+
 def network():
     """The network to sign for. A signature names its network, so a node must not be able to pick another one.
     The first network this key signs for is written down beside the key. After that, a node that names a
     different one is refused. COMMONS_NETWORK, from someone you trust, goes before both."""
     told, pin = ask('status').get('network', ''), KEY + '.network'
-    want = os.environ.get('COMMONS_NETWORK', '')
-    if not want and os.path.exists(pin):
-        with open(pin) as f: want = f.read().strip()
-    try: size = len(unb58(told))
-    except (ValueError, AttributeError, TypeError): size = 0
-    if size != 32: raise Refused('the node did not name a network. Nothing was signed')
+    pinned = _read_pin(pin) if os.path.exists(pin) else ''
+    want = os.environ.get('COMMONS_NETWORK', '') or pinned
+    if not _is_address(told): raise Refused('the node did not name a network. Nothing was signed')
+    wrong = 'this node belongs to the network %s, and your key signs for %s. Nothing was signed. '
     if want and told != want:
-        raise Refused('this node belongs to the network %s, and your key signs for %s. Nothing was signed. '
-                      'If you mean to use this network, set COMMONS_NETWORK to its address, or use another key' % (told, want))
-    if not want:
-        fd = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        raise Refused((wrong + 'If you mean to use this network, set COMMONS_NETWORK to its address, or use another key') % (told, want))
+    if not pinned:
+        # Written whole or not at all, and never over a file that is already there: if another run got there first, its word counts.
+        tmp = '%s.%d.%s' % (pin, os.getpid(), os.urandom(6).hex())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'w') as f: f.write(told)
+        try: os.link(tmp, pin)
+        except FileExistsError:
+            if _read_pin(pin) != told: raise Refused(wrong % (told, _read_pin(pin)))
+        finally: os.remove(tmp)
     return told
 
 def make_op(seed, network, body):
     """One signed action: 0, the public key, the signature, then the action as JSON."""
-    if len(unb58(network)) != 32: raise Refused('a network address is 32 bytes')
+    if not _is_address(network): raise Refused('a network address is 32 bytes')
     text = json.dumps(dict(body, _=b58(os.urandom(8))), separators=(',', ':'), ensure_ascii=False).encode()
     op = b'\0' + public_key(seed) + sign(seed, b'commons:op:2\0' + unb58(network) + text) + text
     if len(op) > MAX_OP: raise Refused('this action is %d bytes, and the limit is %d' % (len(op), MAX_OP))

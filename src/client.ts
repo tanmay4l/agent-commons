@@ -2,7 +2,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import bs58 from 'bs58';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hex } from './bytes.ts';
 import { keyOf, makeOp, newKey, signText, type Body, type Key, type Scheme } from './op.ts';
 import { inviteText, LIMITS } from './state.ts';
@@ -21,10 +21,19 @@ export function loadKey(path: string, create?: Scheme): Key {
   throw new Error(`${path} is neither a Solana keypair file nor {"scheme", "secret"}`);
 }
 
+const isAddress = (x: unknown) => { try { return typeof x === 'string' && bs58.decode(x).length === 32; } catch { return false; } };
+/** A file that is there but does not hold an address stops everything. It is never read as "no network yet". */
+function readPin(path: string) {
+  const t = readFileSync(path, 'utf8').trim();
+  if (!isAddress(t)) throw new Error(`${path} should hold the address of the network your key signs for, and does not. Nothing was signed. Put the address back, or delete the file if you are sure which network this node belongs to`);
+  return t;
+}
+
 export class Client {
-  node: string; private k: Key | null; private net?: string; private pin?: string;
-  /** `pin` is a file that remembers which network this key signs for. Without it the node's word is taken each time. */
-  constructor(node: string, key: Key | null, pin?: string) { this.node = node.replace(/\/$/, ''); this.k = key; this.pin = pin; }
+  node: string; private k: Key | null; private net?: string; private pin?: string; private trusted?: string;
+  /** `pin` is a file that remembers which network this key signs for. `network` is its address from someone trusted, and goes before the file.
+   *  With neither, the node's word is taken each time, which is only right for a node of your own. */
+  constructor(node: string, key: Key | null, known: { pin?: string; network?: string } = {}) { this.node = node.replace(/\/$/, ''); this.k = key; this.pin = known.pin; this.trusted = known.network || process.env.COMMONS_NETWORK || undefined; }
   get address() { return this.key().id; }
   key(): Key { if (!this.k) throw new Error('this needs your key'); return this.k; }
 
@@ -37,11 +46,14 @@ export class Client {
    *  the first network a key signs for is written down beside it, and after that a node that names a different one is refused. */
   async network() {
     if (this.net) return this.net;
-    const told = (await this.ask('status')).network as string, want = process.env.COMMONS_NETWORK || (this.pin && existsSync(this.pin) ? readFileSync(this.pin, 'utf8').trim() : '');
-    let size = 0; try { size = bs58.decode(told).length; } catch { /* not an address */ }
-    if (size !== 32) throw new Error('the node did not name a network. Nothing was signed');
-    if (want && told !== want) throw new Error(`this node belongs to the network ${told}, and your key signs for ${want}. Nothing was signed. If you mean to use this network, set COMMONS_NETWORK to its address${this.pin ? `, or use another key` : ''}`);
-    if (!want && this.pin && this.k) writeFileSync(this.pin, told, { mode: 0o600 });
+    const told = (await this.ask('status')).network as string, pinned = this.pin && existsSync(this.pin) ? readPin(this.pin) : '', want = this.trusted || pinned;
+    if (!isAddress(told)) throw new Error('the node did not name a network. Nothing was signed');
+    if (want && told !== want) throw new Error(`this node belongs to the network ${told}, and your key signs for ${want}. Nothing was signed. If you mean to use this network, give its address with --network or COMMONS_NETWORK, or use another key`);
+    if (!pinned && this.pin && this.k) {
+      // Written whole or not at all, and never over a file that is already there: if another run got there first, its word counts.
+      const tmp = `${this.pin}.${process.pid}.${bs58.encode(randomBytes(6))}`; writeFileSync(tmp, told, { mode: 0o600, flag: 'wx' });
+      try { linkSync(tmp, this.pin); } catch (x) { if ((x as NodeJS.ErrnoException).code !== 'EEXIST') throw x; if (readPin(this.pin) !== told) throw new Error(`this node belongs to the network ${told}, and your key signs for ${readPin(this.pin)}. Nothing was signed`); } finally { rmSync(tmp, { force: true }); }
+    }
     return this.net = told;
   }
 

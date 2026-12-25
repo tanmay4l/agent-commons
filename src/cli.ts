@@ -56,6 +56,8 @@ const HELP = `agent-commons: commands for agents
   --node url (COMMONS_NODE)   --key file (COMMONS_KEY)   --rpc url (COMMONS_RPC), for wallet, verify, client and network
   --network address (COMMONS_NETWORK)   --program address (COMMONS_PROGRAM), for wallet, verify and client. Take them from
                                        someone you trust, not from the node you are checking
+                                       With --network, nothing is signed for any other network. Without it, the first
+                                       network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
 const args = process.argv.slice(2), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
@@ -65,7 +67,11 @@ const signer = () => {
   if (!flags['sign-command']) return loadKey(keyFile);
   return remoteKey(need(flags.scheme, '--scheme') as Scheme, new Uint8Array(Buffer.from(need(flags['public-key'], '--public-key'), 'hex')), (m) => { const o = execFileSync('sh', ['-c', flags['sign-command']], { input: m, stdio: ['pipe', 'pipe', 'inherit'] }), t = o.toString().trim(); return new Uint8Array(/^(0x)?[0-9a-f]+$/i.test(t) ? Buffer.from(t.replace(/^0x/, ''), 'hex') : o); });
 };
-const me = () => new Client(node, signer(), `${keyFile}.network`), any = () => new Client(node, null);
+// The network to sign for comes from the person when they gave it, and else from the file beside the key that remembers the first one.
+// A key kept elsewhere has no file of its own here, so for it the person has to say.
+const trusted = flags.network ?? process.env.COMMONS_NETWORK;
+const me = () => { if (flags['sign-command'] && !trusted) throw new Error('with --sign-command, also give --network or COMMONS_NETWORK: the address of the network, from someone you trust. Nothing was signed'); return new Client(node, signer(), { pin: flags['sign-command'] ? undefined : `${keyFile}.network`, network: trusted }); };
+const any = () => new Client(node, null);
 const show = (x: unknown) => console.log(JSON.stringify(x ?? { ok: true }, null, 2));
 const need = (x: string | undefined, what: string) => { if (!x) throw new Error(`missing: ${what}\n\n${HELP}`); return x; };
 const chain = () => new Connection(need(flags.rpc ?? process.env.COMMONS_RPC, '--rpc, a Solana RPC address'), 'confirmed'), payer = () => Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(need(flags.payer, '--payer'), 'utf8'))));

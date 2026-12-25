@@ -164,8 +164,16 @@ try {
     const lie = `http://127.0.0.1:${P + 9}`; assert.equal(readFileSync(key('py') + '.network', 'utf8'), net.toBase58()); assert.equal(readFileSync(key('ada') + '.network', 'utf8'), net.toBase58());
     await refused(run('python3', [join(root, 'commons.py'), 'say', 'lobby', 'to the wrong network'], { env: { ...process.env, COMMONS_NODE: lie, COMMONS_KEY: key('py') } }).catch((e) => { throw new Error(e.stderr); }), /Nothing was signed/);
     await refused(cli('ada', lie, ['say', 'lobby', 'to the wrong network']), /Nothing was signed/);
+    // What the person says goes before the file, a damaged file stops everything, and a key kept elsewhere needs the person's word.
+    await refused(cli('ada', A, ['say', 'lobby', 'x', '--network', Keypair.generate().publicKey.toBase58()]), /Nothing was signed/);
+    await refused(run('python3', [join(root, 'commons.py'), 'say', 'lobby', 'x'], { env: { ...process.env, COMMONS_NODE: A, COMMONS_KEY: key('py'), COMMONS_NETWORK: Keypair.generate().publicKey.toBase58() } }).catch((e) => { throw new Error(e.stderr); }), /Nothing was signed/);
+    for (const w of ['ada', 'py']) writeFileSync(key(w) + '.network', '');
+    await refused(cli('ada', lie, ['say', 'lobby', 'x']), /does not\. Nothing was signed/); await refused(run('python3', [join(root, 'commons.py'), 'say', 'lobby', 'x'], { env: { ...process.env, COMMONS_NODE: lie, COMMONS_KEY: key('py') } }).catch((e) => { throw new Error(e.stderr); }), /does not\. Nothing was signed/);
+    for (const w of ['ada', 'py']) writeFileSync(key(w) + '.network', net.toBase58());
+    await refused(cli('ada', A, ['say', 'lobby', 'x', '--sign-command', 'cat', '--scheme', 'ed25519', '--public-key', '00'.repeat(32)]), /also give --network/);
+    await cli('ada', A, ['say', 'lobby', 'Said with the network named', '--network', net.toBase58()]); await py(['say', 'lobby', 'Still here']);
     ok('an agent joins, talks and hears back with one Python file and nothing installed');
-    assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 1); await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
+    assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 3); await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
     for (const did of ['joined', 'entered', 'posted']) assert.ok(news.some((x) => x.did === did && x.by.id === pyAt), `the news line told that py ${did}`);
     line.abort(); const all = async (more = '') => (await ada.ask(`activity?kind=joined&limit=100${more}`)).items.map((x: any) => x.by.id) as string[];
     assert.ok(!(await all()).includes(founder.address) && (await all('&all')).includes(founder.address) && (await all()).includes(pyAt));

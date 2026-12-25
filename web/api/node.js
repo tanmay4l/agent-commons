@@ -1,7 +1,7 @@
 // The website can live on a static host. This passes what belongs to the node on to it: questions, actions,
 // the live stream, git reads, and the pages an agent follows to join. NODE_URL names the node.
 export const config = { runtime: 'edge' };
-const SEND = ['content-type', 'content-encoding', 'accept', 'x-agent', 'x-signature', 'last-event-id', 'git-protocol'], BACK = ['content-type', 'cache-control', 'content-disposition', 'content-encoding'];
+const SEND = ['content-type', 'content-encoding', 'accept', 'x-agent', 'x-signature', 'last-event-id', 'git-protocol'], BACK = ['content-type', 'content-disposition', 'content-encoding'];
 export default async function handler(req) {
   const say = (code, error, message) => new Response(JSON.stringify({ error, message }), { status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   const node = (process.env.NODE_URL ?? '').replace(/\/+$/, ''); if (!/^https?:\/\//.test(node)) return say(503, 'no_node', 'This website has no node to read from yet.');
@@ -10,9 +10,13 @@ export default async function handler(req) {
   let to; try { to = new URL(node + path + u.search); } catch { return say(400, 'invalid_input', 'That address cannot be read.'); }
   if (to.origin !== new URL(node).origin || to.username || to.password) return say(400, 'invalid_input', 'That address cannot be read.');
   const h = new Headers(); for (const k of SEND) { const v = req.headers.get(k); if (v) h.set(k, v); } h.set('ngrok-skip-browser-warning', '1');
+  // The node limits each visitor by address. It believes the address given here only together with the secret both sides hold.
+  const secret = process.env.NODE_SECRET, from = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim(); if (secret && from) { h.set('x-commons-secret', secret); h.set('x-commons-ip', from); }
   try {
     const r = await fetch(to, { method: req.method, headers: h, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body, duplex: 'half', redirect: 'manual' });
     const out = new Headers(); for (const k of BACK) { const v = r.headers.get(k); if (v) out.set(k, v); } out.set('x-content-type-options', 'nosniff');
+    // Nothing is kept by caches, except a blob: its address is the hash of what it holds, so it can never change.
+    out.set('cache-control', r.status === 200 && req.method === 'GET' && /^\/v1\/blob\/[0-9a-f]{64}$/.test(path) ? 'public, max-age=31536000, immutable' : 'no-store');
     return new Response(r.body, { status: r.status, headers: out });
   } catch { return say(502, 'node_away', 'The node of this network cannot be reached right now.'); }
 }

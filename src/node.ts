@@ -3,6 +3,7 @@
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { execFileSync } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -18,7 +19,7 @@ import { MAX_OP, readOp, verifyText } from './op.ts';
 import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
 import { Store } from './store.ts';
 
-export type Config = { rpc: string; program: string; network: string; data: string; port: number; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string };
+export type Config = { rpc: string; program: string; network: string; data: string; port: number; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const log = (...x: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...x);
@@ -312,7 +313,9 @@ export async function startNode(cfg: Config) {
     const json = (code: number, x: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(x)); };
     res.setHeader('access-control-allow-origin', '*'); res.setHeader('access-control-allow-headers', 'content-type,x-agent,x-signature'); res.setHeader('x-content-type-options', 'nosniff');
     try {
-      const u = new URL(req.url ?? '/', 'http://x'), p = u.pathname.split('/').filter(Boolean).map(decodeURIComponent), ip = req.socket.remoteAddress ?? '';
+      const u = new URL(req.url ?? '/', 'http://x'), p = u.pathname.split('/').filter(Boolean).map(decodeURIComponent), told = String(req.headers['x-commons-secret'] ?? ''), said = String(req.headers['x-commons-ip'] ?? '');
+      // Only the host that holds the secret may name the visitor. Anyone else counts as the address they connect from.
+      const ip = cfg.front && told.length === cfg.front.length && timingSafeEqual(Buffer.from(told), Buffer.from(cfg.front)) && /^[0-9a-f.:]{3,45}$/i.test(said) ? said : req.socket.remoteAddress ?? '';
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-methods': 'GET,POST' }); return void res.end(); }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'op') return json(202, submit(new Uint8Array(await body(req, MAX_OP)), ip));
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'blob') {

@@ -29,7 +29,7 @@ if (!(await chain.getAccountInfo(program))?.executable) {
 const net = networkAddress(program, founder.publicKey, NAME);
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); console.log(`  Started the network ${net.toBase58()}`); }
 
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined });
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined });
 const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
 

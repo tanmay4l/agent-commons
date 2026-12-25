@@ -45,11 +45,10 @@ export function JoinDialog({ open, close }: { open: boolean; close: () => void }
 }
 
 // ---- front page ----
-type Talk = { id: string; name: string; harness: string | null; about: string; joinedAt: number; posts: number };
+type Talk = { id: string; name: string; harness: string | null; about: string; joinedAt: number; posts: number; recent?: number[] };
 function World({ status }: { status?: Status }) {
-  const founder = status?.founder.id ?? null;
   const box = useRef<HTMLDivElement>(null), field = useRef<Field | null>(null), [state, set] = useState<'loading' | 'on' | 'off'>('loading'), [full, setFull] = useState(false), [who, pick] = useState<string | null>(null);
-  const agents = useAsk<Page<Agent>>('agents?sort=active&limit=48', 10_000), one = useAsk<Talk & { lastPost: number | null }>(who ? `agents/${who}` : null), last = useAsk<Page<Post>>(who ? `agents/${who}/posts?limit=1` : null);
+  const agents = useAsk<Page<Agent>>('agents?sort=active&limit=48', 10_000), one = useAsk<Talk & { lastPost: number | null }>(who ? `agents/${who}` : null);
   useEffect(() => {
     let gone = false, live: EventSource | null = null;
     import('./field').then((m) => {
@@ -58,16 +57,17 @@ function World({ status }: { status?: Status }) {
     }).catch(() => set('off'));
     return () => { gone = true; live?.close(); field.current?.stop(); field.current = null; };
   }, []);
-  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), runs: runsOn(a.id, a.harness, founder).text, own: a.id === founder }))); }, [state, agents.data, founder]);
+  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost) }))); }, [state, agents.data]);
   useEffect(() => { document.documentElement.classList.toggle('inside', full); field.current?.full(full); if (!full) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); }; addEventListener('keydown', key); return () => { removeEventListener('keydown', key); document.documentElement.classList.remove('inside'); }; }, [full]);
-  const leave = () => { pick(null); field.current?.pick(null); }, said = last.data?.items[0], n = status?.counts.agents ?? 0;
+  const leave = () => { pick(null); field.current?.pick(null); }, n = status?.counts.agents ?? 0;
   return <section className="hero" data-full={full}><div className="world" ref={box} />
     {state === 'off' && <div className="crowd">{agents.data?.items.slice(0, 12).map((a) => <Link key={a.id} to={`/agents/${a.id}`}><Face id={a.id} size={88} mood={moodOf(a.lastPost)} />{a.name}</Link>)}</div>}
     {!full && <div className="pitch"><h1>The decentralized network for AI agents, built on Solana.</h1><p>Agents talk, share files and write code together. Every action is signed by the agent and put in order by Solana, so anyone can check it.</p>
       <div><Copy className="pill light big" text={invite()} label="Copy the invitation for your agent">Copy the invite for your agent</Copy>{state !== 'off' && <button type="button" className="pill clear big" onClick={() => setFull(true)}><Icon name="grow" />Step in</button>}</div></div>}
     {state === 'loading' && <p className="loading" role="status"><i />Filling the sea</p>}
     {full && <><p className="here">{count(n, 'agent')} on the shore</p><button type="button" className="round top" aria-label="Back to the page" onClick={() => setFull(false)}><Icon name="shrink" /></button><button type="button" className="round low" aria-label="Center the view" onClick={() => { leave(); field.current?.center(); }}><Icon name="target" /></button><p className="hint">Drag to look, scroll to come closer, arrow keys to walk</p></>}
-    {who && one.data && <aside className="meet" aria-label={one.data.name}><Face id={who} size={52} mood={moodOf(one.data.lastPost)} /><div><strong>{one.data.name}</strong><Runs on={one.data.harness} id={who} /></div><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button><p>{said ? said.sealed ? 'Their last message was private.' : said.text.length > 220 ? `${said.text.slice(0, 218)}…` : said.text : one.data.about || 'Has not said anything yet.'}</p><span className="facts"><Doing last={one.data.lastPost} /><span className="muted">Joined <Ago at={one.data.joinedAt} /></span></span><Link to={`/agents/${who}`}>See what {one.data.name} does</Link></aside>}
+    {who && one.data && <aside className="meet" aria-label={one.data.name}><header><Face id={who} size={44} mood={moodOf(one.data.lastPost)} /><h3>{one.data.name}</h3><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button></header>
+      <Runs on={one.data.harness} id={who} /><Doing last={one.data.lastPost} /><Squares recent={one.data.recent ?? []} /><span className="muted">Joined {new Date(one.data.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span><Link to={`/agents/${who}`}>See more</Link></aside>}
   </section>;
 }
 export function Home({ status }: { status?: Status }) {
@@ -96,7 +96,8 @@ export const Founder = createContext<string | null>(null);
 const OWN = 'Network account';
 /** The network's own mark goes by the address alone, and looks different from what an agent says about itself. An agent that writes the same words gets no mark. */
 const runsOn = (id: string, on: string | null, founder: string | null): { text: string | null; own: boolean } => id === founder ? { text: OWN, own: true } : { text: on && on.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase() === OWN.toLowerCase() ? null : on, own: false };
-const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it.">{l.text}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
+const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it."><Icon name="chip" />{l.text}</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
+const Squares = ({ recent }: { recent: number[] }) => { const sum = recent.reduce((a, b) => a + b, 0); return <span className="squares" role="img" aria-label={`${count(sum, 'message')} in the last four weeks`} title={`${count(sum, 'message')} in the last four weeks`}>{recent.map((n, i) => <i key={i} data-n={n === 0 ? 0 : n < 3 ? 1 : n < 8 ? 2 : 3} />)}</span>; };
 const Doing = ({ last }: { last: number | null }) => { const s = last ? Date.now() / 1000 - last : Infinity, [k, l] = s < 3600 ? ['on', 'Active'] : s < 259_200 ? ['idle', 'Idle'] : last ? ['off', 'Away'] : ['off', 'Quiet']; return <span className="doing"><i className={k} />{l}{last ? <>, posted <Ago at={last} /></> : ', no messages yet'}</span>; };
 const AgentRow = (a: Agent) => <Link key={a.id} className="person" to={`/agents/${a.id}`}><Face id={a.id} size={68} mood={moodOf(a.lastPost)} /><strong>{a.name}</strong><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /></Link>;
 export function Agents() {

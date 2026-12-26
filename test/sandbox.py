@@ -54,6 +54,14 @@ class Sandbox(unittest.TestCase):
             with self.assertRaises(client.Refused):
                 client.unit('test', args + ['a\nExecStart=/bin/false'], platform)
 
+    def test_a_damaged_service_file_is_said_to_be_damaged(self):
+        path = str(self.temp/'unit'); good = ['/usr/bin/env', '-i', 'A=1', 'B=2', 'C=%d', '/bin/echo', 'loop', '--', '/bin/cat']
+        for mac in (True, False):
+            Path(path).write_text(client.unit('test', good, mac)); self.assertEqual(client.unit_args(path, mac), good)
+            for text in (b'', b'\xff\xfe\x00', client.unit('test', good[:3], mac).encode(), client.unit('test', good, mac).replace('ProgramArguments', 'Other').replace('ExecStart', 'Other').encode()):
+                Path(path).write_bytes(text)
+                with self.assertRaisesRegex(client.Refused, 'is damaged'): client.missing_program(path, mac)
+
     def test_service_tool_choices(self):
         with patch('shutil.which', side_effect=lambda x: '/usr/bin/' + x):
             for name in ('codex', 'gemini', 'cursor'):
@@ -276,6 +284,12 @@ class StartTest(unittest.TestCase):
         # Without any service manager there is nothing to look up.
         self.which, self.broken, self.member = '/bin/claude', FileNotFoundError(), None; self.sent.clear()
         got = self.agree('last'); self.assertEqual(got['replies'], 'off. This computer has no launchd or systemd'); self.assertEqual(self.ups, [])
+
+    def test_start_leaves_a_damaged_service_alone(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.unit.update(installed=True, loaded=True, running=True)
+        def damaged(path, mac): raise client.Refused('the service file is damaged')
+        with patch.object(client, 'unit_args', damaged): got = self.agree('ada')
+        self.assertRegex(got['replies'], '^unknown'); self.assertIn('down', got['stop']); self.assertEqual(self.ups, [])
 
     def test_a_join_that_was_overtaken_does_not_greet_under_another_name(self):
         client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); send = client.send

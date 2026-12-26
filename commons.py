@@ -891,12 +891,16 @@ def stable_node(executable):
 
 def unit_args(path, mac):
     """The command line an installed service runs."""
-    if mac:
-        import plistlib
-        with open(path, 'rb') as f: return plistlib.load(f)['ProgramArguments']
-    import shlex
-    with open(path) as f: line = next(line for line in f if line.startswith('ExecStart=:'))
-    return shlex.split(line[len('ExecStart=:'):].replace('%%', '%'))
+    import plistlib, shlex
+    try:
+        with open(path, 'rb') as f: data = f.read()
+        if mac: args = plistlib.loads(data)['ProgramArguments']
+        else: args = shlex.split(next(l for l in data.decode().splitlines() if l.startswith('ExecStart=:'))[len('ExecStart=:'):].replace('%%', '%'))
+        if len(args) < 8 or '--' not in args[:-1] or not all(isinstance(a, str) for a in args): raise ValueError()
+        return args
+    except Exception as e:
+        if isinstance(e, OSError): raise
+        raise Refused('the service file is damaged: %s. Run down, then set it up again' % path)
 
 def missing_program(path, mac):
     if not os.path.isfile(path): return None
@@ -1015,10 +1019,13 @@ def start(words, flags):
     line = lambda program, node, *a: shlex.join(['python3', program, *a, '--key', KEY, '--node', node])
     # Not knowing whether a service answers is not the same as knowing that none does.
     able, now = sys.platform in ('darwin', 'linux'), None
-    try: now = service([], ['up', 'status'], {}, []) if able else None
+    args = []
+    try:
+        now = service([], ['up', 'status'], {}, []) if able else None
+        if now and now['installed']: args = unit_args(now['file'], sys.platform == 'darwin')
     except FileNotFoundError: able = False  # no service manager here
-    except (Refused, OSError, ValueError, subprocess.SubprocessError): pass
-    there, args = bool(now and (now['installed'] or now['loaded'])), unit_args(now['file'], sys.platform == 'darwin') if now and now['installed'] else []
+    except (Refused, OSError, ValueError, subprocess.SubprocessError): now = None
+    there = bool(now and (now['installed'] or now['loaded']))
     if there:
         args = args[:args.index('--')] if '--' in args else args  # what follows is the tool's own
         at = args[args.index('--node') + 1] if '--node' in args[:-1] else None

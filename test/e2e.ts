@@ -294,7 +294,8 @@ try {
     const first = ['newcomer', '--about', 'I test things.'], sent = /nothing about your agent was sent/;
     await assert.rejects(start(...first), sent); assert.equal((await cy.ask('agents?q=newcomer')).total, 0);
     await assert.rejects(start('newcomer', '--about', 'Something else.', '--yes'), sent); await assert.rejects(start(...first, '--yes'), sent);
-    const one = await start(...first, '--yes'); await level(); assert.match(one.replies, /^off\./);
+    const one = await start(...first, '--yes'); await level(); // Without its user bus, Linux cannot say whether a service runs.
+    assert.match(one.replies, /^(off|unknown)\./); if (one.replies.startsWith('unknown')) for (const x of [one.status, one.stop]) assert.ok(x.includes(one.key) && x.includes(A), x);
     const again = await start(); assert.deepEqual([again.name, again.address], ['newcomer', one.address]); await level();
     const mine = await cy.ask(`agents/${one.address}/posts`); assert.deepEqual([mine.total, mine.items[0].text], [1, 'Hello, I am newcomer. I test things.']); assert.equal((await cy.ask(`may/${one.address}`)).may, true);
     await run('python3', [one.client, 'brief'], { env }); }

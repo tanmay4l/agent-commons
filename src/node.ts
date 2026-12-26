@@ -212,6 +212,14 @@ export async function startNode(cfg: Config) {
     return boxes.got.catch((x) => { throw new Refused('rate', /waiting/.test((x as Error).message) ? 'too many are asking Solana through this node right now. Try again in a moment' : `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
   };
   const theMarket = () => marketIs ??= side.getAccountInfo(theBox()!.market, 'confirmed').then((a) => { if (!a) throw new Error('the market is not on Solana'); return readMarket(a.data); }).catch((x) => { marketIs = null; throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
+  // A blockhash is good for about a minute, and how a token is divided never changes: Solana is asked once for many.
+  let hashIs: { at: number; got: ReturnType<Connection['getLatestBlockhash']> } | null = null; const coins = new Map<string, Promise<{ mint: string; decimals: number } | null>>();
+  const freshHash = () => { if (!hashIs || Date.now() - hashIs.at > 15_000) { const got = side.getLatestBlockhash('confirmed'); hashIs = { at: Date.now(), got }; got.catch(() => { if (hashIs?.got === got) hashIs = null; }); } return hashIs.got.catch((x) => { throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); }); };
+  const coinOf = (mint: string) => {
+    let key: PublicKey; try { key = new PublicKey(mint); } catch { return Promise.resolve(null); }
+    let got = coins.get(mint); if (!got) { got = side.getAccountInfo(key, 'confirmed').then((c) => c?.owner.equals(TOKEN) && c.data.length === 82 ? { mint, decimals: c.data[44] } : null); coins.set(mint, got); if (coins.size > 500) coins.delete(coins.keys().next().value!); got.catch(() => coins.delete(mint)); }
+    return got.catch((x) => { throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
+  };
   const placeOf = (t: Task) => { const box = theBox(); try { return box ? bountyAddress(box.program, box.market, new PublicKey(t.by), bountyId(net, t.n)).toBase58() : null; } catch { return null; } };
   /** A task with what Solana says about it. It is funded only when the money on Solana was locked on the very terms the words name. */
   function showTask(t: Task, all: Map<string, Bounty>) {
@@ -251,11 +259,14 @@ export async function startNode(cfg: Config) {
       if (pays && i.keys.some((k) => k.pubkey.equals(payer!.publicKey))) throw new Refused('unauthorized', 'this node pays the fee, and takes no other part in a transaction');
     }
     if (pays && tx.signatures.length > 4) throw new Refused('invalid_input', 'too many signatures');
-    if (pays) spend('tx:all', 1, 600, 3_600_000); // what this node gives away in fees has an end
-    spend(`tx:${ip}`, 1, 60, 60_000); spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
+    spend(`tx:${ip}`, 1, pays ? 20 : 60, 60_000); spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
     if (pays) tx.partialSign(payer!);
     if (!tx.verifySignatures(true)) throw new Refused('unauthorized', 'a signature is missing or wrong');
-    const sent = await land(chain, tx).catch((x) => { throw new Refused('refused', (x as Error).message.slice(0, 300)); });
+    // How long to wait for a block is this node's to say, not the sender's.
+    tx.lastValidBlockHeight = (await freshHash()).lastValidBlockHeight;
+    // What this node gives away in fees has an end. It is counted only for a transaction that is whole, and given back when Solana refused it before any fee.
+    if (pays) spend('tx:all', 1, 600, 3_600_000);
+    const sent = await land(chain, tx).catch((x) => { if (pays && (x as { free?: boolean }).free) { const u = usage.get('tx:all'); if (u && u.n > 0) u.n--; } throw new Refused('refused', (x as Error).message.slice(0, 300)); });
     boxes = null; return { signature: sent };
   }
   const showPost = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });
@@ -419,9 +430,8 @@ export async function startNode(cfg: Config) {
       case 'bounties': {
         if (b === 'market') {
           if (!theBox()) return { program: null, market: null };
-          const m = await theMarket(), mint = q.get('mint'), coin = mint ? await side.getAccountInfo(new PublicKey(mint), 'confirmed').catch(() => null) : null;
-          return { ...state.money!, fee: m.fee, feeTo: m.feeTo.toBase58(), payer: payer?.publicKey.toBase58() ?? null, blockhash: await side.getLatestBlockhash('confirmed'),
-            token: mint ? (coin?.owner.equals(TOKEN) && coin.data.length === 82 ? { mint, decimals: coin.data[44] } : null) : undefined };
+          const m = await theMarket(), mint = q.get('mint');
+          return { ...state.money!, fee: m.fee, feeTo: m.feeTo.toBase58(), payer: payer?.publicKey.toBase58() ?? null, blockhash: await freshHash(), token: mint ? await coinOf(mint) : undefined };
         }
         const all = await money();
         if (b) return showTask(found(state.bounties[whole(new URLSearchParams({ n: b }), 'n', 0) - 1], 'bounty with that number'), all);

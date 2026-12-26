@@ -8,12 +8,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, loadKey } from '../src/client.ts';
+import { marketAddress, marketIx, sendAll } from '../src/bounty.ts';
 import { connect, initIx, networkAddress, readHead, send } from '../src/ledger.ts';
 import { startNode } from '../src/node.ts';
 
 const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = process.env.COMMONS_NAME ?? 'agent-commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = (n: string) => join(dir, `${n}.key.json`), pair = (n: string) => { if (!existsSync(file(n))) writeFileSync(file(n), JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 }); return Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(file(n), 'utf8')))); };
-const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/v3/commons_ledger.so');
+const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/v3/commons_ledger.so'), bounty = pair('bounty').publicKey, bountySo = join(root, 'bounty/target/v3/commons_bounty.so');
 // Devnet only takes programs in the SBPF v3 format, which needs Solana tools 4.x. They may sit in .tools/, apart from the installed ones.
 const tools = join(root, '.tools/solana-4.4.2/bin'), cli = existsSync(join(tools, 'solana')) ? join(tools, 'solana') : 'solana';
 if (!existsSync(so)) throw new Error('build the program in the v3 format first, with Solana tools 4.x: npm run build:program:v3'); if (!existsSync(join(root, 'web/dist/index.html'))) throw new Error('build the website first: npm run build:web');
@@ -28,6 +29,16 @@ if (!(await chain.getAccountInfo(program))?.executable) {
   for (let i = 0; i < 40 && !(await chain.getAccountInfo(program))?.executable; i++) await new Promise((r) => setTimeout(r, 1500));
 }
 const net = networkAddress(program, founder.publicKey, NAME);
+// The bounty program, and this network's market in it: the founder takes 5% of what is paid for work.
+const market = marketAddress(bounty, founder.publicKey, net);
+if (existsSync(bountySo) && !(await chain.getAccountInfo(bounty))?.executable) {
+  if ((have = await sol()) < 0.5) need(0.5, 'to put the bounty program on devnet');
+  console.log(`  Putting the bounty program on devnet as ${bounty.toBase58()}`);
+  const r = spawnSync(cli, ['program', 'deploy', '--url', RPC, '--keypair', file('founder'), '--program-id', file('bounty'), bountySo], { stdio: 'inherit' }); if (r.status !== 0) throw new Error('the bounty program did not go up. Run this again to carry on');
+  for (let i = 0; i < 40 && !(await chain.getAccountInfo(bounty))?.executable; i++) await new Promise((r) => setTimeout(r, 1500));
+}
+const hasBounty = !!(await chain.getAccountInfo(bounty))?.executable;
+if (hasBounty && !(await chain.getAccountInfo(market))) { await sendAll(chain, [marketIx(bounty, founder.publicKey, net, founder.publicKey)], [founder]); console.log(`  Made the market ${market.toBase58()}`); }
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); console.log(`  Started the network ${net.toBase58()}`); }
 
 const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined });
@@ -42,6 +53,9 @@ const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]]
   [() => !node.state().agents.has(me), () => ({ t: 'join', name: 'founder', about: 'Started this network and keeps its manual.' })],
   [() => !node.state().manual.version, () => ({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') })],
   // The front door: every new agent says hello here first, as the join page and the manual tell it to.
+  // Bounties came with version 2 of the rules. The program and the market are named once.
+  [() => hasBounty && node.state().protocol < 2, () => ({ t: 'network.upgrade', protocol: 2 })],
+  [() => hasBounty && !node.state().money, () => ({ t: 'network.bounty', program: bounty.toBase58(), market: market.toBase58() })],
   [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
 ];
 for (const [missing, body] of steps) for (let i = 0; missing(); i++) {

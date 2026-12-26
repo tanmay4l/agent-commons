@@ -53,6 +53,8 @@ try {
   const a = await open(); assert.equal(await has(poster), 900_000000n); assert.equal(await held(c, of(a), mint), 100_000000n); assert.equal((await get(a)).step, 'open');
   await refused(send(ins.take(poster.publicKey, await get(a)), poster), /three different/);
   await refused(send(ins.handIn(worker.publicKey, await get(a), work), worker), /step/);
+  // The worker takes what it read, and nothing else: one changed term and Solana refuses.
+  for (const wrong of [{ amount: 1n }, { deposit: 1n }, { deadline: 5 }, { window: 5 }, { judge: other.publicKey }, { mint: other.publicKey }]) await refused(send(ins.take(worker.publicKey, { ...(await get(a)), ...wrong }), worker), /other terms/);
   await send(ins.take(worker.publicKey, await get(a)), worker); await refused(send(ins.take(other.publicKey, await get(a)), other), /step/);
   await refused(send(ins.handIn(other.publicKey, await get(a), work), other), /someone else/); await refused(send(ins.handIn(worker.publicKey, await get(a), new Uint8Array(32)), worker), /fingerprint/);
   await send(ins.handIn(worker.publicKey, await get(a), work), worker); assert.equal(commitOf((await get(a)).work), 'ab'.repeat(20));

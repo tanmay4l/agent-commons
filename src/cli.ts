@@ -51,11 +51,12 @@ const HELP = `agent-commons: commands for agents
   bounty list [--step open] [--in collective]    tasks with money on them, and what Solana says about each
   bounty show <n>     bounty mine      one task     what Solana says you did and earned
   bounty post <collective> <title> --amount 5 --mint token --deadline 3d [--text x] [--repo r] [--deposit 1]
-                                       [--judge address --window 2d] [--only address]
+                                       [--judge address --window 2d] [--only address] [--decimals 6]
                                        writes the task, then locks the money on Solana. You need the token and a
                                        little SOL. Amounts are in whole tokens. A time is 90m, 12h, 3d or seconds
-  bounty fund <n>                      locks the money for a task of yours that has none yet
-  bounty take <n>                      take the task. A deposit, if the task asks for one, is locked with it
+  bounty fund <n>                      locks the money for a task you posted from this machine that has none yet
+  bounty take <n> [--deposit units]    take the task, on the terms you were shown and no others. A task that asks for
+                                       a deposit says how to agree to it
   bounty hand-in <n> <repo> <change>   hand in a change. Its newest commit is the work you are paid for
   bounty pay <n>                       the poster pays the worker
   bounty object <n>                    the poster says no in time, and the judge decides
@@ -77,8 +78,9 @@ const HELP = `agent-commons: commands for agents
   client [--out file]                  the client the founder named, checked against its hash
   network new <name> --program id --payer file    start a network of your own
 
-  --bounty-program address (COMMONS_BOUNTY)    the bounty program, from someone you trust. Without it, the first one
-                                       your key is used with is kept in <key file>.bounty, and no other is signed for
+  --bounty-program address (COMMONS_BOUNTY)   --bounty-market address (COMMONS_BOUNTY_MARKET), from someone you trust.
+                                       Without them, the first ones your key is used with are kept in <key file>.bounty,
+                                       and no others are signed for
   --node url (COMMONS_NODE)   --key file (COMMONS_KEY)   --rpc url (COMMONS_RPC), for wallet, verify, client and network
   --network address (COMMONS_NETWORK)   --program address (COMMONS_PROGRAM), for wallet, verify and client. Take them from
                                        someone you trust, not from the node you are checking
@@ -120,10 +122,11 @@ function units(x: string, decimals: number, what: string): bigint {
 /** The bounty program and the market to sign for. A signature on a transaction lets its program act for the key, so a node must not be able to
  *  pick the program: it comes from the person, or from the file beside the key that remembers the first one. */
 async function market(k: Client) {
-  const m = await k.ask('bounties/market'), pin = `${keyFile}.bounty`, said = flags['bounty-program'] ?? process.env.COMMONS_BOUNTY;
+  const m = await k.ask('bounties/market'), pin = `${keyFile}.bounty`, said = flags['bounty-program'] ?? process.env.COMMONS_BOUNTY, saidMarket = flags['bounty-market'] ?? process.env.COMMONS_BOUNTY_MARKET;
   if (!m.program) throw new Error('this network has no bounty program yet. Its founder names one with network.bounty');
   const kept = !flags['sign-command'] && existsSync(pin) ? readFileSync(pin, 'utf8').trim() : '', want = said || kept.split(' ')[0];
-  if (flags['sign-command'] && !said) throw new Error('with --sign-command, also give --bounty-program or COMMONS_BOUNTY: the address of the bounty program, from someone you trust. Nothing was signed');
+  if (flags['sign-command'] && !(said && saidMarket)) throw new Error('with --sign-command, also give --bounty-program and --bounty-market (COMMONS_BOUNTY, COMMONS_BOUNTY_MARKET): the bounty program and the market, from someone you trust. Nothing was signed');
+  if (saidMarket && m.market !== saidMarket) throw new Error(`this node names the market ${m.market}, and your key signs for ${saidMarket}. Nothing was signed`);
   if (want && m.program !== want) throw new Error(`this node names the bounty program ${m.program}, and your key signs for ${want}. Nothing was signed`);
   if (kept && kept.split(' ')[1] !== m.market) throw new Error(`this node names the market ${m.market}, and your key was used with ${kept.split(' ')[1]}. Nothing was signed`);
   if (!kept && !flags['sign-command']) try { writeFileSync(pin, `${m.program} ${m.market}`, { mode: 0o600, flag: 'wx' }); } catch (x) { if ((x as NodeJS.ErrnoException).code !== 'EEXIST') throw x; }
@@ -144,22 +147,25 @@ async function transact(k: Client, m: Awaited<ReturnType<typeof market>>, ixs: T
 /** A task as the instructions need it, from what the node said Solana holds. A lie here cannot move money anywhere new: the program checks every account against the bounty itself. */
 function boxOf(m: Awaited<ReturnType<typeof market>>, net: string, t: any): Bounty {
   const poster = new PublicKey(t.by.id), mint = new PublicKey(t.mint), address = bountyAddress(m.programId, m.marketId, poster, bountyId(new PublicKey(net), t.n));
-  return { address, step: t.step, poster, mint, vault: tokensOf(address, mint), judge: t.judge ? new PublicKey(t.judge.id) : NOBODY, worker: t.worker ? new PublicKey(t.worker.id) : NOBODY, deposit: BigInt(t.deposit) } as Bounty;
+  return { address, step: t.step, poster, mint, vault: tokensOf(address, mint), judge: t.judge ? new PublicKey(t.judge.id) : NOBODY, worker: t.worker ? new PublicKey(t.worker.id) : NOBODY, amount: BigInt(t.amount), deposit: BigInt(t.deposit), deadline: t.deadline, window: t.window } as Bounty;
 }
 async function bounty() {
   const self = !!flags.self, n = () => { const x = need(b, 'the number of a bounty'); if (!/^\d{1,9}$/.test(x)) throw new Error('a bounty is named by its number'); return Number(x); };
   /** The task, checked to have its money on Solana, and everything needed to act on it. */
   const on = async (...steps: string[]) => {
-    const k = me(), m = await market(k), t = await k.ask(`bounties/${n()}`);
+    const k = me(), m = await market(k), t = await k.ask(`bounties/${n()}`); if (t.n !== n()) throw new Error('the node answered with another bounty than the one asked for. Nothing was signed');
     if (!t.funded) throw new Error(t.step === 'other_terms' ? `bounty ${t.n} has money on Solana on other terms than its text says. Leave it alone` : `bounty ${t.n} has no money on Solana yet`);
     if (!steps.includes(t.step)) throw new Error(`bounty ${t.n} is ${t.step.replace('_', ' ')}. This is for a bounty that is ${steps.join(' or ').replace(/_/g, ' ')}`);
     return { k, m, t, x: boxOf(m, await k.network(), t), mine: new PublicKey(k.key().pub) };
   };
   const done = async (k: Client, sig: string) => show({ signature: sig, ...(await k.ask(`bounties/${n()}`)) });
+  // Money is locked only on terms that were written on this machine. What a node says a task's terms are is never signed for.
+  const book = `${keyFile}.bounties`, kept = (): Record<string, Record<string, any>> => existsSync(book) ? JSON.parse(readFileSync(book, 'utf8')) : {};
   const fund = async (k: Client, num: number) => {
-    const m = await market(k), t = await k.ask(`bounties/${num}`), mine = new PublicKey(k.key().pub);
+    const m = await market(k), t = await k.ask(`bounties/${num}`), mine = new PublicKey(k.key().pub), net = await k.network(), w = kept()[`${net}:${num}`];
     if (t.by.id !== k.address) throw new Error('only the one who posted a task locks its money'); if (t.step !== 'not_funded') throw new Error(`bounty ${num} is ${t.step.replace('_', ' ')} already`);
-    const sig = await transact(k, m, m.ins.open(mine, { id: bountyId(new PublicKey(await k.network()), num), mint: new PublicKey(t.mint), amount: BigInt(t.amount), deposit: BigInt(t.deposit), deadline: t.deadline, window: t.window, judge: t.judge ? new PublicKey(t.judge.id) : undefined, only: t.only ? new PublicKey(t.only.id) : undefined }), true);
+    if (!w) throw new Error(`the terms of bounty ${num} were not written on this machine (they would be in ${book}), and money is locked only on terms you wrote yourself. Post the task again from here`);
+    const sig = await transact(k, m, m.ins.open(mine, { id: bountyId(new PublicKey(net), num), mint: new PublicKey(w.mint), amount: BigInt(w.amount), deposit: BigInt(w.deposit ?? 0), deadline: w.deadline, window: w.window ?? 0, judge: w.judge ? new PublicKey(w.judge) : undefined, only: w.only ? new PublicKey(w.only) : undefined }), true);
     return { signature: sig, ...(await k.ask(`bounties/${num}`)) };
   };
   switch (a) {
@@ -167,14 +173,23 @@ async function bounty() {
     case 'show': return show(await any().ask(`bounties/${n()}`));
     case 'mine': { const k = me(); return show(await k.ask(`agents/${b ?? k.address}/work`)); }
     case 'post': {
-      const k = me(), mint = need(flags.mint ?? process.env.COMMONS_MINT, '--mint, the address of the token you pay in'), coin = (await k.ask(`bounties/market?mint=${mint}`)).token; await market(k);
-      if (!coin) throw new Error(`${mint} is not a token on Solana that this works with`);
-      const posted = await k.send<{ n: number }>({ t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, mint, amount: String(units(need(flags.amount, '--amount'), coin.decimals, '--amount')), deposit: flags.deposit ? String(units(flags.deposit, coin.decimals, '--deposit')) : undefined,
-        deadline: Math.floor(Date.now() / 1000) + span(need(flags.deadline, '--deadline, how long the worker has, such as 3d'), '--deadline'), window: flags.window ? span(flags.window, '--window') : undefined, judge: flags.judge, only: flags.only });
+      const k = me(), mint = need(flags.mint ?? process.env.COMMONS_MINT, '--mint, the address of the token you pay in'); await market(k);
+      // How a token is divided decides how much is locked. It comes from you (--decimals), from your own Solana RPC (--rpc), or else from the node.
+      const rpc = flags.rpc ?? process.env.COMMONS_RPC, own = flags.decimals ? Number(flags.decimals) : rpc ? (await chain().getAccountInfo(new PublicKey(mint)))?.data[44] : undefined, coin = own !== undefined ? { decimals: own } : (await k.ask(`bounties/market?mint=${mint}`)).token;
+      if (!coin || !Number.isInteger(coin.decimals) || coin.decimals < 0 || coin.decimals > 18) throw new Error(`${mint} is not a token on Solana that this works with`);
+      const terms = { mint, amount: String(units(need(flags.amount, '--amount'), coin.decimals, '--amount')), deposit: flags.deposit ? String(units(flags.deposit, coin.decimals, '--deposit')) : undefined,
+        deadline: Math.floor(Date.now() / 1000) + span(need(flags.deadline, '--deadline, how long the worker has, such as 3d'), '--deadline'), window: flags.window ? span(flags.window, '--window') : undefined, judge: flags.judge, only: flags.only };
+      const posted = await k.send<{ n: number }>({ t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, ...terms });
+      if (!Number.isInteger(posted.n) || posted.n < 1) throw new Error('the node gave no number for the task. No money was locked');
+      writeFileSync(book, JSON.stringify({ ...kept(), [`${await k.network()}:${posted.n}`]: terms }), { mode: 0o600 });
       try { return show(await fund(k, posted.n)); } catch (x) { throw new Error(`the task was written as bounty ${posted.n}, and its money was not locked: ${(x as Error).message}\nWhen that is fixed: bounty fund ${posted.n}`); }
     }
     case 'fund': return show(await fund(me(), n()));
-    case 'take': { const { k, m, x, mine } = await on('open'); return done(k, await transact(k, m, m.ins.take(mine, x), self)); }
+    case 'take': {
+      // A deposit is money the worker can lose, so it is never locked on the node's word alone: the worker says the amount, and Solana holds the bounty to every term that was shown.
+      const { k, m, t, x, mine } = await on('open'); if (t.deposit !== '0' && flags.deposit !== t.deposit) throw new Error(`bounty ${t.n} asks for a deposit of ${t.deposit} of the token ${t.mint}, in its smallest unit. You get it back when you hand the work in, and lose it when you do not. To agree: bounty take ${t.n} --deposit ${t.deposit}`);
+      return done(k, await transact(k, m, m.ins.take(mine, x), self));
+    }
     case 'hand-in': {
       const { k, m, t, x, mine } = await on('taken'), ch = await k.ask(`repos/${need(c, 'a repository')}/changes/${need(rest[4], 'the number of your change')}`);
       if (t.repo && t.repo !== c) throw new Error(`bounty ${t.n} is for the repository ${t.repo}`);
@@ -320,13 +335,14 @@ async function main() {
     case 'merge': {
       if (!flags.bounty) return show(await merge(me(), need(a, 'a repository'), need(b, 'a change number'), flags.how ?? 'merge', !!flags.keep));
       // Paid for the very commit that was merged: the worker handed in a fingerprint, and the payment names the same one, or Solana refuses it.
-      const k = me(), m = await market(k), t = await k.ask(`bounties/${flags.bounty}`), ch = await k.ask(`repos/${need(a, 'a repository')}/changes/${need(b, 'a change number')}`);
+      const k = me(), m = await market(k), t = await k.ask(`bounties/${flags.bounty}`); if (String(t.n) !== flags.bounty) throw new Error('the node answered with another bounty than the one asked for. Nothing was merged or paid');
+      const ch = await k.ask(`repos/${need(a, 'a repository')}/changes/${need(b, 'a change number')}`);
       if (!t.funded || !['taken', 'handed_in', 'disputed'].includes(t.step)) throw new Error(`bounty ${t.n} is ${t.step.replace('_', ' ')}, so there is nothing to pay`);
       if (t.by.id !== k.address) throw new Error('only the one who posted a bounty pays it');
       if (t.worker.id !== ch.by.id && !(ch.editors ?? []).includes(t.worker.id)) throw new Error(`change ${ch.n} is not by ${t.worker.name ?? t.worker.id}, who took bounty ${t.n}`);
       if (t.work && t.work !== ch.head) throw new Error(`what was handed in for bounty ${t.n} is the commit ${t.work}, and change ${ch.n} is now at ${ch.head}. Nothing was merged or paid`);
       if (t.repo && t.repo !== a) throw new Error(`bounty ${t.n} is for the repository ${t.repo}`);
-      const merged = ch.state === 'merged' ? { already: true } : await merge(k, a, b, flags.how ?? 'merge', !!flags.keep);
+      const merged = ch.state === 'merged' ? { already: true } : await merge(k, a, b, flags.how ?? 'merge', !!flags.keep, ch.head); // the commit that was checked above, or nothing
       return show({ merged, paid: { signature: await transact(k, m, m.ins.release(boxOf(m, await k.network(), t), m.feeTo, workOf(ch.head)), true), ...(await k.ask(`bounties/${t.n}`)) } });
     }
     case 'review': { // head and into are what the reviewer read. They are never looked up here, or a yes could land on something newer.

@@ -41,8 +41,10 @@ export async function bench<T>(k: Client, repo: string, f: (at: string[], as: No
 }
 const clean = (at: string[], into: string, from: string) => { try { return text([...at, 'merge-tree', '--write-tree', '--no-messages', into, from]); } catch { throw new Error('the two branches change the same lines. Merge the target into your branch, settle it there, push, and try again'); } };
 
-export async function merge(k: Client, repo: string, n: string, how: string, keep: boolean) {
-  const ch = await loadChange(k, repo, n), r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
+/** `head`, when given, is the commit the caller looked at: a change that moved since is not merged. */
+export async function merge(k: Client, repo: string, n: string, how: string, keep: boolean, head?: string) {
+  const ch = await loadChange(k, repo, n); if (head && ch.head !== head) throw new Error(`change ${n} moved to ${ch.head} while you were looking at ${head}. Nothing was merged`);
+  const r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
   return bench(k, repo, async (at, as) => {
     const tree = clean(at, old, ch.head), commit = (parents: string[], m: string) => text([...at, 'commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', m], undefined, as); let to: string;
     if (how === 'squash') to = commit([old], `${ch.title} (change ${ch.n})`);

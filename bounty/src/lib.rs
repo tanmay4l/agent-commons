@@ -105,6 +105,7 @@ enum No {
     NoWork = 8,         // no fingerprint of the work was given, or a different one than was handed in
     WrongAccount = 9,   // an account that is not the one the bounty names
     Fee = 10,           // a fee above the highest allowed
+    OtherTerms = 11,    // the bounty is on other terms than the worker agreed to
 }
 fn no<T>(why: No) -> Result<T, ProgramError> {
     Err(ProgramError::Custom(why as u32))
@@ -114,7 +115,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
     match data.split_first() {
         Some((0, rest)) => market(program_id, accounts, rest),
         Some((1, rest)) => open(program_id, accounts, rest),
-        Some((2, _)) => take(program_id, accounts),
+        Some((2, rest)) => take(program_id, accounts, rest),
         Some((3, rest)) => hand_in(program_id, accounts, rest),
         Some((4, rest)) => release(program_id, accounts, rest),
         Some((5, _)) => object(program_id, accounts),
@@ -318,7 +319,7 @@ fn at_step(program_id: &Address, bounty: &AccountView, steps: &[u8]) -> ProgramR
 }
 
 /// A worker takes the task, and locks the deposit if the poster asked for one.
-fn take(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
+fn take(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     let [worker, bounty, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -329,6 +330,17 @@ fn take(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let (who, at) = (key(worker.address().as_ref(), 0), now()?);
     let (deposit, coin, vault_key) = {
         let d = bounty.try_borrow()?;
+        // The worker names the terms it read. Whoever showed them cannot have shown others than these.
+        if data.len() != 96
+            || data[0..32] != d[MINT..MINT + 32]
+            || data[32..40] != d[AMOUNT..AMOUNT + 8]
+            || data[40..48] != d[DEPOSIT..DEPOSIT + 8]
+            || data[48..56] != d[DEADLINE..DEADLINE + 8]
+            || data[56..64] != d[WINDOW..WINDOW + 8]
+            || data[64..96] != d[JUDGE..JUDGE + 32]
+        {
+            return no(No::OtherTerms);
+        }
         let only = key(&d, ONLY);
         if who == key(&d, POSTER) || who == key(&d, JUDGE) {
             return no(No::Judge);

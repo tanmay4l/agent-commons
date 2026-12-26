@@ -22,6 +22,7 @@ export const WHY: Record<number, string> = {
   8: 'this needs the fingerprint of the work, the same one that was handed in',
   9: 'one of the accounts is not the one this bounty names',
   10: 'a market may take at most 10%',
+  11: 'the bounty on Solana is on other terms than the ones you were shown. Nothing was taken',
 };
 
 const at = (seeds: Uint8Array[], program: PublicKey) => PublicKey.findProgramAddressSync(seeds, program)[0];
@@ -60,7 +61,9 @@ export function instructions(program: PublicKey, market: PublicKey) {
       return [tokensIx(poster, b, t.mint), ix(program, [acc(poster, true, true), acc(market), acc(b, true), acc(t.mint), acc(vault, true), acc(tokensOf(poster, t.mint), true), TOK, SYS],
         new Uint8Array([1]), t.id, u64big(t.amount), u64big(t.deposit ?? 0n), i64(t.deadline), i64(t.window ?? 0), (t.judge ?? NOBODY).toBytes(), (t.only ?? NOBODY).toBytes())];
     },
-    take: (worker: PublicKey, b: Bounty) => [ix(program, [acc(worker, false, true), acc(b.address, true), ...(b.deposit ? [acc(b.vault, true), acc(tokensOf(worker, b.mint), true), TOK] : [])], new Uint8Array([2]))],
+    /** The worker names the terms it read: the token, the pay, the deposit, the deadline, the window and the judge. Solana refuses if the bounty is on any other. */
+    take: (worker: PublicKey, b: Pick<Bounty, 'address' | 'vault' | 'mint' | 'amount' | 'deposit' | 'deadline' | 'window' | 'judge'>) => [ix(program, [acc(worker, false, true), acc(b.address, true), ...(b.deposit ? [acc(b.vault, true), acc(tokensOf(worker, b.mint), true), TOK] : [])],
+      new Uint8Array([2]), b.mint.toBytes(), u64big(b.amount), u64big(b.deposit), i64(b.deadline), i64(b.window), b.judge.toBytes())],
     handIn: (worker: PublicKey, b: Bounty, work: Uint8Array) => [ix(program, [acc(worker, false, true), acc(b.address, true)], new Uint8Array([3]), work)],
     /** Pays the worker. The places for the worker's money and for the fee are made first if they are missing, and the poster pays for that. */
     release: (b: Bounty, feeTo: PublicKey, work?: Uint8Array) => [tokensIx(b.poster, b.worker, b.mint), tokensIx(b.poster, feeTo, b.mint),
@@ -122,13 +125,15 @@ export async function sendAll(c: Connection, ixs: TransactionInstruction[], sign
 }
 /** Sends a signed transaction and waits until a block holds it. */
 export async function land(c: Connection, tx: Transaction): Promise<string> {
-  const raw = tx.serialize(); let sig: string;
-  try { sig = await c.sendRawTransaction(raw, { preflightCommitment: 'confirmed' }); } catch (x) { throw new Error(reason(x)); }
+  const raw = tx.serialize(), end = Date.now() + 90_000; let sig: string;
+  // Refused before it was sent: nothing was paid for it.
+  try { sig = await c.sendRawTransaction(raw, { preflightCommitment: 'confirmed' }); } catch (x) { throw Object.assign(new Error(reason(x)), { free: true }); }
   for (let i = 1; ; i++) {
+    if (Date.now() > end) throw new Error('no block took the transaction in a minute and a half. Look at the bounty before trying again');
     const s = (await c.getSignatureStatuses([sig])).value[0];
     if (s?.err) throw new Error(reason(new Error(JSON.stringify(s.err))));
     if (s?.confirmationStatus === 'confirmed' || s?.confirmationStatus === 'finalized') return sig;
-    if (i % 6 === 0 && await c.getBlockHeight('confirmed') > tx.lastValidBlockHeight!) throw new Error('the transaction expired before a block took it');
+    if (i % 6 === 0 && tx.lastValidBlockHeight !== undefined && await c.getBlockHeight('confirmed') > tx.lastValidBlockHeight) throw new Error('the transaction expired before a block took it');
     await new Promise((r) => setTimeout(r, i < 4 ? 500 : 1000));
     if (i % 3 === 0) c.sendRawTransaction(raw, { skipPreflight: true }).catch(() => {});
   }

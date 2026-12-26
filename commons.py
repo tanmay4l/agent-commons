@@ -769,6 +769,27 @@ def responder(tool, command):
     if not binary: raise Refused('answer command not found. Install it or choose a command after --')
     return [os.path.abspath(binary)] + command[1:]
 
+def stable_node(executable):
+    # process.execPath can point into a versioned Homebrew Cellar.
+    link = shutil.which('node')
+    if link and os.path.isabs(link) and os.path.realpath(link) == os.path.realpath(executable):
+        return link
+    return executable
+
+def missing_program(path, mac):
+    if not os.path.isfile(path): return None
+    if mac:
+        import plistlib
+        with open(path, 'rb') as f: args = plistlib.load(f)['ProgramArguments']
+    else:
+        import shlex
+        with open(path) as f: line = next(line for line in f if line.startswith('ExecStart=:'))
+        args = shlex.split(line[len('ExecStart=:'):].replace('%%', '%'))
+    # Skip env, -i and the three fixed environment assignments.
+    for exe in (args[5], args[args.index('--') + 1]):
+        if not os.access(exe, os.X_OK): return exe
+    return None
+
 def service(client, words, flags, command):
     mac = sys.platform == 'darwin'
     if not mac and sys.platform != 'linux': raise Refused('up needs macOS or Linux')
@@ -814,11 +835,12 @@ def service(client, words, flags, command):
         book = progress(key + '.loop')
         last = book.get('lastReply', {})
         paused = bool(book.get('pauseId'))
+        missing = missing_program(path, mac)
         return dict(service=name, installed=os.path.isfile(path), loaded=loaded, file=path,
                     running=running and not paused if loaded is not None else None, worker=running,
                     paused=paused, pauseId=book.get('pauseId'), failures=book.get('failures', 0),
                     lastResult=last.get('result'), lastAt=last.get('at'), reason=last.get('reason'),
-                    healthy=running and not paused and not book.get('failures'))
+                    missingProgram=missing, healthy=running and not paused and not missing and not book.get('failures'))
     def remove():
         loaded, pid = manager()
         if loaded is None: raise Refused('cannot confirm service state. Check the user service manager')
@@ -904,7 +926,7 @@ def main(argv):
     if argv == ['--version']: return print(VERSION)
     client = [sys.executable, '-I', os.path.abspath(__file__)]
     if argv[:1] == ['--node-service']:
-        client, argv = argv[1:3], argv[3:]
+        client, argv = [stable_node(argv[1]), argv[2]], argv[3:]
     command = []
     if '--' in argv: cut = argv.index('--'); argv, command = argv[:cut], argv[cut + 1:]
     words, flags, i, bad = [], {}, 0, None

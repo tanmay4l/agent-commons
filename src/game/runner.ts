@@ -39,8 +39,7 @@ async function boxed(code: string, key: string, signal: AbortSignal) {
     const bot: Bot = async view => {
       if (!child.stdin.writable) return null;
       child.stdin.write(JSON.stringify(view) + '\n');
-      // The player's own limit is in the worker. This one is for a worker that hangs, with room for a busy computer.
-      return await line(1000) ?? null;
+      return await line(250) ?? null;
     };
     return { bot, close: () => { stop(); return done; } };
   } catch (e) { remove(); throw e; }

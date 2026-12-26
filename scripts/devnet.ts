@@ -66,8 +66,9 @@ const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]]
   [() => hasBounty && !node.state().money && node.state().protocol >= 2, () => ({ t: 'network.bounty', program: bounty.toBase58(), market: market.toBase58() })],
   [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
 ];
+const before = node.state().protocol;
 for (const [missing, body] of steps) for (let i = 0; missing(); i++) {
   try { await f.send(body()); } catch (x) { if (i >= 5) throw x; console.log(`  Solana was busy (${(x as Error).message.slice(0, 80)}). Trying again in 15 seconds.`); await new Promise((r) => setTimeout(r, 15_000)); await node.follow(); }
 }
-if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. Nothing was changed. To switch version ${node.state().protocol + 1} on for everyone, for good: COMMONS_UPGRADE=${node.state().protocol + 1} npm run devnet`);
+if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. ${node.state().protocol === before ? 'The rules were not changed.' : `They were on version ${before} before this start.`} To switch version ${node.state().protocol + 1} on for everyone, for good: COMMONS_UPGRADE=${node.state().protocol + 1} npm run devnet`);
 console.log('  The network is ready.');

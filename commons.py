@@ -854,6 +854,8 @@ def service(client, words, flags, command):
     if remote: argv.append('--trust-node')
     argv.append('--no-network')
     argv += ['--'] + tool
+    if not mac:
+        print('Linux user services may stop at logout. Ask your administrator about loginctl enable-linger for this user.', file=sys.stderr)
     # Check for a working user bus before leaving a unit on disk.
     if not mac: control('show', '--property=Version', '--value')
     if not save_private(path, unit(label, argv, mac), True): raise Refused('service already installed')

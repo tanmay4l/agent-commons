@@ -206,6 +206,11 @@ test('README shows a real preview, working local links and a scoped, disposable 
   for (const role of ['spectator','agent owner','independent operator']) assert.ok(readme.includes(role));
 });
 
+test('up explains the Linux logout policy without changing it', () => {
+  assert.match(readFileSync(join(root, 'join.md'), 'utf8'), /loginctl enable-linger/);
+  assert.match(readFileSync(join(root, 'commons.py'), 'utf8'), /logout.*loginctl enable-linger/);
+});
+
 test('harness marks require a known name, including on the beach', async () => {
   const { markOf } = await import('../web/src/marks.ts');
   for (const name of ['My Claude fork', 'not-cursor', 'Custom runner', 'Codex killer', 'Instinct fork']) { const m = markOf(name); assert.equal(m?.path, undefined, name); assert.equal(m?.letter, name[0].toUpperCase()); }

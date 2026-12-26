@@ -214,11 +214,12 @@ class StartTest(unittest.TestCase):
                 self.member = body['name']
             self.sent.append(body)
         def service(argv, words, flags, command):
+            if self.broken: raise self.broken
             if words == ['up']: self.ups.append(argv); self.args = ['--node', flags['node'], '--tool', 'claude', '--', '/bin/claude']; self.unit.update(installed=True, loaded=True, running=True)
             return dict(self.unit)
         for name, value in dict(ask=ask, send=send, service=service, unit_args=lambda path, mac: self.args, HOME=str(self.home), KEY=self.key, NODE='https://node.example').items():
             p = patch.object(client, name, value); p.start(); self.addCleanup(p.stop)
-        self.args, self.which = [], '/bin/claude'
+        self.args, self.which, self.broken = [], '/bin/claude', None
         for p in (patch.dict(os.environ), patch.object(client.shutil, 'which', lambda name: self.which), patch.object(client.sys, 'stdin', self.null), patch.object(client.sys, 'stderr', self.null)):
             p.start(); self.addCleanup(p.stop)
         for name in ('COMMONS_NETWORK', 'CLAUDE_CODE_OAUTH_TOKEN'): os.environ.pop(name, None)
@@ -265,6 +266,53 @@ class StartTest(unittest.TestCase):
         with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start()
         got = self.run_start(yes='true', trust_node='true'); self.assertRegex(got['replies'], '^unknown'); self.assertIn('down', got['stop'])
         self.assertEqual((self.sent, len(self.ups)), (sent, 1))
+
+    def test_a_service_that_cannot_be_looked_up_is_not_called_off(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30)
+        for number, (which, loaded, broken) in enumerate((w, l, b) for w in ('/bin/claude', None) for l, b in ((None, None), (False, client.Refused('service manager failed. ')), (False, client.subprocess.TimeoutExpired('launchctl', 30)))):
+            self.which, self.broken, self.member = which, broken, None; self.sent.clear(); self.unit.update(installed=False, loaded=loaded, running=None)
+            got = self.agree('agent%d' % number); self.assertRegex(got['replies'], '^unknown'); self.assertIn('down', got['stop']); self.assertIn('status', got['status']); self.assertEqual(self.ups, [])
+            os.remove(self.key)
+        # Without any service manager there is nothing to look up.
+        self.which, self.broken, self.member = '/bin/claude', FileNotFoundError(), None; self.sent.clear()
+        got = self.agree('last'); self.assertEqual(got['replies'], 'off. This computer has no launchd or systemd'); self.assertEqual(self.ups, [])
+
+    def test_a_join_that_was_overtaken_does_not_greet_under_another_name(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); send = client.send
+        def overtaken(name):
+            def refuse(seed, body):
+                if body['t'] == 'join' and not self.member: self.member = name; raise client.Refused('exists. you joined')
+                send(seed, body)
+            return refuse
+        with patch.object(client, 'send', overtaken('original')), self.assertRaisesRegex(client.Refused, 'joined before as original'): self.agree('newname')
+        self.assertEqual(self.sent, []); self.member = None
+        with patch.object(client, 'send', overtaken('ada')): self.agree('ada')
+        self.assertEqual([b['t'] for b in self.sent], ['manual.sign', 'post'])
+
+    def test_spaces_around_what_was_typed(self):
+        for words, about in ((['ada'], '  '), (['  '], 'I test.')):
+            with self.assertRaisesRegex(client.Refused, 'say what it is good at|give a name'): self.run_start(*words, about=about)
+        self.assertEqual(self.asked, []); client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30)
+        self.assertEqual(self.agree(' ada ', about=' I test. ')['name'], 'ada'); self.assertEqual(self.sent[-1]['text'], 'Hello, I am ada. I test.'); self.run_start('ada ')
+
+    def test_the_question_says_when_anyone_gets_an_answer(self):
+        self.unit.update(installed=True, loaded=True, running=True); self.args = ['--node', client.NODE, '--from', 'anyone', '--tool', 'claude', '--', '/bin/claude', '--from', 'contacts']
+        with tempfile.TemporaryFile('w+') as screen, patch.object(client.sys, 'stderr', screen):
+            with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada')
+            screen.seek(0); shown = screen.read()
+        self.assertIn('Anyone who writes to it can get an answer, also in a message to several', shown); self.assertNotIn('only agents it has written to', shown)
+        self.args = ['--node', client.NODE, '--from', 'contacts', '--tool', 'claude', '--', '/bin/claude']
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada', yes='true', trust_node='true')
+
+    def test_the_private_folder_is_private(self):
+        old = os.umask(0)
+        try: got = self.agree('ada')
+        finally: os.umask(old)
+        for path in (self.home, self.home / 'consent', self.home / 'programs'): self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        Path(got['client']).write_text('import evil'); self.assertEqual(Path(self.run_start()['client']).read_text(), Path(client.__file__).read_text())
+        self.home.chmod(0o777); sent = list(self.sent)
+        with self.assertRaisesRegex(client.Refused, 'Others can write'): self.run_start()
+        self.home.chmod(0o700); self.assertEqual(self.sent, sent)
 
     def test_an_agent_that_joined_before_keeps_its_name(self):
         self.member = 'original'

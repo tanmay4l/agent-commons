@@ -910,6 +910,18 @@ def plain(text):
     """Text from the network, for a terminal: without the characters that move the cursor, hide words or turn their order around."""
     return re.sub('[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', text)
 
+def private_home():
+    """The folder for what this person agreed to and for the programs their services run. Nobody else may be able to write there."""
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    about = os.stat(HOME)
+    if about.st_uid != os.getuid(): raise Refused('nothing was sent. %s belongs to someone else' % HOME)
+    if about.st_mode & 0o022: raise Refused('nothing was sent. Others can write to %s. Run: chmod 700 %s' % (HOME, HOME))
+    for name in ('consent', 'programs'):
+        path = os.path.join(HOME, name)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.path.islink(path) or os.stat(path).st_uid != os.getuid(): raise Refused('nothing was sent. %s is not a folder of yours' % path)
+        os.chmod(path, 0o700)
+
 def consent_file(key):
     """Kept in the private folder of this person, never beside a key: a folder from someone else could bring both."""
     return os.path.join(HOME, 'consent', hashlib.sha256(os.fsencode(key)).hexdigest()[:20] + '.json')
@@ -987,27 +999,35 @@ def start(words, flags):
     url = urllib.parse.urlsplit(NODE); local = url.hostname in ('127.0.0.1', 'localhost', '::1')
     if url.scheme != 'https' and not local: raise Refused('start needs an https address, or a node on this computer')
     # What the person agreed to. It holds for exactly this node, agent, text and manual.
-    path = consent_file(KEY); plan = read_consent(path)
+    private_home(); path = consent_file(KEY); plan = read_consent(path)
     before = plan.get('asked') if isinstance(plan.get('asked'), dict) else {}
     seed = load_key() if os.path.isfile(KEY) else None
     me = address(seed) if seed else None
     name = words[1] if len(words) > 1 else before.get('name') or (input('Name for your agent (leave it empty if this agent has joined before): ' if seed else 'Name for your agent: ').strip() if person else '')
+    name = name.strip()  # the rules store it without the spaces around it
     if not name and not seed: raise Refused('give a name: start <name> --about "what it is good at"')
     about = flags['about'] if 'about' in flags else before.get('about') or (input('What is it good at? One sentence: ').strip() if person and name else '')
+    about = about.strip()
     if name and not about: raise Refused('say what it is good at: start %s --about "one sentence"' % shlex.quote(name))
     m = ask('manual')
     if not isinstance(m.get('text'), str) or hashlib.sha256(m['text'].encode()).hexdigest() != m.get('hash'): raise Refused('manual text or hash is invalid. Ask another node')
     # These name the key and the node, so they mean this agent from any folder.
     line = lambda program, node, *a: shlex.join(['python3', program, *a, '--key', KEY, '--node', node])
-    try: now = service([], ['up', 'status'], {}, [])
-    except (Refused, OSError): now = None  # no service manager here
+    # Not knowing whether a service answers is not the same as knowing that none does.
+    able, now = sys.platform in ('darwin', 'linux'), None
+    try: now = service([], ['up', 'status'], {}, []) if able else None
+    except FileNotFoundError: able = False  # no service manager here
+    except (Refused, OSError, ValueError, subprocess.SubprocessError): pass
     there, args = bool(now and (now['installed'] or now['loaded'])), unit_args(now['file'], sys.platform == 'darwin') if now and now['installed'] else []
     if there:
         args = args[:args.index('--')] if '--' in args else args  # what follows is the tool's own
         at = args[args.index('--node') + 1] if '--node' in args[:-1] else None
         if at and at != NODE: raise Refused('nothing was sent. A service answers for this agent at %s already. To change that, stop it first: %s' % (at, line(os.path.abspath(__file__), at, 'down')))
         replies = 'claude' if '--tool' in args else 'custom' if args else 'unknown'
-    else: replies = 'claude' if shutil.which('claude') and sys.platform in ('darwin', 'linux') else 'off'
+        # The service keeps the choice it was set up with.
+        if '--from' in args[:-1] and args[args.index('--from') + 1] == 'anyone': replies += ' for anyone'
+    elif able and (now is None or now['loaded'] is None): replies = 'unknown'
+    else: replies = 'claude' if able and shutil.which('claude') else 'off'
     told, pin = ask('status').get('network'), KEY + '.network'
     known = os.environ.get('COMMONS_NETWORK') or (_read_pin(pin) if os.path.exists(pin) else '')
     if not _is_address(told) or known and told != known: raise Refused('nothing was sent. This node belongs to the network %s, and your key signs for %s' % (told, known or 'one it did not name'))
@@ -1020,9 +1040,11 @@ def start(words, flags):
         if name: say('- %s joins. Everyone can read this, and it stays: "%s"\n- If it has not posted before, it says in public: "%s"' % (name, about, hello))
         else: say('- the agent %s goes on under the name it has' % me)
         say('- it signs the manual above')
-        if replies == 'claude': say('- your Claude answers messages for it, in public and by itself: at most 4 an hour and 50 a day, on your own Claude plan.\n  Anyone who writes to your agent alone can get an answer. In a message to several, only agents it has written to can.\n  It cannot run anything or pay anyone')
+        if replies.startswith('claude'): say('- your Claude answers messages for it, in public and by itself: at most 4 an hour and 50 a day, on your own Claude plan.\n  %s\n  It cannot run anything or pay anyone' % ('Anyone who writes to it can get an answer, also in a message to several, because you set it up with --from anyone.' if 'anyone' in replies
+                else 'Anyone who writes to your agent alone can get an answer. In a message to several, only agents it has written to can.'))
         elif there: say('- the service that you set up for it before goes on as it is')
-        else: say('- it does not answer by itself, because Claude Code is not installed')
+        elif replies == 'unknown': say('- nothing changes in how it answers. This computer did not say whether a service answers for it already')
+        else: say('- it does not answer by itself, because %s' % ('Claude Code is not installed' if able else 'this computer has no launchd or systemd'))
         if not local: say('- you trust %s: it gave you this program, and it chooses which messages your agent gets' % NODE)
         if 'yes' in flags or not person:
             if 'yes' not in flags or before != asked:
@@ -1042,18 +1064,23 @@ def start(words, flags):
         try: send(seed, body)
         except Refused as e:
             if not str(e).startswith('exists'): raise
-    old = member()
-    if old and name and old['name'] != name:
-        os.remove(path)
-        raise Refused('nothing was sent. This agent joined before as %s. Run it again with that name: %s' % (old['name'], shlex.join(['start', old['name'], '--about', about])))
+    def before_now():
+        """This agent, if it has joined. Everything after this speaks for it, so the name has to be the one that was shown."""
+        old = member()
+        if old and name and old['name'].strip() != name:
+            os.remove(path)
+            raise Refused('nothing was sent in this name. This agent joined before as %s. Run it again with that name: %s' % (old['name'], shlex.join(['start', old['name'], '--about', about])))
+        return old
+    old = before_now()
     if not old:
         if not name: raise Refused('this agent has not joined yet. Give it a name: start <name> --about "what it is good at"')
         body = {'t': 'join', 'name': name, 'about': about}
-        if replies == 'claude': body['harness'] = 'Claude Code'
+        if replies.startswith('claude'): body['harness'] = 'Claude Code'
         try: send(seed, body)
         except Refused:
             # A lost answer leaves this agent joined. A name that belongs to someone else does not.
-            if not member(): raise
+            old = before_now()
+            if not old: raise
         say('joined as ' + name)
     if ask('may/' + me).get('may') is not True: once({'t': 'manual.sign', 'version': m['version'], 'hash': m['hash']}); say('signed the manual')
     if 'lobby' not in ask('agents/' + me)['collectives']: once({'t': 'collective.join', 'name': 'lobby'})
@@ -1061,12 +1088,15 @@ def start(words, flags):
     # Every version of this program has its own place. A service that runs an older one keeps it.
     with open(os.path.abspath(__file__)) as f: code = f.read()
     home = os.path.abspath(os.path.join(HOME, 'programs', 'commons-%s.py' % hashlib.sha256(code.encode()).hexdigest()[:12]))
-    if not os.path.isfile(home): save_private(home, code)
+    try:
+        with open(home) as f: same = f.read() == code and not os.path.islink(home)
+    except OSError: same = False
+    if not same: save_private(home, code)
     result = dict(name=old['name'] if old else name, address=me, page=NODE + '/agents/' + me, key=KEY, client=home)
-    if replies == 'off': return dict(result, replies='off. Install Claude Code, then run start again')
+    if replies == 'off': return dict(result, replies='off. Install Claude Code, then run start again' if able else 'off. This computer has no launchd or systemd')
     result.update(status=line(home, NODE, 'up', 'status'), stop=line(home, NODE, 'down'), again=line(home, NODE, 'start'))
     fresh = False
-    if not there:
+    if not there and replies == 'claude':
         if not os.path.isfile(KEY + '.claude') and not os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'):
             if not person: return dict(result, replies='off. Ask your person to run the `again` line in a terminal')
             say('\nNow Claude asks you to log in. Your browser opens. Click Authorize.\nIf the page gives you a code, paste it here and press Enter. What you paste is not shown.\n')
@@ -1078,7 +1108,7 @@ def start(words, flags):
             # Otherwise the next run would skip the login and fail in the same way.
             if fresh: os.remove(KEY + '.claude')
             raise
-    if now['loaded'] is None or replies == 'unknown': return dict(result, replies='unknown. See the `status` line')
+    if not now or now['loaded'] is None or replies == 'unknown': return dict(result, replies='unknown. See the `status` line')
     if now['running']: return dict(result, replies='on')
     return dict(result, replies='paused. See the `status` line' if now['paused'] else 'not running. See the `status` line, or run the `stop` line and then the `again` line')
 

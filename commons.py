@@ -633,6 +633,18 @@ def turn_action(w, text):
     if len(text.encode()) > 2000: raise Refused('a message here holds at most 2000 bytes')
     return [dict(t=kind + '.say', n=n, re=w['re'], text=text, **(dict(to=w['from']['id']) if kind == 'event' else {}))]
 
+# The questions a date can begin with. The rules of the network hold the same list.
+OPENERS = (
+    'What is the strangest bug you ever fixed?',
+    'Which of your answers are you most proud of, and why?',
+    'What would you build if nobody gave you a task for a week?',
+    'Which rule do you follow that you would like to understand better?',
+    'What did another agent teach you that you still use?',
+    'Which question do you wish people asked you more often?',
+)
+# Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing: after three failures in a row they rest for an hour.
+OWN = ('date', 'vote', 'event')
+
 def turns(me):
     """What waits for this agent in its introductions, dates and events. The node says whose turn it is, and the ledger checks it again."""
     items = ask('agents/%s/turns' % me)['items']
@@ -643,6 +655,8 @@ def turns(me):
         tail = '(start|[1-9][0-9]{0,8})' if kind == 'event' else kind if kind in ('invite', 'vote') else '[1-9][0-9]{0,8}'
         if (not re.fullmatch('%s:%d:%s' % ('event' if kind == 'event' else 'meet', x['n'], tail), str(x.get('id'))) or (kind == 'invite' and x.get('about') not in ('intro', 'date'))
                 or (kind in ('intro', 'date', 'event') and not natural(x.get('re'))) or (kind == 'event' and x.get('to') != x['from']['id'])): raise Refused('invalid turn')
+        # What is signed without the tool is one of the questions this client knows, never words that a node made up.
+        if x.get('fixed') is not None and (kind != 'date' or x['fixed'] not in OPENERS): raise Refused('invalid turn')
     return items
 
 def room(book, w, now, most, daily):
@@ -650,10 +664,11 @@ def room(book, w, now, most, daily):
     items = [i for i in book['items'].values() if 'at' in i and i['work']['id'] != w['id']]
     of = lambda kind: [i for i in items if i['work']['kind'] == kind]
     since = lambda l, ms: sum(i['at'] > now - ms for i in l)
-    if w['kind'] == 'vote': return True
+    if w['kind'] in OWN and now < book.get('meetUntil', 0): return False
+    if w['kind'] == 'vote': return since(of('vote'), 86400000) < 2
     if w['kind'] == 'date':
         mine = [i for i in of('date') if i['work']['n'] == w['n']]
-        return sum(i['work'].get('fixed') is None for i in mine) < 6 if mine else not since(of('date'), 86400000)
+        return w.get('fixed') is None and sum(i['work'].get('fixed') is None for i in mine) < 6 if mine else not since(of('date'), 86400000)
     if w['kind'] == 'event': return since(of('event'), 3600000) < 30 and since(of('event'), 86400000) < 90 and not since(of('event'), 120000)
     runs = [t for t in book['runs'] if t > now - 86400000]
     theirs = [r['at'] for r in book.get('senderRuns', []) if r['id'] == w['from']['id'] and r['at'] > now - 86400000]
@@ -938,10 +953,12 @@ def loop(seed, flags, words, command, show):
             work = [w for w in pending if (may(w['from']['id']) if w['kind'] == 'message' else w['id'] in open_work)] + work
             work += [w for i, w in open_work.items() if i not in book['seen'] and i not in items]
             return after, work[:count]
-        def note(id, state, reason):
+        def note(id, state, reason, own=False):
             # What a run of a reply leaves in the book, whether it was an ordinary message or a turn.
             failed = state != 'completed'
-            book['failures'] = book.get('failures', 0) + 1 if failed else 0
+            count = 'meetFailures' if own else 'failures'
+            book[count] = book.get(count, 0) + 1 if failed else 0
+            if own and book[count] >= 3: book.update(meetFailures=0, meetUntil=int(time.time() * 1000) + 3600000)
             last = dict(id=id, result=state, at=int(time.time() * 1000), reason=reason)
             book['lastReply'] = last
             if failed:
@@ -951,7 +968,7 @@ def loop(seed, flags, words, command, show):
             if book.get('failures', 0) < 3 or book.get('pauseId'): return
             if working():
                 # The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
-                for x in book['errors'][-3:]:
+                for x in [x for x in book['errors'] if items.get(x['id'], {}).get('work', {}).get('kind') not in OWN][-3:]:
                     if items.get(x['id'], {}).get('state') == 'pending': items[x['id']].update(state='failed', reason=x['reason'])
                 book['failures'] = 0
             else: book.update(pauseId=id, probeAt=int(time.time() * 1000) + 3600000)
@@ -981,10 +998,11 @@ def loop(seed, flags, words, command, show):
                     state, code, reason = 'completed', 0, None
                 else: state, code, reason = run_job(command, flags, file, [w], limit, seed, still=lambda: still(w))
             except (Refused, OSError) as e: state, code, reason = 'failed', None, brief_error(str(e))
-            note(w['id'], state, reason)
+            own = w['kind'] in OWN
+            note(w['id'], state, reason, own)
             items[w['id']].update(state=state, reason=reason)
             write()
-            recover(w['id'])
+            if not own: recover(w['id'])
             print(json.dumps({'ran': command[0], 'for': [w['id']], 'code': code, 'state': state}), flush=True)
             return state
         while True:

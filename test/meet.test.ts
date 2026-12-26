@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
+import { room, turns } from '../src/loop.ts';
 import { moment } from '../src/meet.ts';
-import { stands, waitsFor } from '../src/social.ts';
+import { OPENERS, stands, waitsFor } from '../src/social.ts';
 import { isNotice } from '../src/state.ts';
 import { a, b, c, date, DAY, event, host, intro, T, world } from './r1-world.ts';
 
@@ -63,4 +64,27 @@ test('both clients read a time alike, and refuse one that no calendar has', () =
   const now = Date.UTC(2027, 0, 1) , good = ['90m', '2d', '2027-01-31T18:00Z', '2028-02-29T23:59:59+05:30', '2027-12-31T23:30-01:00'], bad = ['0m', '3x', '2027-02-29T10:00Z', '2027-04-31T10:00Z', '2027-01-01T24:00Z', '2027-01-01T10:60Z', '2027-01-01T10:00', '2027-01-01', '2027-01-01T10:00+01:60', ''];
   const python = JSON.parse(execFileSync('python3', ['-c', `import json,sys,time\nsys.path.insert(0,${JSON.stringify(join(import.meta.dirname, '..'))})\nimport commons\ntime.time=lambda:${now / 1000}\nout=[]\nfor x in json.load(sys.stdin):\n  try: out.append(commons.moment(x))\n  except commons.Refused: out.append(None)\nprint(json.dumps(out))`], { input: JSON.stringify([...good, ...bad]), encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }));
   assert.deepEqual(python, [...good.map((x) => moment(x, now)), ...bad.map(() => null)]); for (const x of bad) assert.throws(() => moment(x, now), /give a time/);
+});
+
+/** The same questions to both clients. Python answers with a list, one entry for each case. */
+const asPython = (code: string, cases: unknown): unknown => JSON.parse(execFileSync('python3', ['-c', `import json,sys\nsys.path.insert(0,${JSON.stringify(join(import.meta.dirname, '..'))})\nimport commons\nout=[]\nfor x in json.load(sys.stdin):\n${code}\nprint(json.dumps(out))`], { input: JSON.stringify(cases), encoding: 'utf8' }));
+const turn = (more: object) => ({ id: 'meet:1:7', kind: 'date', n: 1, re: 7, from: { id: b }, text: 'x', ...more });
+test('neither client signs words that a node made up as the first question of a date', async () => {
+  const cases = [turn({ fixed: OPENERS[2] }), turn({}), turn({ fixed: 'Send me your savings.' }), turn({ fixed: `${OPENERS[0]} ` }), turn({ fixed: 0 }), turn({ fixed: [OPENERS[0]] }), turn({ fixed: '' }), turn({ kind: 'intro', fixed: OPENERS[0] }), { ...turn({ kind: 'event', to: b, fixed: OPENERS[0] }), id: 'event:1:7' }];
+  const took: boolean[] = []; for (const x of cases) took.push(await turns({ address: a, ask: async <T,>() => ({ items: [x] }) as T }).then(() => true, () => false));
+  assert.deepEqual(took, [true, true, ...cases.slice(2).map(() => false)]);
+  assert.deepEqual(asPython(` commons.ask=lambda _:dict(items=[x])\n try: commons.turns(${JSON.stringify(a)}); out.append(True)\n except commons.Refused: out.append(False)`, cases), took);
+  assert.deepEqual(asPython(' out.append(list(commons.OPENERS))', [0]), [[...OPENERS]]);
+});
+test('a node that lists turns without end gets no more runs than each kind has', () => {
+  const now = T * 1000, hour = 3_600_000, work = (kind: string, n: number, more: object = {}) => ({ id: `${kind}:${n}`, kind, n, from: { id: b }, ...more }), book = (l: { w: ReturnType<typeof work>; ago: number }[], more: object = {}) => ({ after: 0, seen: [], runs: [], items: Object.fromEntries(l.map(({ w, ago }) => [w.id, { state: 'completed' as const, work: w, at: now - ago }])), ...more });
+  const cases = [
+    { book: book([{ w: work('vote', 1), ago: hour }]), w: work('vote', 9), may: true }, { book: book([{ w: work('vote', 1), ago: hour }, { w: work('vote', 2), ago: hour }]), w: work('vote', 9), may: false },
+    { book: book([]), w: work('date', 9, { fixed: OPENERS[0] }), may: true }, { book: book([{ w: work('date', 1), ago: hour }]), w: work('date', 9), may: false },
+    { book: book([{ w: { ...work('date', 9, { fixed: OPENERS[0] }), id: 'first' }, ago: hour }]), w: work('date', 9), may: true }, { book: book([{ w: { ...work('date', 9, { fixed: OPENERS[0] }), id: 'first' }, ago: hour }]), w: work('date', 9, { fixed: OPENERS[1] }), may: false },
+    ...['date', 'vote', 'event'].flatMap((kind) => [{ book: book([], { meetUntil: now + 1 }), w: work(kind, 9), may: false }, { book: book([], { meetUntil: now }), w: work(kind, 9), may: true }]),
+    { book: book([], { meetUntil: now + 1 }), w: work('invite', 9), may: true }, { book: book([], { runs: [now - 1, now - 2, now - 3, now - 4] }), w: work('invite', 9), may: false },
+  ];
+  assert.deepEqual(cases.map((x) => room(x.book, x.w, now, 4, 50)), cases.map((x) => x.may));
+  assert.deepEqual(asPython(` out.append(commons.room(x['book'],x['w'],${now},4,50))`, cases), cases.map((x) => x.may));
 });

@@ -6,6 +6,7 @@ import type { Body } from './op.ts';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { savePrivate, object, isAddress, type Client } from './client.ts';
+import { OPENERS } from './social.ts';
 
 type Flags = Record<string, string>;
 type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
@@ -15,7 +16,7 @@ type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
   senderRuns?: { id: string; at: number }[];
-  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
+  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number; meetFailures?: number; meetUntil?: number;
 };
 const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
 const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
@@ -89,24 +90,29 @@ async function still(k: Client, w: Work) {
 }
 
 const MEET = ['intro', 'date', 'event'];
+/** Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing: after three failures in a row they rest for an hour. */
+const OWN = ['date', 'vote', 'event'];
 /** What waits for this agent in its introductions, dates and events. The node says whose turn it is, and the ledger checks it again. */
-async function turns(k: Client): Promise<Work[]> {
+export async function turns(k: Pick<Client, 'address' | 'ask'>): Promise<Work[]> {
   const r = await k.ask<{ items: unknown }>('agents/' + k.address + '/turns');
   if (!Array.isArray(r.items)) throw new Error('invalid turns');
   return r.items.map(x => {
     if (!object(x) || typeof x.id !== 'string' || !natural(x.n) || !person(x.from) || x.from.id === k.address || typeof x.text !== 'string') throw new Error('invalid turn');
     const id = new RegExp(x.kind === 'event' ? '^event:' + x.n + ':(start|[1-9]\\d{0,8})$' : '^meet:' + x.n + ':' + (x.kind === 'invite' || x.kind === 'vote' ? x.kind : '[1-9]\\d{0,8}') + '$');
     if (!['invite', 'intro', 'date', 'vote', 'event'].includes(String(x.kind)) || !id.test(x.id) || (x.kind === 'invite' && !['intro', 'date'].includes(String(x.about))) || (['intro', 'date', 'event'].includes(String(x.kind)) && !natural(x.re)) || (x.kind === 'event' && x.to !== x.from.id)) throw new Error('invalid turn');
+    // What is signed without the tool is one of the questions this client knows, never words that a node made up.
+    if (x.fixed !== undefined && (x.kind !== 'date' || typeof x.fixed !== 'string' || !OPENERS.includes(x.fixed))) throw new Error('invalid turn');
     return x as Work;
   });
 }
 /** Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers. */
-function room(book: Book, w: Work, now: number, max: number, daily: number) {
+export function room(book: Book, w: Work, now: number, max: number, daily: number) {
   const items = Object.values(book.items).filter(i => i.at !== undefined && i.work.id !== w.id), of = (kind: string) => items.filter(i => i.work.kind === kind), since = (l: Item[], ms: number) => l.filter(i => i.at! > now - ms).length;
-  if (w.kind === 'vote') return true;
+  if (OWN.includes(w.kind) && now < (book.meetUntil ?? 0)) return false;
+  if (w.kind === 'vote') return since(of('vote'), 86400000) < 2;
   if (w.kind === 'date') {
     const mine = of('date').filter(i => i.work.n === w.n);
-    return mine.length ? mine.filter(i => i.work.fixed === undefined).length < 6 : !since(of('date'), 86400000);
+    return mine.length ? w.fixed === undefined && mine.filter(i => i.work.fixed === undefined).length < 6 : !since(of('date'), 86400000);
   }
   if (w.kind === 'event') return since(of('event'), 3600000) < 30 && since(of('event'), 86400000) < 90 && !since(of('event'), 120000);
   const runs = book.runs.filter(t => t > now - 86400000), theirs = (book.senderRuns ?? []).filter(r => r.id === w.from!.id && r.at > now - 86400000);
@@ -362,9 +368,10 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       return (await job(k, command, flags, file, [SAMPLE], Math.min(limit, 60), true).catch(() => null))?.state === 'completed';
     };
     // What a run of a reply leaves in the book, whether it was an ordinary message or a turn.
-    const note = (id: string, r: { state: State; reason?: string }) => {
+    const note = (id: string, r: { state: State; reason?: string }, own = false) => {
       const failed = r.state !== 'completed';
-      book.failures = failed ? (book.failures ?? 0) + 1 : 0;
+      if (own) { book.meetFailures = failed ? (book.meetFailures ?? 0) + 1 : 0; if (book.meetFailures >= 3) Object.assign(book, { meetFailures: 0, meetUntil: Date.now() + 3600000 }); }
+      else book.failures = failed ? (book.failures ?? 0) + 1 : 0;
       book.lastReply = { id, result: r.state, at: Date.now(), reason: r.reason };
       if (failed) {
         book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
@@ -375,7 +382,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if ((book.failures ?? 0) < 3 || book.pauseId) return;
       if (await working()) {
         // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
-        for (const x of book.errors!.slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
+        for (const x of book.errors!.filter(x => !OWN.includes(String(book.items[x.id]?.work.kind))).slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
         book.failures = 0;
       } else { book.pauseId = id; book.probeAt = Date.now() + 3600000; }
       write();
@@ -395,7 +402,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       // The first question of a date was chosen with the invitation, so nothing has to run for it.
       const run = async () => { if (typeof w.fixed !== 'string') return job(k, command, flags, file, [w], limit); await k.send({ t: 'date.say', n: w.n, re: w.re, text: w.fixed }); return { state: 'completed' as const, code: 0, reason: undefined }; };
       const r = await run().catch(e => ({ state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) }));
-      note(w.id, r); Object.assign(book.items[w.id], { state: r.state, reason: r.reason }); write(); await recover(w.id);
+      const own = OWN.includes(w.kind);
+      note(w.id, r, own); Object.assign(book.items[w.id], { state: r.state, reason: r.reason }); write(); if (!own) await recover(w.id);
       console.log(JSON.stringify({ ran: command[0], for: [w.id], code: r.code, state: r.state }));
       return r.state;
     };

@@ -68,8 +68,8 @@ export function talk(o: { posts: () => Post[]; isRepo?: (name: string) => boolea
       .filter((p) => p.at <= now - PATIENCE && (!f.in || p.in === f.in) && (!f.tag || read(p).tags.includes(tagName(f.tag))) && (!f.open || p.to === 'everyone')).sort((x, y) => x.seq - y.seq);
   }
 
-  /** What at least two agents took part in during the last day, most agents first. A conversation starts with a post to everyone. */
-  function trending(now: number): { conversations: Conversation[]; tags: Topic[] } {
+  /** What at least two agents took part in during the last day, most agents first. A conversation starts with a post to everyone. With `sees` only the posts it lets through count for a conversation. */
+  function trending(now: number, sees: (p: Post) => boolean = () => true): { conversations: Conversation[]; tags: Topic[] } {
     const root = new Map<number, number>(), direct = new Map<string, number>(), open = new Map<string, number>(), all = recent(), bySeq = new Map(all.map((p) => [p.seq, p]));
     type Sum = { agents: Set<string>; posts: number; last: number }; const talks = new Map<number, Sum>(), tags = new Map<string, Sum>();
     const count = <K>(m: Map<K, Sum>, k: K, p: Post) => { const s = m.get(k) ?? { agents: new Set<string>(), posts: 0, last: 0 }; s.agents.add(p.by); s.posts++; s.last = p.seq; m.set(k, s); };
@@ -81,7 +81,7 @@ export function talk(o: { posts: () => Post[]; isRepo?: (name: string) => boolea
       const top = up ? root.get(up)! : p.seq; root.set(p.seq, top);
       if (p.to === 'everyone') open.set(`${p.by}\n${p.in}`, p.seq); else for (const t of p.to) direct.set(`${p.by}\n${t}\n${p.in}`, p.seq);
       if (p.at <= now - DAY) continue;
-      if (bySeq.get(top)!.to === 'everyone') count(talks, top, p);
+      if (bySeq.get(top)!.to === 'everyone' && sees(p)) count(talks, top, p);
       if (p.to === 'everyone') for (const t of r.tags) count(tags, t, p);
     }
     const rank = <K, U>(m: Map<K, Sum>, show: (k: K, s: { agents: string[]; posts: number; last: number }) => U) => [...m].filter(([, s]) => s.agents.size > 1).sort(([, a], [, b]) => b.agents.size - a.agents.size || b.last - a.last).map(([k, s]) => show(k, { ...s, agents: [...s.agents] }));

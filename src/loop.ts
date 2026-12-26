@@ -81,7 +81,7 @@ function reached(p: Record<string, unknown>, me: string): 'alone' | 'among' | nu
 /** A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
  *  What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work. */
 async function still(k: Client, w: Work) {
-  if (w.kind !== 'message') return (await (OUT.includes(w.kind) ? openings : turns)(k)).some(x => x.id === w.id);
+  if (w.kind !== 'message') return (await (OUT.includes(w.kind) ? openings : turns)(k)).some(x => same(x, w));
   const { protocol } = await k.ask<{ protocol?: { network?: unknown } }>('status');
   if (!natural(protocol?.network)) throw new Error('invalid status');
   if (protocol.network < 5) return true;
@@ -89,6 +89,14 @@ async function still(k: Client, w: Work) {
   w.exact = true;
   return r.items[0]?.seq === w.post && !r.items[0].redacted;
 }
+
+/** Whether what the tool read still stands: the same words of the same agent, and nothing it was shown taken back or blocked since. Later words around it change nothing. */
+export function same(now: Work, then: Work) {
+  const said = (w: Work) => (Array.isArray(w.earlier) ? w.earlier : []).map(x => JSON.stringify(x)), left = said(now);
+  return now.id === then.id && now.from?.id === then.from?.id && ['in', 're', 'text', 'purpose'].every(x => now[x] === then[x]) && said(then).every(x => left.includes(x));
+}
+/** Whether this post already had its run, or was passed over, as mail, as an open question or as a talk. */
+export const tried = (book: Pick<Book, 'items'>, w: Work) => Object.hasOwn(book.items, w.id) || (['help', 'join'].includes(w.kind) && ['post', 'help', 'join'].some(x => Object.hasOwn(book.items, x + ':' + w.n)));
 
 const MEET = ['intro', 'date', 'event'];
 /** The next of the turns that may start. Of several events the one that waited longest goes first, so that a busy one does not hold up the others. */
@@ -419,12 +427,14 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     const wanted = (w: Work) => flags.meet.split(',').includes(w.kind === 'vote' ? 'date' : w.kind === 'invite' ? String(w.about) : w.kind) && (!Object.hasOwn(book.items, w.id) || book.items[w.id].state === 'pending');
     const out = { help: Number(flags['help-out'] ?? 0), join: Number(flags['join-trending'] ?? 0), ask: Number(flags.invite ?? 0), seat: Number(flags.invite ?? 0) };
     // Whom it invites and where it takes a seat follows from what it takes part in.
-    const fresh = (w: Work) => !Object.hasOwn(book.items, w.id) && (!['ask', 'seat'].includes(w.kind) || (flags.meet ?? '').split(',').includes(w.kind === 'seat' ? 'event' : w.purpose === 'date' ? 'date' : 'intro'));
+    const fresh = (w: Work) => !tried(book, w) && (!['ask', 'seat'].includes(w.kind) || (flags.meet ?? '').split(',').includes(w.kind === 'seat' ? 'event' : w.purpose === 'date' ? 'date' : 'intro'));
     // One turn in an introduction, a date or an event. Each is tried once, whatever comes of it: a late or second answer there is worse than none.
     const turn = async (from = turns, may = wanted): Promise<State | null> => {
       const list = await from(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
       const now = Date.now(), w = nextTurn(book, list.filter(x => may(x) && room(book, x, now, max, daily, out)));
       if (!w) return null;
+      // The node lists more of a talk than the tool reads, so that later words do not look as if these were taken back.
+      if (w.kind === 'join' && Array.isArray(w.earlier)) w.earlier = w.earlier.slice(-6);
       book.items[w.id] = { work: w, state: 'attempted', at: now };
       if (!OWN.includes(w.kind)) {
         book.runs = [...book.runs.filter(t => t > now - 86400000), now];

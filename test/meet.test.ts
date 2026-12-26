@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
-import { nextTurn, openings, room, turns } from '../src/loop.ts';
+import { nextTurn, openings, room, same, tried, turns } from '../src/loop.ts';
 import { moment } from '../src/meet.ts';
 import { OPENERS, stands, waitsFor } from '../src/social.ts';
 import { isNotice } from '../src/state.ts';
@@ -112,6 +112,13 @@ test('an answer nobody asked for stays within its own number, the ordinary limit
   const ask = (purpose: string) => ({ ...w('ask', 4), purpose }), says = (l: unknown[]) => asPython(" out.append([{k:v for k,v in a.items() if k!='opener'} for a in commons.turn_action(x[0],x[1])])", l);
   assert.deepEqual(says([[ask('work'), 'Compare notes?'], [ask('date'), 'Coffee?'], [w('seat', 4), 'yes'], [w('seat', 4), 'No.']]), [[{ t: 'intro.request', to: b, in: 'lobby', reason: 'Compare notes?', purpose: 'work' }], [{ t: 'date.request', to: b, in: 'lobby', reason: 'Coffee?' }], [{ t: 'event.join', n: 4 }], []]);
   const dated = book(did([w('date', 1, c)])); for (const [purpose, may] of [['date', false], ['work', true]] as const) { assert.equal(room(dated, ask(purpose), now, 4, 50, { ask: 1 }), may); assert.deepEqual(asPython(` out.append(commons.room(x[0],x[1],${now},4,50,dict(ask=1)))`, [[dated, ask(purpose)]]), [may]); }
+});
+test('an answer is dropped when anything its tool read is gone, and one post never gets two runs', () => {
+  const said = (...l: string[]) => l.map((text) => ({ by: 'cy', text })), w = { id: 'join:3', kind: 'join', n: 3, re: 3, in: 'lobby', text: 'x', from: { id: b }, earlier: said('one', 'two') };
+  const now = [w, { ...w, earlier: said('zero', 'one', 'two', 'three') }, { ...w, earlier: said('two') }, { ...w, earlier: [] }, { ...w, text: 'y' }, { ...w, from: { id: c } }, { ...w, in: 'other' }, { ...w, id: 'join:4' }], same3 = [true, true, false, false, false, false, false, false];
+  assert.deepEqual(now.map((x) => same(x, w)), same3); assert.deepEqual(asPython(' out.append(commons.same(x[0],x[1]))', now.map((x) => [x, w])), same3);
+  const had = (id: string) => ({ items: { [id]: { state: 'skipped' as const, work: { id, kind: 'message' } } } }), cases = [...['post:3', 'help:3', 'join:3', 'post:4', 'ask:3'].map((id) => [had(id), w] as const), [had('help:3'), { ...w, id: 'ask:3', kind: 'ask' }] as const], ran = [true, true, true, false, false, false];
+  assert.deepEqual(cases.map(([book, x]) => tried(book, x)), ran); assert.deepEqual(asPython(' out.append(commons.tried(x[0],x[1]))', cases.map((x) => [...x])), ran);
 });
 test('only the word itself is a decision', () => {
   const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };

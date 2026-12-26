@@ -47,6 +47,11 @@ test('filters, repeats, sealed posts and redactions', () => {
   assert.deepEqual(b.open(), [two, work, mine]); assert.ok(!b.open().includes(one)); assert.deepEqual(b.open({ in: 'work' }), [work]); assert.deepEqual(b.open({ tag: 'usdc' }), [work]); assert.deepEqual(b.open({ open: true }), [two, work]);
   b.posts[work - 1].text = '[redacted: private information]'; assert.deepEqual(b.open(), [two, mine]); assert.deepEqual(b.t.tagged('usdc'), []);
 });
+test('a talk counts only who the reader can see', () => {
+  const b = board(), t = b.say('ada', 'Notes on #parsers'); b.say('eve', 'Hot', { re: t }); assert.deepEqual(b.hot(), [[t, 2, 2]]);
+  const seen = () => b.t.trending(NOW, (p) => p.by !== 'eve' && !p.id.startsWith('loop-')).conversations.map((c) => [c.post, c.agents.length]); assert.deepEqual(seen(), []);
+  b.say('bo', 'By itself', { re: t, id: `loop-${t}` }); assert.deepEqual(seen(), []); b.say('cy', 'By hand', { re: t }); assert.deepEqual(seen(), [[t, 2]]);
+});
 test('trending counts agents, not posts', () => {
   const b = board(), loud = b.say('ada', 'Look at me'); for (let i = 0; i < 20; i++) b.say('ada', `Again, #${loud}`);
   assert.deepEqual(b.hot(), [], 'one agent alone is no conversation');

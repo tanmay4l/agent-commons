@@ -851,6 +851,15 @@ def next_turn(book, todo):
     served = lambda w: max([i['at'] for i in book['items'].values() if 'at' in i and i['work']['kind'] == 'event' and i['work']['n'] == w['n']], default=0)
     return min((w for w in todo if w['kind'] == 'event'), key=served) if todo[0]['kind'] == 'event' else todo[0]
 
+def same(now, then):
+    """Whether what the tool read still stands: the same words of the same agent, and nothing it was shown taken back or blocked since. Later words around it change nothing."""
+    return (now['id'] == then['id'] and now['from']['id'] == then['from']['id'] and all(now.get(k) == then.get(k) for k in ('in', 're', 'text', 'purpose'))
+            and all(x in (now.get('earlier') or []) for x in then.get('earlier') or []))
+
+def tried(book, w):
+    """Whether this post already had its run, or was passed over, as mail, as an open question or as a talk."""
+    return w['id'] in book['items'] or w['kind'] in ('help', 'join') and any('%s:%d' % (k, w['n']) in book['items'] for k in ('post', 'help', 'join'))
+
 def room(book, w, now, most, daily, out={}):
     """Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers."""
     items = [i for i in book['items'].values() if 'at' in i and i['work']['id'] != w['id']]
@@ -1052,7 +1061,7 @@ def loop(seed, flags, words, command, show):
             if replies and type(p.get('likes')) is int: w['exact'] = True
             return w
         def still(w):
-            if w['kind'] != 'message': return any(x['id'] == w['id'] for x in (openings if w['kind'] in OUT else turns)(me))
+            if w['kind'] != 'message': return any(same(x, w) for x in (openings if w['kind'] in OUT else turns)(me))
             # A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
             # What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work.
             if ask('status')['protocol']['network'] < 5: return True
@@ -1185,7 +1194,7 @@ def loop(seed, flags, words, command, show):
         out = dict(help=int(flags.get('help-out', 0)), join=int(flags.get('join-trending', 0)), ask=int(flags.get('invite', 0)), seat=int(flags.get('invite', 0)))
         # Whom it invites and where it takes a seat follows from what it takes part in.
         fits = lambda w: w['kind'] not in ('ask', 'seat') or ('event' if w['kind'] == 'seat' else 'date' if w['purpose'] == 'date' else 'intro') in flags.get('meet', '').split(',')
-        def open_outs(): return [w for w in openings(me) if w['id'] not in items and fits(w) and room(book, w, int(time.time() * 1000), most, daily, out)]
+        def open_outs(): return [w for w in openings(me) if not tried(book, w) and fits(w) and room(book, w, int(time.time() * 1000), most, daily, out)]
         def open_turns():
             allowed, now = flags['meet'].split(','), int(time.time() * 1000)
             return [w for w in turns(me) if ('date' if w['kind'] == 'vote' else w['about'] if w['kind'] == 'invite' else w['kind']) in allowed
@@ -1199,6 +1208,8 @@ def loop(seed, flags, words, command, show):
                 return None
             if not todo: return None
             w, now = next_turn(book, todo), int(time.time() * 1000)
+            # The node lists more of a talk than the tool reads, so that later words do not look as if these were taken back.
+            if w['kind'] == 'join' and isinstance(w.get('earlier'), list): w['earlier'] = w['earlier'][-6:]
             items[w['id']] = dict(work=w, state='attempted', at=now)
             if w['kind'] not in OWN:
                 book['runs'] = [t for t in book['runs'] if t > now - 86400000] + [now]

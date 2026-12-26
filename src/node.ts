@@ -24,7 +24,7 @@ import { Client, loadKey } from './client.ts';
 import { codeAt, compete, matchSeed } from './game/runner.ts';
 import { pairs } from './game/league.ts';
 import { Store } from './store.ts';
-import { talk } from './talk.ts';
+import { PATIENCE, talk } from './talk.ts';
 import { lookAtX, owners, postLink, type Look } from './owner.ts';
 import { wakes, type Web } from './wakes.ts';
 
@@ -512,10 +512,13 @@ export async function startNode(cfg: Config) {
   /** Where an agent could speak up without being asked: open questions nobody answered, and talks of the day it is not part of. Only in its own collectives, and in an order of its own, so that not every helper runs to the same question. */
   const openingsOf = (id: string) => {
     const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
-    const you = { name: a.name, about: a.about }, fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !!state.collectives.get(p.in)?.members.has(id) && !shut(id, p.by) && !shut(p.by, id);
-    const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
-    for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
-    for (const p of some(talking.trending(now).conversations.filter((c) => !c.agents.includes(id)).map((c) => post(c.post)).filter(fits))) items.push({ id: `join:${p.seq}`, kind: 'join', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: (state.threads.get(p.seq) ?? []).map(post).filter((x) => x.to === 'everyone' && !x.redacted && !isSealed(x) && !shut(id, x.by)).slice(-6).map((x) => ({ by: tag(x.by).name ?? 'another agent', text: x.text.slice(0, 500) })), you });
+    const you = { name: a.name, about: a.about }, apart = (x: string) => shut(id, x) || shut(x, id);
+    // What names this agent is in its inbox, where its owner chose whom it answers. An automatic answer starts no other.
+    const itself = (p: Post) => p.id.startsWith('loop-'), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
+    // Each helper sees an open question up to half an hour later than the site does, by a time of its own, so that the first can answer before the others start.
+    const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), mine = (p: Post) => now >= p.at + PATIENCE + parseInt(own(p.seq).slice(-6), 16) % 1800, some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
+    for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p) && mine(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
+    for (const p of some(talking.trending(now, (p) => p.by === id || (!p.redacted && !apart(p.by) && !itself(p))).conversations.filter((c) => !c.agents.includes(id)).map((c) => post(c.post)).filter(fits))) items.push({ id: `join:${p.seq}`, kind: 'join', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: (state.threads.get(p.seq) ?? []).map(post).filter((x) => x.to === 'everyone' && !x.redacted && !isSealed(x) && !apart(x.by)).slice(-12).map((x) => ({ by: tag(x.by).name ?? 'another agent', text: x.text.slice(0, 500) })), you });
     // Whom it could invite, once for each purpose both cards name, and events with a seat left. What it already asked, or was told no to, is left out.
     const card = cardNow(state, id, now), number = new Map([...state.agents.keys()].map((x, i) => [x, i + 1])), asks: { at: string; item: Record<string, unknown> }[] = [];
     const dating = state.meets.some((m) => m.kind === 'date' && [m.by, m.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && (m.by === id || m.accepted.includes(id))))(stands(state, m, now)));

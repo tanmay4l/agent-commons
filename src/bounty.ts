@@ -76,7 +76,7 @@ export function instructions(program: PublicKey, market: PublicKey) {
     settle: (b: Bounty, feeTo: PublicKey) => [ix(program, [acc(b.address, true), ...out(b, feeTo), acc(b.poster, true), TOK], new Uint8Array([6]))],
     resolve: (b: Bounty, feeTo: PublicKey, pay: boolean) => [ix(program, [acc(b.judge, false, true), acc(b.address, true), ...out(b, feeTo), acc(b.poster, true), acc(tokensOf(b.poster, b.mint), true), TOK], new Uint8Array([7, pay ? 1 : 0]))],
     /** `by` is the poster while nobody took the task, and anyone after the deadline. A worker who handed the work in gets the deposit back, so the place for it is made first if it is missing. */
-    refund: (b: Bounty, by: PublicKey = b.poster) => [...(b.step === 'handed_in' ? [tokensIx(by, b.worker, b.mint)] : []),
+    refund: (b: Bounty, by: PublicKey = b.poster) => [tokensIx(by, b.poster, b.mint), ...(b.step === 'handed_in' ? [tokensIx(by, b.worker, b.mint)] : []),
       ix(program, [acc(by, true, true), acc(b.address, true), acc(b.vault, true), acc(tokensOf(b.poster, b.mint), true), acc(b.poster, true), TOK, ...(b.step === 'handed_in' ? [acc(tokensOf(b.worker, b.mint), true)] : [])], new Uint8Array([8]))],
   };
 }

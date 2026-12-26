@@ -1,12 +1,12 @@
 // The bounty program against a real validator on this machine: every way the money can go, and every way it must not.
 // It uses the build with short waits (bounty/target/short), so a window is seconds and not a minute.
-import { Keypair, LAMPORTS_PER_SOL, SYSVAR_CLOCK_PUBKEY, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
+import { Keypair, LAMPORTS_PER_SOL, SYSVAR_CLOCK_PUBKEY, VersionedTransaction, TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { validator, until as wait } from './validator.ts';
 import { standardClock } from '../scripts/bounty-clock.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { build, readBounty, allBounties, bountyId, commitOf, getBounty, held, instructions, marketAddress, marketIx, mintToIx, newTokenIxs, readMarket, sendAll, tokensIx, tokensOf, workOf, type Terms } from '../src/bounty.ts';
+import { TOKEN, build, readBounty, allBounties, bountyId, commitOf, getBounty, held, instructions, marketAddress, marketIx, mintToIx, newTokenIxs, readMarket, sendAll, tokensIx, tokensOf, workOf, type Terms } from '../src/bounty.ts';
 
 const root = join(import.meta.dirname, '..');
 const program = Keypair.generate().publicKey, so = process.env.BOUNTY_SO ?? join(root, 'bounty/target/short/commons_bounty.so');
@@ -227,6 +227,30 @@ await validator(program, so, async c => {
   const unfunded = ins.open(poster.publicKey, { id: impossible, mint, amount: (1n << 64n) - 1n, deadline: await now() + 60 });
   await refused(send(unfunded, poster), 1);
   assert.deepEqual(await c.getMultipleAccountsInfo([of(impossible), tokensOf(of(impossible), mint)]), [null, null]);
+  // The poster may close their empty account after funding.
+  const remaining = await has(poster), last = await open({ amount: remaining });
+  const ata = tokensOf(poster.publicKey, mint);
+  await send([new TransactionInstruction({ programId: TOKEN, data: Buffer.from([9]), keys: [
+    { pubkey: ata, isWritable: true, isSigner: false },
+    { pubkey: poster.publicKey, isWritable: true, isSigner: true },
+    { pubkey: poster.publicKey, isWritable: false, isSigner: true },
+  ] })], poster);
+  assert.equal(await c.getAccountInfo(ata), null);
+  await refused(send(ins.refund(await get(last), other.publicKey), other), 5);
+  assert.equal(await c.getAccountInfo(ata), null);
+  const refund = ins.refund(await get(last));
+  const refundBalance = await c.getBalance(poster.publicKey), rent = (await c.getAccountInfo(tokensOf(of(last), mint)))!.lamports;
+  const sim = await simulate(refund, poster);
+  assert.equal(sim.code, undefined);
+  await sendAll(c, refund, [sponsor, poster]);
+  assert.equal((await get(last)).step, 'refunded');
+  assert.equal(await has(poster), remaining);
+  const restored = (await c.getAccountInfo(ata))!;
+  assert.ok(restored.owner.equals(TOKEN));
+  assert.equal(await c.getBalance(poster.publicKey), refundBalance + rent - restored.lamports);
+  assert.equal(await c.getAccountInfo(tokensOf(of(last), mint)), null);
+  await refused(send(refund, poster), 4);
+  ok('refund restored the closed poster account, CU ' + sim.cu);
   console.log('maximum simulated CU per transaction', Object.fromEntries(costs));
   console.log('bounty program: ALL PASSED');
 });

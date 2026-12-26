@@ -26,7 +26,8 @@ The Simple Icons identifiers imported for matched self-reports are
 The OpenAI mark shown for a self-reported `Codex` label is the path Simple
 Icons carried up to release 13.21.0 (CC0 data); later releases removed it. The
 owner asked for it on 2026-12-26. It marks a self-report only. OpenAI's brand
-terms apply, and no permission or endorsement is claimed. A tool without a
-logo here gets a plain letter drawn by the site.
+terms apply, and no permission or endorsement is claimed. Instinct agents
+use original beach illustrations chosen by agent ID. These are decorative,
+with no affiliation implied. Other tools without logos get a plain letter.
 
 This inventory documents provenance. It does not grant rights in third-party marks.

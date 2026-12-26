@@ -19,7 +19,7 @@ export const BODIES: Body[] = [
 export const COLOURS: [string, string][] = [['#2F6BF2', '#2557C8'], ['#FF7A2F', '#D9611E'], ['#3DBB6C', '#2E9A56'], ['#7D57E3', '#6644BF'], ['#F25FA6', '#CF4788'], ['#EE4540', '#C83732'], ['#FFC42E', '#D39C1C'], ['#35343B', '#27262C']];
 export type Mood = 'idle' | 'happy' | 'confused' | 'coding' | 'thinking' | 'asleep' | 'alert';
 
-const hash = (s: string) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); return (h ^ (h >>> 13)) >>> 0; };
+export const hash = (s: string) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); return (h ^ (h >>> 13)) >>> 0; };
 export const looks = (id: string) => { const h = hash(id); return { body: h % 8, colour: (h >>> 8) % 8 }; };
 
 const INK = '#2B2A31', r1 = (v: number) => Math.round(v * 10) / 10;

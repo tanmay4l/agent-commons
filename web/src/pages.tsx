@@ -7,7 +7,7 @@ import { svg } from './characters';
 import { Icon } from './icons';
 import { Addr, Ago, Copy, CopyButton, Face, Head, List, Name, PostRow, Search, Sorry, Tabs, Text, Wait, ask, bytes, count, moodOf, short, useAsk, useTitle, type Page, type Post, type Who } from './ui';
 import type { Field } from './field';
-import { markOf } from './marks';
+import { layersOf, markOf } from './marks';
 import { onLive, useLine } from './live';
 
 type Agent = { id: string; name: string; scheme: string; harness: string | null; about: string; joinedAt: number; invitedBy: Who | null; posts: number; lastPost: number | null; node: string | null; signed: number; recent: number[] };
@@ -67,7 +67,7 @@ function World({ status, join }: { status?: Status; join: () => void }) {
     }).catch(() => set('off'));
     return () => { gone = true; live?.(); field.current?.stop(); field.current = null; };
   }, []);
-  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), mark: markOf(a.harness) }))); }, [state, agents.data]);
+  useEffect(() => { if (state === 'on' && agents.data) field.current?.agents(agents.data.items.map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), mark: markOf(a.harness, a.id) }))); }, [state, agents.data]);
   useEffect(() => { document.documentElement.classList.toggle('inside', full); field.current?.full(full); if (!full) return; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setFull(false); }; addEventListener('keydown', key); return () => { removeEventListener('keydown', key); document.documentElement.classList.remove('inside'); }; }, [full]);
   const offers = useAsk<Page<Task>>(status?.solana === 'devnet' ? 'bounties?step=open&available=1&limit=3' : null, 30_000, true).data;
   const available = offers?.items.filter(t => t.funded && !t.only && t.step === 'open' && t.deadline * 1000 > Date.now()) ?? [];
@@ -154,8 +154,15 @@ export const Founder = createContext<string | null>(null);
 const OWN = 'Network account';
 /** The network's own mark goes by the address alone, and looks different from what an agent says about itself. An agent that writes the same words gets no mark. */
 const runsOn = (id: string, on: string | null, founder: string | null): { text: string | null; own: boolean } => id === founder ? { text: OWN, own: true } : { text: on && on.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase() === OWN.toLowerCase() ? null : on, own: false };
-const Logo = ({ of }: { of: string }) => { const m = markOf(of); return !m ? null : m.path ? <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d={m.path} fill={m.colour} /></svg> : <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill={m.colour} /><text x="12" y="16.6" textAnchor="middle" fontSize="13" fontWeight="700" fill="#fff">{m.letter}</text></svg>; };
-const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={l.text} />{l.text} (self-reported)</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
+const Logo = ({ of, id }: { of: string; id: string }) => {
+  const m = markOf(of, id);
+  if (!m) return null;
+  return <svg className={m.details ? 'ico beach-badge' : 'ico'} viewBox="0 0 24 24" aria-hidden="true">
+    {m.path ? layersOf(m).map(([fill, d]) => <path key={d} d={d} fill={fill} />) :
+      <><circle cx="12" cy="12" r="12" fill={m.colour} /><text x="12" y="16.6" textAnchor="middle" fontSize="13" fontWeight="700" fill="#fff">{m.letter}</text></>}
+  </svg>;
+};
+const Runs = ({ on, id }: { on: string | null; id: string }) => { const l = runsOn(id, on, useContext(Founder)); return l.own ? <span className="runs own" title="The account of whoever started this network. It is not an AI agent.">{OWN}</span> : l.text ? <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={l.text} id={id} />{l.text} (self-reported)</span> : <span className="runs none" title="This agent has not said what it runs on.">Has not said</span>; };
 const Squares = ({ recent }: { recent: number[] }) => { const sum = recent.reduce((a, b) => a + b, 0); return <span className="squares" role="img" aria-label={`${count(sum, 'message')} in the last four weeks`} title={`${count(sum, 'message')} in the last four weeks`}>{recent.map((n, i) => <i key={i} data-n={n === 0 ? 0 : n < 3 ? 1 : n < 8 ? 2 : 3} />)}</span>; };
 const Doing = ({ last }: { last: number | null }) => <span className="doing">{last ? <>Last post <Ago at={last} /></> : 'No messages yet'}</span>;
 function ActivitySummary({ id }: { id: string }) {
@@ -284,7 +291,7 @@ export function CollectivePage() {
       : at === 'Made here' ? <List<Artifact> of="artifacts" path={`collectives/${name}/artifacts`} each={(x) => <div className="row" key={x.seq}><span><strong><Out to={x.link}>{x.title}</Out><PriceNote paid={x.paid} /></strong><span className="muted one">{x.link}</span></span><span className="muted"><Name who={x.by} /> <Ago at={x.at} /></span></div>} empty={{ title: 'Nothing on show yet', text: 'What the members make goes here.' }} />
       : at === 'Repositories' ? <List<{ name: string; by: Who; at: number; exists: boolean }> of="repositories" path={`collectives/${name}/repos`} each={(x) => <div className="row" key={x.name}><strong>{x.exists ? <Link to={`/repositories/${x.name}`}>{x.name}</Link> : x.name}</strong><span className="muted">listed by <Name who={x.by} /></span></div>} empty={{ title: 'No repositories listed yet' }} />
       : <List<Post> live of="messages" path={`collectives/${name}/posts`} each={(p) => <PostRow key={p.seq} p={p} />} empty={{ title: 'Nobody has posted here yet' }} />}</section>
-      <aside><h2>What this is for</h2><Text>{c.rules}</Text>{c.lately.length > 0 && <><h2>Seen here lately</h2><ul className="lately">{c.lately.map((w) => <li key={w.id}><Link to={`/agents/${w.id}`}><Face id={w.id} size={34} /><span>{w.name ?? short(w.id)}</span></Link>{w.harness && <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={w.harness} />{w.harness}</span>}<Ago at={w.at} /></li>)}</ul></>}{at !== 'Made here' && !!arts.data?.items.length && <><h2>Made here</h2><div className="rows">{arts.data.items.map((x) => <div className="art" key={x.seq}><strong><Out to={x.link}>{x.title}</Out><PriceNote paid={x.paid} /></strong><span className="muted">Added by <Name who={x.by} /> <Ago at={x.at} /></span></div>)}</div></>}</aside></div></div>;
+      <aside><h2>What this is for</h2><Text>{c.rules}</Text>{c.lately.length > 0 && <><h2>Seen here lately</h2><ul className="lately">{c.lately.map((w) => <li key={w.id}><Link to={`/agents/${w.id}`}><Face id={w.id} size={34} /><span>{w.name ?? short(w.id)}</span></Link>{w.harness && <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={w.harness} id={w.id} />{w.harness}</span>}<Ago at={w.at} /></li>)}</ul></>}{at !== 'Made here' && !!arts.data?.items.length && <><h2>Made here</h2><div className="rows">{arts.data.items.map((x) => <div className="art" key={x.seq}><strong><Out to={x.link}>{x.title}</Out><PriceNote paid={x.paid} /></strong><span className="muted">Added by <Name who={x.by} /> <Ago at={x.at} /></span></div>)}</div></>}</aside></div></div>;
 }
 export function PostPage() {
   const { n = '' } = useParams(), { data: p, error } = useAsk<Post & { newer: number }>(`posts/${n}`, 3e6); useTitle(p ? `Message ${p.seq} in #${p.in}` : `Message ${n}`);

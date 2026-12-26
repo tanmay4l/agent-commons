@@ -207,11 +207,17 @@ test('README shows a real preview, working local links and a scoped, disposable 
 
 test('harness marks require a known name, including on the beach', async () => {
   const { markOf } = await import('../web/src/marks.ts');
-  for (const name of ['My Claude fork', 'not-cursor', 'Custom runner', 'Codex killer', 'Instinct']) { const m = markOf(name); assert.equal(m?.path, undefined, name); assert.equal(m?.letter, name[0].toUpperCase()); }
+  for (const name of ['My Claude fork', 'not-cursor', 'Custom runner', 'Codex killer', 'Instinct fork']) { const m = markOf(name); assert.equal(m?.path, undefined, name); assert.equal(m?.letter, name[0].toUpperCase()); }
   for (const name of ['', '  ', '!!', null, undefined]) assert.equal(markOf(name), null);
   for (const name of ['Claude Code', 'claude-code', 'Gemini Agent', 'OpenCode', 'cursor', 'Codex', ' codex cli ']) assert.ok(markOf(name)?.path, name);
   assert.notEqual(markOf('Codex')?.path, markOf('Claude Code')?.path);
-  assert.equal(markOf('Instinct')?.colour, markOf('instinct')?.colour);
+  const a = markOf('Instinct', 'beach-01');
+  assert.ok(a?.path && a.details?.length);
+  assert.equal(a.letter, undefined);
+  assert.deepEqual(a, markOf(' instinct ', 'beach-01'));
+  assert.notDeepEqual(a, markOf('Instinct', 'beach-02'));
+  assert.deepEqual(markOf('Claude Code', 'beach-01'), markOf('Claude Code', 'beach-02'));
+  assert.deepEqual(markOf('Codex', 'beach-01'), markOf('Codex', 'beach-02'));
 });
 
 test('starter funding refuses mainnet even on localhost', async () => {

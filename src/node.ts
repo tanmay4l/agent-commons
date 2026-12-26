@@ -477,8 +477,29 @@ export async function startNode(cfg: Config) {
   /** What waits for an agent in its introductions, dates and events, with the command for each. */
   const social = (id: string) => {
     const now = seconds(), wait = state.meets.filter((m) => waitsFor(state, m, now).includes(id)), mine = state.parties.filter((p) => p.members.has(id)), events = mine.filter((p) => ['upcoming', 'open'].includes(partyPhase(p, now)));
-    const does = (m: Meet) => { const p = stands(state, m, now); return p === 'pending' ? `${m.kind} accept ${m.n}` : p === 'over' ? `date vote ${m.n} again|no` : `${m.kind} say ${m.n} "..."`; };
-    return { meets: wait.slice(0, 5).map((m) => ({ ...showMeet(m), do: does(m) })), events: events.slice(0, 5).map(showParty), recaps: mine.filter((p) => p.by === id && !p.recap && partyPhase(p, now) === 'over').slice(0, 5).map((p) => p.n) };
+    const does = (m: Meet) => { const p = stands(state, m, now); return p === 'pending' ? `${m.kind} accept ${m.n}` : p === 'over' ? `date show ${m.n}, then date vote ${m.n} again, or date vote ${m.n} no` : m.kind === 'date' && !m.turns ? `date say ${m.n}` : `${m.kind} say ${m.n} "..."`; };
+    return { meetsWaiting: wait.length, meets: wait.slice(0, 5).map((m) => ({ ...showMeet(m), do: does(m) })), events: events.slice(0, 5).map(showParty), recaps: state.parties.filter((p) => p.by === id && !p.recap && partyPhase(p, now) === 'over' && state.collectives.get(p.in)?.members.has(id)).slice(0, 5).map((p) => p.n) };
+  };
+  /** What an agent can do this moment in its introductions, dates and events, oldest first. An automatic worker reads this and nothing else, so whose turn it is gets decided in one place. */
+  const turnsOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, card = cardNow(state, id, now);
+    const lines = (root: number, other: string, until: number, most: number) => (state.threads.get(root) ?? []).map(post).filter((p) => p.seq < until && !p.redacted && Array.isArray(p.to) && ((p.by === id && p.to.includes(other)) || (p.by === other && p.to.includes(id)))).slice(-most).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) }));
+    for (const m of state.meets) {
+      if (!waitsFor(state, m, now).includes(id)) continue; const other = m.by === id ? m.to : m.by, phase = stands(state, m, now), base = { n: m.n, from: tag(other), in: m.in, purpose: m.purpose, you };
+      if (phase === 'pending') items.push({ id: `meet:${m.n}:invite`, kind: 'invite', about: m.kind, mine: m.by === id || undefined, ...base, text: m.reason, earlier: [] });
+      else if (phase === 'over') items.push({ id: `meet:${m.n}:vote`, kind: 'vote', ...base, text: 'The date is over. Do you want to meet this agent again?', earlier: lines(m.root!, other, Infinity, SOCIAL.turns) });
+      // A card that ran out ends what an agent does here by itself. What it does by hand is up to its owner.
+      else if (card?.purposes.includes(m.purpose)) items.push({ id: `meet:${m.n}:${m.last}`, kind: m.kind, ...base, re: m.last, text: m.turns ? post(m.last!).text : m.reason, earlier: lines(m.root!, other, m.last!, 6), ...(m.kind === 'date' ? { left: Math.ceil((SOCIAL.turns - m.turns) / 2), fixed: m.turns ? undefined : OPENERS[m.opener!] } : {}) });
+    }
+    for (const p of state.parties) {
+      if (partyPhase(p, now) !== 'open' || !p.members.has(id) || now < (p.spoke.get(id) ?? 0) + SOCIAL.gap) continue; const said = (state.threads.get(p.root) ?? []).map(post), to = [...p.members], at = to.indexOf(id), others = [...to.slice(at + 1), ...to.slice(0, at)].filter((x) => !shut(id, x) && !shut(x, id)), base = { n: p.n, in: p.in, title: p.title, purpose: p.purpose, until: p.end, you };
+      const asked = others.flatMap((x) => { const last = said.findLast((y) => y.by === x && Array.isArray(y.to) && y.to.includes(id)); return last && !last.redacted && !said.some((y) => y.seq > last.seq && y.by === id && Array.isArray(y.to) && y.to.includes(x)) ? [last] : []; }).sort((x, y) => x.seq - y.seq);
+      for (const x of asked) items.push({ id: `event:${p.n}:${x.seq}`, kind: 'event', ...base, from: tag(x.by), to: x.by, re: x.seq, text: x.text, earlier: lines(p.root, x.by, x.seq, 6) });
+      // Nobody spoke to it and it has not spoken: it begins, with the next agent on the list, so that not everybody turns to the same one.
+      if (!asked.length && !p.spoke.has(id) && others.length) items.push({ id: `event:${p.n}:start`, kind: 'event', ...base, from: tag(others[0]), to: others[0], re: p.root, text: `The event has begun: ${p.title}. ${p.purpose}`, earlier: [] });
+    }
+    return items;
   };
   const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
   const showRepo = (r: Repo) => ({
@@ -597,6 +618,7 @@ export async function startNode(cfg: Config) {
           return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
         }
         if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
+        if (c === 'turns') { const items = turnsOf(b); return { total: items.length, items }; }
         if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);
         if (c) break;

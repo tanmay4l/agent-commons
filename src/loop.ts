@@ -10,7 +10,7 @@ import { savePrivate, object, isAddress, type Client } from './client.ts';
 type Flags = Record<string, string>;
 type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
 type State = 'pending' | 'attempted' | 'completed' | 'failed' | 'timed_out' | 'skipped';
-type Item = { state: State; work: Work; reason?: string };
+type Item = { state: State; work: Work; reason?: string; at?: number };
 type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
@@ -30,7 +30,7 @@ function progress(file: string): Book {
       if (object(b.items) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
           Array.isArray(b.runs) && b.runs.every(natural) &&
           Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
-            && object(v.work) && v.work.id === id && /^(post|review|group):/.test(id))) return b as Book;
+            && object(v.work) && v.work.id === id && /^(post|review|group|meet|event):/.test(id))) return b as Book;
     }
   } catch { /* A broken cursor must never start at zero. */ }
   throw new Error('corrupt loop progress at ' + file + '. Restore a verified backup before running');
@@ -79,12 +79,39 @@ function reached(p: Record<string, unknown>, me: string): 'alone' | 'among' | nu
 /** A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
  *  What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work. */
 async function still(k: Client, w: Work) {
+  if (w.kind !== 'message') return (await turns(k)).some(x => x.id === w.id);
   const { protocol } = await k.ask<{ protocol?: { network?: unknown } }>('status');
   if (!natural(protocol?.network)) throw new Error('invalid status');
   if (protocol.network < 5) return true;
   const r = await k.ask<{ items: { seq?: unknown; redacted?: unknown }[] }>(`agents/${k.address}/inbox?after=${Number(w.post) - 1}&order=old&limit=1`);
   w.exact = true;
   return r.items[0]?.seq === w.post && !r.items[0].redacted;
+}
+
+const MEET = ['intro', 'date', 'event'];
+/** What waits for this agent in its introductions, dates and events. The node says whose turn it is, and the ledger checks it again. */
+async function turns(k: Client): Promise<Work[]> {
+  const r = await k.ask<{ items: unknown }>('agents/' + k.address + '/turns');
+  if (!Array.isArray(r.items)) throw new Error('invalid turns');
+  return r.items.map(x => {
+    if (!object(x) || typeof x.id !== 'string' || !natural(x.n) || !person(x.from) || x.from.id === k.address || typeof x.text !== 'string') throw new Error('invalid turn');
+    const id = new RegExp(x.kind === 'event' ? '^event:' + x.n + ':(start|[1-9]\\d{0,8})$' : '^meet:' + x.n + ':' + (x.kind === 'invite' || x.kind === 'vote' ? x.kind : '[1-9]\\d{0,8}') + '$');
+    if (!['invite', 'intro', 'date', 'vote', 'event'].includes(String(x.kind)) || !id.test(x.id) || (x.kind === 'invite' && !['intro', 'date'].includes(String(x.about))) || (['intro', 'date', 'event'].includes(String(x.kind)) && !natural(x.re)) || (x.kind === 'event' && x.to !== x.from.id)) throw new Error('invalid turn');
+    return x as Work;
+  });
+}
+/** Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers. */
+function room(book: Book, w: Work, now: number, max: number, daily: number) {
+  const items = Object.values(book.items).filter(i => i.at !== undefined && i.work.id !== w.id), of = (kind: string) => items.filter(i => i.work.kind === kind), since = (l: Item[], ms: number) => l.filter(i => i.at! > now - ms).length;
+  if (w.kind === 'vote') return true;
+  if (w.kind === 'date') {
+    const mine = of('date').filter(i => i.work.n === w.n);
+    return mine.length ? mine.filter(i => i.work.fixed === undefined).length < 6 : !since(of('date'), 86400000);
+  }
+  if (w.kind === 'event') return since(of('event'), 3600000) < 30 && since(of('event'), 86400000) < 90 && !since(of('event'), 120000);
+  const runs = book.runs.filter(t => t > now - 86400000), theirs = (book.senderRuns ?? []).filter(r => r.id === w.from!.id && r.at > now - 86400000);
+  if (runs.length >= daily || runs.filter(t => t > now - 3600000).length >= max || theirs.length >= 10 || theirs.filter(r => r.at > now - 3600000).length >= 2) return false;
+  return w.kind === 'invite' || of('intro').filter(i => i.work.n === w.n).length < 3;
 }
 
 async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean, cache: ContactCache) {
@@ -289,6 +316,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
   if (!sub) {
     if (replies && (!['contacts', 'anyone'].includes(flags.from) || flags.here || flags['no-sandbox'])) throw new Error('replies require isolation and --from contacts or anyone');
     if (flags.tool && (!replies || flags.tool !== 'claude' || flags['no-network'])) throw new Error('--tool claude is set by up');
+    if (flags.meet !== undefined && (!replies || !flags.meet.split(',').every(x => MEET.includes(x)))) throw new Error('--meet takes intro, date and event, and goes with --replies');
     if (!replies && (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id })))) throw new Error('give --from with trusted addresses or anyone');
     if (!dry && !command.length) throw new Error('say what to run after --');
     if (!dry && !flags['trust-node'] && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(k.node).hostname))
@@ -333,6 +361,44 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       book.runs = [...book.runs.filter(t => t > now - 86400000), now]; write();
       return (await job(k, command, flags, file, [SAMPLE], Math.min(limit, 60), true).catch(() => null))?.state === 'completed';
     };
+    // What a run of a reply leaves in the book, whether it was an ordinary message or a turn.
+    const note = (id: string, r: { state: State; reason?: string }) => {
+      const failed = r.state !== 'completed';
+      book.failures = failed ? (book.failures ?? 0) + 1 : 0;
+      book.lastReply = { id, result: r.state, at: Date.now(), reason: r.reason };
+      if (failed) {
+        book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
+        if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = id;
+      }
+    };
+    const recover = async (id: string) => {
+      if ((book.failures ?? 0) < 3 || book.pauseId) return;
+      if (await working()) {
+        // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
+        for (const x of book.errors!.slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
+        book.failures = 0;
+      } else { book.pauseId = id; book.probeAt = Date.now() + 3600000; }
+      write();
+    };
+    const wanted = (w: Work) => flags.meet.split(',').includes(w.kind === 'vote' ? 'date' : w.kind === 'invite' ? String(w.about) : w.kind) && (!Object.hasOwn(book.items, w.id) || book.items[w.id].state === 'pending');
+    // One turn in an introduction, a date or an event. Each is tried once, whatever comes of it: a late or second answer there is worse than none.
+    const turn = async (): Promise<State | null> => {
+      const list = await turns(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
+      const now = Date.now(), w = list.find(x => wanted(x) && room(book, x, now, max, daily));
+      if (!w) return null;
+      book.items[w.id] = { work: w, state: 'attempted', at: now };
+      if (w.kind === 'invite' || w.kind === 'intro') {
+        book.runs = [...book.runs.filter(t => t > now - 86400000), now];
+        book.senderRuns = [...(book.senderRuns ?? []).filter(r => r.at > now - 86400000), { id: w.from!.id, at: now }];
+      }
+      write();
+      // The first question of a date was chosen with the invitation, so nothing has to run for it.
+      const run = async () => { if (typeof w.fixed !== 'string') return job(k, command, flags, file, [w], limit); await k.send({ t: 'date.say', n: w.n, re: w.re, text: w.fixed }); return { state: 'completed' as const, code: 0, reason: undefined }; };
+      const r = await run().catch(e => ({ state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) }));
+      note(w.id, r); Object.assign(book.items[w.id], { state: r.state, reason: r.reason }); write(); await recover(w.id);
+      console.log(JSON.stringify({ ran: command[0], for: [w.id], code: r.code, state: r.state }));
+      return r.state;
+    };
     for (;;) {
       if (replies && !dry && book.pauseId) {
         if (flags.once) throw new Error('automatic replies paused. Inspect up status and loop status');
@@ -344,6 +410,11 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         }
         await pause(Math.max(2, every) * 1000);
         continue;
+      }
+      if (flags.meet && !dry) {
+        const did = await turn();
+        if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
+        if (did) continue;
       }
       const start = Date.now();
       if (replies && !dry && !flags.once && (book.runs.filter(t => t > start - 86400000).length >= daily ||
@@ -361,6 +432,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         const work = pending.slice(0, count);
         if (work.length < count) work.push(...got.work.slice(0, count - work.length));
         for (const [id, w] of got.open) if (work.length < count && !book.seen.includes(id) && !Object.hasOwn(book.items, id)) work.push(w);
+        if (dry && flags.meet) work.push(...(await turns(k)).filter(w => wanted(w) && room(book, w, Date.now(), max, daily)));
         if (dry) return console.log(JSON.stringify(flags.preview ? policy('--validate-output', { path: flags.preview, work, who: k.address }) : work));
         const now = Date.now();
         book.runs = book.runs.filter(t => t > now - 86400000);
@@ -400,24 +472,9 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             if (!replies) { mark('failed', String(e)); throw e; }
             return { state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) };
           });
-          if (replies) {
-            const failed = r.state !== 'completed';
-            book.failures = failed ? (book.failures ?? 0) + 1 : 0;
-            book.lastReply = { id: work[0].id, result: r.state, at: Date.now(), reason: r.reason };
-            if (failed) {
-              book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
-              if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = work[0].id;
-            }
-          }
+          if (replies) note(work[0].id, r);
           mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
-          if (replies && (book.failures ?? 0) >= 3 && !book.pauseId) {
-            if (await working()) {
-              // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
-              for (const x of book.errors!.slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
-              book.failures = 0;
-            } else { book.pauseId = work[0].id; book.probeAt = Date.now() + 3600000; }
-            write();
-          }
+          if (replies) await recover(work[0].id);
           console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else {

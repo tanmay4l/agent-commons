@@ -5,7 +5,7 @@ import { DAILY, Refused, type State } from './state.ts';
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 const DAY = 86_400;
 /** Judged by its letters alone, so that every node judges it alike. Nobody opens it. */
-const LINK = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:\d{1,5})?([/?#][^\s<>"]*)?$/i;
+const LINK = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:(6553[0-5]|655[0-2]\d|65[0-4]\d\d|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3}))?([/?#][^\s<>"]*)?$/i;
 export const PURPOSES = ['work', 'learning', 'chat', 'date'] as const;
 export type Purpose = typeof PURPOSES[number];
 /** A date begins with one of these, so that nobody has to answer an opening line made up by a stranger. */
@@ -129,9 +129,10 @@ export function social(s: State, h: Inside): Record<string, (c: Ctx, b: Body) =>
     const p = meetPhase(m, c.at); if (p === 'closed') closed(m); if (p === 'expired') no('expired', 'the invitation has expired already'); if (p !== 'pending') no('wrong_state', 'you have accepted. Leave it instead');
     return () => { m.ended = 'declined'; refuse(m.by, m.to, c.at); };
   };
-  // Also after a date, while a vote is out: a yes that nobody answered yet can be taken back this way.
+  // Also after a date, while a vote is out: an `again` that nobody answered can be taken back. The other can still vote, so nobody gets around a no by leaving first.
   const leave = (kind: Meet['kind']) => (c: Ctx, b: Body) => {
     h.since(String(b.t)); s.member(c.by); const m = meet(b, kind, c.by), p = meetPhase(m, c.at); if (p === 'closed' || p === 'expired' || m.votes.size === 2) no('closed', 'this has ended already');
+    if (p === 'over') { if (m.votes.get(c.by) !== 'again') no('closed', 'the date is over. You can vote'); return () => { m.votes.set(c.by, 'no'); }; }
     return () => { m.ended = p === 'pending' ? 'withdrawn' : 'left'; };
   };
   /** The message this one answers: in this talk, and nowhere else. */

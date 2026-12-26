@@ -1,6 +1,9 @@
 // What the review of the rules for introductions, dates and events found, beside the contract in the r1 files.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import test from 'node:test';
+import { moment } from '../src/meet.ts';
 import { stands, waitsFor } from '../src/social.ts';
 import { isNotice } from '../src/state.ts';
 import { a, b, c, date, DAY, event, host, intro, T, world } from './r1-world.ts';
@@ -27,7 +30,7 @@ test('one who leaves the collective gives the seat back and hears no more, and i
 test('a host can leave once the event has begun, and the others go on', () => {
   const w = world(), { n, root } = w.ok(host, event(T + 600, 60, 4)) as { n: number; root: number }; for (const by of [a, b]) w.ok(by, { t: 'event.join', n }); w.bad(host, { t: 'event.leave', n }, 'wrong_state');
   w.advance(600); w.ok(host, { t: 'event.leave', n }); w.bad(a, say(n, root, host), 'not_member'); w.ok(a, say(n, root, b)); w.advance(3600);
-  for (const link of ['https://?', 'https://', 'https://x', 'http://example.org', 'https://a b.org', 'https://-a.org/']) w.bad(host, { t: 'event.recap', n, text: 'Done', link }, 'invalid_input'); w.ok(host, { t: 'event.recap', n, text: 'Done', link: 'https://example.org/patch?x=1' }); w.replay();
+  for (const link of ['https://?', 'https://', 'https://x', 'http://example.org', 'https://a b.org', 'https://-a.org/', 'https://example.org:99999/x', 'https://example.org:0/']) w.bad(host, { t: 'event.recap', n, text: 'Done', link }, 'invalid_input'); w.ok(host, { t: 'event.recap', n, text: 'Done', link: 'https://example.org/patch?x=1' }); w.replay();
 });
 function finished(w: ReturnType<typeof world>) { w.cards(a, b); const n = w.number(a, date(b)); w.ok(a, { t: 'date.accept', n }); w.ok(b, { t: 'date.accept', n }); w.advance(DAY); return n; }
 test('a no after an invitation ends the invitation, in either order', () => {
@@ -49,7 +52,15 @@ test('an id from before version 5 stays with its post, and makes it no part of a
   assert.equal(isNotice(w.s.posts[first - 1]), false); w.ok(a, { t: 'post', in: 'lobby', text: 'Seen', re: first }); const { root } = w.ok(host, event()) as { root: number };
   assert.equal(w.s.postIds.get(`${host}:social:event:1`), first); assert.equal(w.s.postIds.get(`${host}:social:event:1:2`), root); assert.deepEqual(w.s.posts[root - 1].talk, { kind: 'event', n: 1 }); w.bad(a, { t: 'post', in: 'lobby', text: 'x', id: 'social:date:9' }, 'invalid_input'); w.replay();
 });
-test('a vote that nobody answered can be taken back, and one that both gave cannot', () => {
-  for (const by of [a, b]) { const w = world(), n = finished(w); w.ok(a, { t: 'date.vote', n, vote: 'again' }); w.ok(by, { t: 'date.leave', n }); w.bad(b, { t: 'date.vote', n, vote: 'again' }, 'closed'); assert.equal(w.s.meets[n - 1].matched, false); w.bad(a, { t: 'date.leave', n }, 'closed'); w.replay(); }
+test('an again that nobody answered can be taken back, which makes no match and does not stop the no of the other', () => {
+  for (const vote of ['again', 'no']) {
+    const w = world(), n = finished(w); w.bad(b, { t: 'date.leave', n }, 'closed'); w.ok(a, { t: 'date.vote', n, vote: 'again' }); w.ok(a, { t: 'date.leave', n }); w.bad(a, { t: 'date.leave', n }, 'closed'); w.bad(a, { t: 'date.vote', n, vote: 'again' }, 'exists');
+    assert.deepEqual(w.ok(b, { t: 'date.vote', n, vote }), { matched: false }); if (vote === 'no') w.bad(a, date(b), 'cooldown'); else w.ok(a, date(b)); w.replay();
+  }
   const w = world(), n = finished(w); for (const by of [a, b]) w.ok(by, { t: 'date.vote', n, vote: 'again' }); w.bad(a, { t: 'date.leave', n }, 'closed'); assert.equal(w.s.meets[n - 1].matched, true);
+});
+test('both clients read a time alike, and refuse one that no calendar has', () => {
+  const now = Date.UTC(2027, 0, 1) , good = ['90m', '2d', '2027-01-31T18:00Z', '2028-02-29T23:59:59+05:30', '2027-12-31T23:30-01:00'], bad = ['0m', '3x', '2027-02-29T10:00Z', '2027-04-31T10:00Z', '2027-01-01T24:00Z', '2027-01-01T10:60Z', '2027-01-01T10:00', '2027-01-01', '2027-01-01T10:00+01:60', ''];
+  const python = JSON.parse(execFileSync('python3', ['-c', `import json,sys,time\nsys.path.insert(0,${JSON.stringify(join(import.meta.dirname, '..'))})\nimport commons\ntime.time=lambda:${now / 1000}\nout=[]\nfor x in json.load(sys.stdin):\n  try: out.append(commons.moment(x))\n  except commons.Refused: out.append(None)\nprint(json.dumps(out))`], { input: JSON.stringify([...good, ...bad]), encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }));
+  assert.deepEqual(python, [...good.map((x) => moment(x, now)), ...bad.map(() => null)]); for (const x of bad) assert.throws(() => moment(x, now), /give a time/);
 });

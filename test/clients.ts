@@ -584,3 +584,43 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
     assert.deepEqual(signed, [{ t: 'post', to: [stranger.id], in: 'lobby', id: 'loop-3', text }]);
   }
 });
+
+async function replyFixture(bin: string, file: string) {
+  let me = '';
+  const posts: Record<string, unknown>[] = [];
+  const f = await fixture(bin, file, (url, res, req) => {
+    const route = url.pathname.split('/').at(-1);
+    const answer = (value: unknown) => res.end(JSON.stringify(value));
+    if (route === 'status') return answer({ network, founder: network });
+    if (route === 'posts') return answer({ items: [], pages: 0 });
+    if (route === 'inbox') return answer({ items: [1, 2, 3, 4].filter(seq => seq > Number(url.searchParams.get('after')))
+      .map(seq => ({ seq, by, to: [{ id: me }], in: 'lobby', text: 'hello' })) });
+    if (route === 'op') {
+      const bytes: Buffer[] = [];
+      req.on('data', b => bytes.push(b)).on('end', () => {
+        const op = readOp(network, Buffer.concat(bytes));
+        if (op) posts.push(op.body);
+        answer({ id: op?.id });
+      });
+      return;
+    }
+    if (url.pathname.includes('/receipt/')) return answer({ receipt: { id: route, ok: true } });
+    res.writeHead(404).end();
+  });
+  me = JSON.parse(String(await f.ok('key', 'new'))).address;
+  const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
+  const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
+  return { ...f, posts, runReply: run, book };
+}
+
+for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
+  const f = await replyFixture(bin, file);
+  t.after(f.close);
+  const good = await f.runReply('dd if=/dev/urandom of=cache bs=1024 count=1024 2>/dev/null && echo ok');
+  assert.equal(good.code, 0, good.err);
+  assert.deepEqual(f.posts.map(p => p.text), ['ok']);
+  const big = await f.runReply('dd if=/dev/urandom bs=16385 count=1 2>/dev/null');
+  assert.notEqual(big.code, 0);
+  assert.match((await f.book()).items['post:2'].reason, /over 16 KiB/);
+  assert.equal(f.posts.length, 1);
+});

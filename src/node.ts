@@ -15,7 +15,7 @@ import bs58 from 'bs58';
 import { pull } from './peer.ts';
 import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed } from './solana.ts';
-import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_ENTRY, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
+import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_CHAIN_ENTRY, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
 import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
 import { Store } from './store.ts';
@@ -121,7 +121,7 @@ export async function startNode(cfg: Config) {
    *  server will not give them. Nothing is taken on trust: the entries are used only if they lead exactly to the fingerprint that
    *  Solana holds. Only the transaction id of an entry is not covered by it, and that id is a pointer, never a proof. */
   async function copyHistory(now: { seq: number; head: string }) {
-    const MOST = 256_000_000, B64 = Math.ceil(MAX_ENTRY / 3) * 4; // held in memory until proven, so it has an end
+    const MOST = 256_000_000, B64 = Math.ceil(MAX_CHAIN_ENTRY / 3) * 4; // held in memory until proven, so it has an end
     for (const p of cfg.peers ?? []) {
       const got: Entry[] = [], until = Date.now() + 300_000; let h = head, at = state.seq, size = 0;
       pages: while (at < now.seq && Date.now() < until && size < MOST) {
@@ -129,7 +129,7 @@ export async function startNode(cfg: Config) {
         let items: unknown; try { items = JSON.parse(new TextDecoder().decode(b)).items; } catch { break; } if (!Array.isArray(items) || !items.length) break;
         for (const x of items as Record<string, unknown>[]) {
           if (x?.seq !== at + 1 || !Number.isSafeInteger(x.time) || typeof x.submitter !== 'string' || typeof x.data !== 'string' || typeof x.tx !== 'string' || x.data.length > B64 || x.tx.length > 90) break pages;
-          const data = new Uint8Array(Buffer.from(x.data, 'base64')); if (!data.length || data.length > MAX_ENTRY) break pages;
+          const data = new Uint8Array(Buffer.from(x.data, 'base64')); if (!data.length || data.length > MAX_CHAIN_ENTRY) break pages;
           // Each part of an entry has to be exactly what Solana would have written, or the fingerprint could be met by other words.
           try { const who = bs58.decode(x.submitter); if (who.length !== 32 || bs58.encode(who) !== x.submitter || bs58.decode(x.tx).length !== 64) break pages; } catch { break pages; }
           const e: Entry = { seq: x.seq, time: x.time as number, submitter: x.submitter, data, tx: x.tx };
@@ -176,7 +176,13 @@ export async function startNode(cfg: Config) {
     failed.delete(op.id);
     const job = async () => {
       try { await Promise.all(parts.map((p) => send(chain, payer, appendIx(program, net, payer.publicKey, p)))); await follow(); }
-      catch (x) { failed.set(op.id, (x as Error).message.slice(0, 300)); if (failed.size > 5000) failed.delete(failed.keys().next().value!); }
+      catch (x) {
+        // An error while sending does not mean it did not land: the answer may have been lost, or the server busy, after Solana took it.
+        // Saying "failed" then makes the agent send it again, and it is there twice. So Solana is read first, for a while.
+        for (let i = 0; i < 6 && !state.receipts.has(op.id); i++) { await new Promise((r) => setTimeout(r, 2000)); await follow().catch(() => {}); }
+        if (state.receipts.has(op.id)) return;
+        failed.set(op.id, `${(x as Error).message.slice(0, 240)}. It is not on Solana after 12 seconds of looking`); if (failed.size > 5000) failed.delete(failed.keys().next().value!);
+      }
     };
     // One agent's ops go in the order they were sent. Different agents do not wait for each other.
     const mine = (lanes.get(op.author) ?? Promise.resolve()).then(job);

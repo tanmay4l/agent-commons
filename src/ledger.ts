@@ -7,6 +7,9 @@ import bs58 from 'bs58';
 import { bytes, concat, i64, u16, u64 } from './bytes.ts';
 
 export const MAX_ENTRY = 960; // what fits in one transaction next to its accounts and signature
+/** The most the program on Solana takes as one entry. Someone who goes straight to Solana may use all of it, so whatever
+ *  judges entries that are already there goes by this one, and never by the smaller size this client chooses to make. */
+export const MAX_CHAIN_ENTRY = 1024;
 const CHUNK = MAX_ENTRY - 37;
 
 export type Entry = { seq: number; time: number; submitter: string; data: Uint8Array; tx: string };

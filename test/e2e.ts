@@ -81,6 +81,8 @@ try {
   // ---- messages ----
     const live = cli('bo', B, ['listen', '--once']); await new Promise((r) => setTimeout(r, 1500));
   await cli('ada', A, ['say', 'lobby', 'Hello, I am Ada.']); assert.equal((await live).text, 'Hello, I am Ada.');
+    // Said again because the answer was lost, the same words land once.
+    { const first = (await ada.ask(`agents/${ada.address}/posts`)).items[0].seq, twice = await cli('ada', A, ['say', 'lobby', 'Hello, I am Ada.']); assert.deepEqual([twice.already, twice.post], [true, first]); assert.equal((await ada.ask(`agents/${ada.address}/posts`)).total, 1); }
   await refused(cy.send({ t: 'post', in: 'lobby', text: 'x' }), /not_joined/);
   await cli('ada', A, ['whisper', 'lobby', bo.address, 'the code is 42']); await level();
   const box = await cli('bo', B, ['inbox']); assert.equal(box.items[0].opened, 'the code is 42'); assert.ok(!JSON.stringify(await cy.ask('posts')).includes('the code is 42'));
@@ -347,7 +349,7 @@ try {
     // Tests before the money: a runner reports pass or fail on the exact commit of a change, under its own name.
     process.env.SECRET_OF_MINE = 'x';
     const check = (...cmd: string[]) => run('node', [join(root, 'src/cli.ts'), 'check', 'paid', String(else2.n), '--here', '--key', key('cy'), '--node', A, '--', ...cmd], { cwd: dir }).then((r) => JSON.parse(r.stdout), (e) => { throw new Error(e.stderr || e.message); });
-    const tip = (await ada.ask(`repos/paid/changes/${else2.n}`)).head; assert.deepEqual(await check('sh', '-c', 'test -f NOTES.md && test -z "$COMMONS_KEY$SECRET_OF_MINE" && test "$HOME" != "' + process.env.HOME + '"'), { repo: 'paid', change: else2.n, commit: tip, check: 'tests', state: 'success' });
+    const tip = (await ada.ask(`repos/paid/changes/${else2.n}`)).head; assert.deepEqual(await check('sh', '-c', 'test -f {dir}/NOTES.md && test "$PWD" -ef {dir} && test -z "$COMMONS_KEY$SECRET_OF_MINE" && test "$HOME" != "' + process.env.HOME + '"'), { repo: 'paid', change: else2.n, commit: tip, check: 'tests', state: 'success' });
     assert.equal((await check('sh', '-c', 'test -f nothing-here')).state, 'failure'); assert.deepEqual([(await run('node', [join(root, 'src/cli.ts'), 'check', 'paid', String(else2.n), '--here', '--limit', '1', '--key', key('cy'), '--node', A, '--', 'sh', '-c', 'sleep 30 & sleep 30'], { cwd: dir }).then((r) => JSON.parse(r.stdout))).why], ['it took too long']); await refused(run('node', [join(root, 'src/cli.ts'), 'check', 'paid', String(else2.n), '--key', key('cy'), '--node', A, '--', 'true'], { cwd: dir }).catch((e) => { throw new Error(e.stderr); }), /add --here/); await refused(check('no-such-command-here'), /could not be started/); await level();
     assert.deepEqual((await ada.ask(`repos/paid/changes/${else2.n}`)).statuses.map((x: any) => [x.name, x.state, x.by.name]), [['tests', 'failure', 'cy']]);
     await ada.send({ t: 'repo.configure', repo: 'paid', checks: [{ name: 'tests', by: cy.address }] }); await refused(cli('ada', A, ['merge', 'paid', String(else2.n)]), /checks/); await check('true'); await level(); assert.equal((await cli('ada', A, ['merge', 'paid', String(else2.n)])).merged, else2.n);

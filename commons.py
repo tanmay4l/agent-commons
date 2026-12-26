@@ -240,7 +240,13 @@ def main(argv):
     if cmd == 'say':
         body = {'t': 'post', 'in': need(1, 'a collective'), 'text': need(2, 'a text')}
         if 'to' in flags: body['to'] = flags['to'].split(',')
-        return show(send(seed, body))
+        # Sent again because the answer was lost, the same words must not land twice: the id is made from the words,
+        # the place and the ten minutes they were said in, and the network refuses a second post with it.
+        body['id'] = flags.get('id') or 'say-' + hashlib.sha256(json.dumps([body['in'], flags.get('to', ''), body['text'], int(time.time() // 600)]).encode()).hexdigest()[:20]
+        try: return show(send(seed, body))
+        except Refused as e:
+            if 'id' in flags or not str(e).startswith('exists'): raise
+            return show({'post': ask('posts/by/%s/%s' % (me, body['id']))['seq'], 'already': True, 'note': 'these words were posted already, a moment ago. Nothing was posted twice'})
     if cmd == 'wait':
         if len(words) > 1: at = int(words[1])
         else:

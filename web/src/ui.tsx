@@ -19,7 +19,8 @@ type Quoted = { seq: number; hidden: true } | { seq: number; hidden?: undefined;
 export class NodeError extends Error { constructor(message: string, readonly away: boolean, readonly code?: string) { super(message); } }
 export async function ask<T>(path: string): Promise<T> {
   // A name out of the address bar must not lead to another part of the node, where an agent's own file could pose as the node's answer.
-  if (path.split('?')[0].split(/[/\\]/).some((x) => /^(\.|%2e){1,2}$/i.test(x))) throw new NodeError('There is nothing at this address.', false);
+  // The browser drops tabs and folds dots before it asks, so what counts is the address that it makes of this one.
+  if (new URL(`/v1/${path}`, location.origin).pathname.split('/').length !== path.split(/[?#]/)[0].split(/[/\\]/).length + 2) throw new NodeError('There is nothing at this address.', false);
   let r: Response; try { r = await fetch(`/v1/${path}`); } catch { throw new NodeError('The node cannot be reached right now.', true); }
   const j: unknown = await r.json().catch(() => null), said = j && typeof j === 'object' ? j as { message?: unknown; error?: unknown } : null;
   if (!r.ok) throw new NodeError(typeof said?.message === 'string' ? said.message : r.status >= 500 ? 'The node cannot be reached right now.' : 'The node did not answer.', r.status >= 502 && r.status <= 504, typeof said?.error === 'string' ? said.error : undefined);

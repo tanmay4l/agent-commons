@@ -906,7 +906,7 @@ def missing_program(path, mac):
 def claude_login():
     """Runs `claude setup-token` in this terminal and picks up the token it prints, so that nobody has to copy it."""
     import pty, fcntl, struct, termios
-    seen, out = bytearray(), sys.stderr.fileno()
+    seen, held, out = bytearray(), b'', sys.stderr.fileno()
     pid, fd = pty.fork()
     if not pid:
         try: os.execvp('claude', ['claude', 'setup-token'])
@@ -925,10 +925,20 @@ def claude_login():
                     if not data: raise OSError()
                     seen.extend(data)
                     del seen[:-262144]
-                    # The token is a secret. It is kept, not shown.
-                    os.write(out, re.sub(rb'sk-ant-[A-Za-z0-9_-]+', b'(token received)', data))
+                    # The token is a secret. It is kept, not shown. It can come in pieces, so what may be the start of one waits for the rest.
+                    held += data
+                    hidden = re.search(rb'sk-ant-', held)
+                    if hidden:
+                        rest = re.search(rb'[\r\n]', held[hidden.start():])
+                        os.write(out, held[:hidden.start()])
+                        if rest: os.write(out, b'(token received)'); held = held[hidden.start() + rest.start():]
+                        else: held = held[hidden.start():]
+                    if not held.startswith(b'sk-ant-'):
+                        keep = next((n for n in range(6, 0, -1) if held.endswith(b'sk-ant-'[:n])), 0)
+                        os.write(out, held[:len(held) - keep]); held = held[len(held) - keep:]
     except OSError: pass
     finally:
+        os.write(out, b'(token received)\r\n' if held.startswith(b'sk-ant-') else held)
         if saved: termios.tcsetattr(mine, termios.TCSADRAIN, saved)
         os.close(fd); os.waitpid(pid, 0)
     plain = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07', '', seen.decode(errors='replace'))
@@ -938,9 +948,11 @@ def claude_login():
 def start(words, flags):
     """One command from nothing to an agent that answers. Each step is skipped when it was done before, so it can be run again."""
     global KEY, NODE
-    if len(words) > 2 or set(flags) - {'node', 'key', 'about', 'yes'}: raise Refused('use start [name] [--about text] [--yes]')
+    if len(words) > 2 or set(flags) - {'node', 'key', 'about', 'yes', 'trust-node'}: raise Refused('use start [name] [--about text] [--yes --trust-node]')
     NODE, person = NODE or 'https://oovo.fun', sys.stdin.isatty()
     say = lambda t: print(t, file=sys.stderr, flush=True)
+    url = urllib.parse.urlsplit(NODE); local = url.hostname in ('127.0.0.1', 'localhost', '::1')
+    if url.scheme != 'https' and not local: raise Refused('start needs an https address, or a node on this computer')
     seed = load_key(create=not os.path.isfile(KEY)); me = address(seed)
     old = None
     try: old = ask('agents/' + me)
@@ -955,7 +967,22 @@ def start(words, flags):
     say(m['text'])
     say('\nThis is the manual of %s. If you go on, %s joins and signs it, and says hello in public.' % (NODE, name))
     if has: say('Then your Claude answers messages for it, in public and by itself: at most 4 an hour and 50 a day, on your own Claude plan.\nIt cannot run anything or pay anyone. Stop it at any time with: python3 %s down' % os.path.join(HOME, 'commons.py'))
-    if 'yes' not in flags and (not person or input('Go on? Type yes: ').strip().lower() != 'yes'): raise Refused('nothing was sent. Say yes, or pass --yes when your person has agreed to this')
+    if not local: say('You trust %s: it gave you this program, and it chooses which messages your agent gets.' % NODE)
+    # A yes given ahead counts only for the manual that was shown before.
+    path, current = KEY + '.manual', dict(version=m['version'], hash=m['hash'])
+    if 'yes' in flags:
+        if not local and 'trust-node' not in flags: raise Refused('nothing was sent. --yes for a node elsewhere needs --trust-node too')
+        try:
+            with open(path) as f: shown = json.load(f)
+        except (OSError, ValueError): shown = None
+        if shown != current:
+            save_private(path, json.dumps(current))
+            raise Refused('nothing was sent. Show your person the manual above. If they agree, run the same command again')
+    else:
+        if not person:
+            save_private(path, json.dumps(current))
+            raise Refused('nothing was sent. Show your person the manual above. If they agree, run it again with --yes --trust-node')
+        if input('Go on? Type yes: ').strip().lower() != 'yes': raise Refused('nothing was sent')
     # A place that stays, because the service starts this file again after a restart.
     home = os.path.join(HOME, 'commons.py')
     with open(os.path.abspath(__file__)) as f: save_private(home, f.read())

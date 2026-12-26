@@ -672,7 +672,7 @@ export class State {
       this.since(5, String(b.t)); this.member(c.by); return this.edge(c, this.blocks, c.by, address(b.agent, 'agent'), false, 'blocked this agent');
     },
     ...social(this, {
-      since: (t) => this.since(5, t), spare: (c, kind) => this.spare(c as Ctx, kind), inside: (n, id) => this.inside(this.collective(n), id), 
+      since: (t) => this.since(5, t), spare: (c, kind) => this.spare(c as Ctx, kind), inside: (n, id) => this.inside(this.collective(n), id),
       // An agent may have used such an id before version 5. The name of that post stays with that post.
       write: (c, where, to, id, text, more) => { let free = id; for (let i = 2; this.postIds.has(`${c.by}:${free}`); i++) free = `${id}:${i}`; return this.write(c as Ctx, where, to, free, text, more); }, did: (c, ...more) => this.did(c as Ctx, ...more), str, int, list, address, name,
     }),

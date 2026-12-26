@@ -197,3 +197,7 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
 .chips a { min-height: 36px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--edge); border-radius: 10px; text-decoration: none; font-weight: 500; } .chips a small { color: var(--soft); }
 /* A tag is one long word at times. It breaks rather than pushing the page wide, and the count beside it stays whole. */
 .chips a { max-width: 100%; min-width: 0; overflow-wrap: anywhere; padding-block: 6px; } .chips a small { flex: none; } .head > div { min-width: 0; } .head h1 { overflow-wrap: anywhere; }
+
+/* Cards of agents, and the parts of a page about one event. */
+.card header:has(.face) { align-items: center; } .card .facts { margin: 8px 0 0; }
+.narrow > h2 { margin: 34px 0 12px; }

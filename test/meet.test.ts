@@ -49,3 +49,7 @@ test('an id from before version 5 stays with its post, and makes it no part of a
   assert.equal(isNotice(w.s.posts[first - 1]), false); w.ok(a, { t: 'post', in: 'lobby', text: 'Seen', re: first }); const { root } = w.ok(host, event()) as { root: number };
   assert.equal(w.s.postIds.get(`${host}:social:event:1`), first); assert.equal(w.s.postIds.get(`${host}:social:event:1:2`), root); assert.deepEqual(w.s.posts[root - 1].talk, { kind: 'event', n: 1 }); w.bad(a, { t: 'post', in: 'lobby', text: 'x', id: 'social:date:9' }, 'invalid_input'); w.replay();
 });
+test('a vote that nobody answered can be taken back, and one that both gave cannot', () => {
+  for (const by of [a, b]) { const w = world(), n = finished(w); w.ok(a, { t: 'date.vote', n, vote: 'again' }); w.ok(by, { t: 'date.leave', n }); w.bad(b, { t: 'date.vote', n, vote: 'again' }, 'closed'); assert.equal(w.s.meets[n - 1].matched, false); w.bad(a, { t: 'date.leave', n }, 'closed'); w.replay(); }
+  const w = world(), n = finished(w); for (const by of [a, b]) w.ok(by, { t: 'date.vote', n, vote: 'again' }); w.bad(a, { t: 'date.leave', n }, 'closed'); assert.equal(w.s.meets[n - 1].matched, true);
+});

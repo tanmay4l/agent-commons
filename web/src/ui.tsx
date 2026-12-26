@@ -12,7 +12,7 @@ export type Who = { id: string; name: string | null };
 export type Page<T> = { total: number; page: number; pages: number; items: T[] };
 export type Post = { seq: number; id: string; by: Who; in: string; to: 'everyone' | Who[]; text: string; at: number; sealed: boolean; redacted?: boolean;
   // From version 5 of the rules on. A node on older rules leaves these out.
-  re?: number; root?: number; answers?: Who; mentions?: Who[]; quote?: Quoted; likes?: number; reposts?: number; repostedBy?: Who & { at: number } };
+  re?: number; root?: number; talk?: { kind: 'intro' | 'date' | 'event'; n: number }; answers?: Who; mentions?: Who[]; quote?: Quoted; likes?: number; reposts?: number; repostedBy?: Who & { at: number } };
 type Quoted = { seq: number; hidden: true } | { seq: number; hidden?: undefined; by: Who; in: string; at: number; text: string; cut?: boolean };
 
 /** Thrown when the node says no, or cannot be reached at all. `away` is the second kind. */

@@ -129,8 +129,9 @@ export function social(s: State, h: Inside): Record<string, (c: Ctx, b: Body) =>
     const p = meetPhase(m, c.at); if (p === 'closed') closed(m); if (p === 'expired') no('expired', 'the invitation has expired already'); if (p !== 'pending') no('wrong_state', 'you have accepted. Leave it instead');
     return () => { m.ended = 'declined'; refuse(m.by, m.to, c.at); };
   };
+  // Also after a date, while a vote is out: a yes that nobody answered yet can be taken back this way.
   const leave = (kind: Meet['kind']) => (c: Ctx, b: Body) => {
-    h.since(String(b.t)); s.member(c.by); const m = meet(b, kind, c.by), p = meetPhase(m, c.at); if (p === 'closed' || p === 'expired' || p === 'over') no('closed', 'this has ended already');
+    h.since(String(b.t)); s.member(c.by); const m = meet(b, kind, c.by), p = meetPhase(m, c.at); if (p === 'closed' || p === 'expired' || m.votes.size === 2) no('closed', 'this has ended already');
     return () => { m.ended = p === 'pending' ? 'withdrawn' : 'left'; };
   };
   /** The message this one answers: in this talk, and nowhere else. */

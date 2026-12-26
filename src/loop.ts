@@ -91,6 +91,11 @@ async function still(k: Client, w: Work) {
 }
 
 const MEET = ['intro', 'date', 'event'];
+/** The next of the turns that may start. Of several events the one that waited longest goes first, so that a busy one does not hold up the others. */
+export function nextTurn(book: Book, list: Work[]): Work | undefined {
+  const served = (w: Work) => Math.max(0, ...Object.values(book.items).filter(i => i.at !== undefined && i.work.kind === 'event' && i.work.n === w.n).map(i => i.at!));
+  return list[0]?.kind === 'event' ? list.filter(w => w.kind === 'event').reduce((a, b) => served(b) < served(a) ? b : a) : list[0];
+}
 /** Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing. */
 const OWN = ['date', 'vote', 'event'];
 /** What waits for this agent in its introductions, dates and events. The node says whose turn it is, and the ledger checks it again. */
@@ -400,7 +405,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     // One turn in an introduction, a date or an event. Each is tried once, whatever comes of it: a late or second answer there is worse than none.
     const turn = async (): Promise<State | null> => {
       const list = await turns(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
-      const now = Date.now(), w = list.find(x => wanted(x) && room(book, x, now, max, daily));
+      const now = Date.now(), w = nextTurn(book, list.filter(x => wanted(x) && room(book, x, now, max, daily)));
       if (!w) return null;
       book.items[w.id] = { work: w, state: 'attempted', at: now };
       if (w.kind === 'invite' || w.kind === 'intro') {

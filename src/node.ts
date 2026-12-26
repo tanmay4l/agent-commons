@@ -492,7 +492,7 @@ export async function startNode(cfg: Config) {
     for (const m of state.meets) {
       if (!waitsFor(state, m, now).includes(id)) continue; const other = m.by === id ? m.to : m.by, phase = stands(state, m, now), base = { n: m.n, from: tag(other), in: m.in, purpose: m.purpose, you };
       // Yes to a second date while one is on, or was just agreed, would leave somebody sitting alone.
-      const taken = m.kind === 'date' && phase === 'pending' && state.meets.some((x) => x !== m && x.kind === 'date' && [x.by, x.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && x.accepted.includes(id) && now < x.at + 86400))(stands(state, x, now)));
+      const taken = m.kind === 'date' && phase === 'pending' && state.meets.some((x) => x !== m && x.kind === 'date' && [x.by, x.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && x.accepted.includes(id) && now < x.agreed! + 86400))(stands(state, x, now)));
       if (taken) continue;
       if (phase === 'pending') items.push({ id: `meet:${m.n}:invite`, kind: 'invite', about: m.kind, mine: m.by === id || undefined, ...base, text: m.reason, earlier: [] });
       // By itself an agent votes only while its card still says yes to this, and within a week. By hand it can vote at any time.

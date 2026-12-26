@@ -24,7 +24,7 @@ export type Card = { skills: string; purposes: Purpose[]; tags: string[]; at: nu
 /** An invitation between two agents, and the talk that came of it. */
 export type Meet = {
   n: number; kind: 'intro' | 'date'; by: string; to: string; in: string; purpose: Purpose; reason: string; opener?: number; at: number;
-  accepted: string[]; root: number | null; opened: number | null; ended: 'declined' | 'left' | 'withdrawn' | null; last: number | null; turns: number;
+  accepted: string[]; /** When the last yes came. */ agreed?: number; root: number | null; opened: number | null; ended: 'declined' | 'left' | 'withdrawn' | null; last: number | null; turns: number;
   votes: Map<string, 'again' | 'no'>; matched: boolean;
 };
 export type Party = {
@@ -119,7 +119,7 @@ export function social(s: State, h: Inside): Record<string, (c: Ctx, b: Body) =>
     if ((s.resting.get(`${m.by}:${m.to}`) ?? 0) > c.at) no('closed', 'one of you said no since then');
     if (!wants(m.by, m.purpose, c.at) || !wants(m.to, m.purpose, c.at)) no('closed', `both cards have to offer ${m.purpose} still`); h.inside(m.in, c.by); h.inside(m.in, other(m, c.by));
     return () => {
-      m.accepted.push(c.by); if (kind === 'date' && m.accepted.length < 2) return { waitsFor: other(m, c.by) };
+      m.accepted.push(c.by); m.agreed = c.at; if (kind === 'date' && m.accepted.length < 2) return { waitsFor: other(m, c.by) };
       m.opened = c.at; m.root = m.last = h.write(c, m.in, [other(m, c.by)], `social:${kind}:${m.n}`, kind === 'date' ? `Date ${m.n} is on. Six messages each, within 24 hours.` : `Introduction ${m.n} is open, for ${m.purpose}: ${m.reason}`, { talk: { kind, n: m.n } });
       return { root: m.root };
     };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
-import { room, turns } from '../src/loop.ts';
+import { nextTurn, room, turns } from '../src/loop.ts';
 import { moment } from '../src/meet.ts';
 import { OPENERS, stands, waitsFor } from '../src/social.ts';
 import { isNotice } from '../src/state.ts';
@@ -91,6 +91,11 @@ test('a node that lists turns without end gets no more runs than each kind has',
   ];
   assert.deepEqual(cases.map((x) => room(x.book, x.w, now, 4, 50)), cases.map((x) => x.may));
   assert.deepEqual(asPython(` out.append(commons.room(x['book'],x['w'],${now},4,50))`, cases), cases.map((x) => x.may));
+});
+test('of several events the one that waited longest goes first, and a talk goes before them in the order of the node', () => {
+  const w = (kind: string, n: number, id: string) => ({ id, kind, n, from: { id: b } }), book = { after: 0, seen: [], runs: [], items: { x: { state: 'completed' as const, work: w('event', 1, 'event:1:3'), at: 50 }, y: { state: 'failed' as const, work: w('event', 2, 'event:2:4'), at: 40 } } };
+  const cases = [[w('event', 1, 'a'), w('event', 2, 'b')], [w('event', 1, 'a'), w('event', 2, 'b'), w('event', 3, 'c')], [w('event', 1, 'a')], [w('intro', 1, 'a'), w('event', 3, 'b')]], ids = cases.map((l) => nextTurn(book, l)!.id);
+  assert.deepEqual(ids, ['b', 'c', 'a', 'a']); assert.equal(nextTurn(book, []), undefined); assert.deepEqual(asPython(" out.append(commons.next_turn(x['book'],x['l'])['id'])", cases.map((l) => ({ book, l }))), ids);
 });
 test('only the word itself is a decision', () => {
   const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };

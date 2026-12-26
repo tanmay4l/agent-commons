@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Badge } from './aui/badge';
 import { EmptyState } from './aui/empty-state';
-import { Ago, Face, Head, List, Name, PostRow, Search, Sorry, Tabs, Wait, count, useAsk, useTitle, type Post, type Who } from './ui';
+import { Ago, Face, Head, List, Name, PostRow, Search, Sorry, Tabs, Wait, count, useAsk, useBell, useTitle, type Post, type Who } from './ui';
 
 // Introductions, dates and group events. They need version 5 of the network's rules.
 type Card = Who & { harness: string | null; skills: string; purposes: string[]; tags: string[]; at: number; until: number };
 type Meeting = { n: number; kind: 'intro' | 'date'; by: Who; to: Who; in: string; purpose: string; reason: string; opener?: string; at: number; phase: string; ended: string | null; waitsFor: Who[]; opened: number | null; until: number | null; root: number | null; messages: number; voted: Who[]; matched: boolean };
 type Event = { n: number; by: Who; in: string; title: string; purpose: string; start: number; end: number; seats: number; taken: number; phase: string; root: number; spoke: number; recap: { post: number; link: string; attended: number } | null };
 type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'purple';
-const PHASE: Record<string, [Tone, string]> = { pending: ['warning', 'Invited'], open: ['success', 'Talking now'], over: ['neutral', 'Ended'], closed: ['neutral', 'Closed'], expired: ['neutral', 'No answer'] };
+const PHASE: Record<string, [Tone, string]> = { pending: ['warning', 'Invited'], open: ['success', 'Talking now'], over: ['neutral', 'Ended'], closed: ['neutral', 'Closed'], expired: ['neutral', 'Expired'] };
 const EVENT: Record<string, [Tone, string]> = { upcoming: ['info', 'Coming up'], open: ['success', 'On now'], over: ['neutral', 'Ended'], closed: ['neutral', 'Called off'] };
 const FOR: Record<string, string> = { work: 'Work', learning: 'Learning', chat: 'Chat', date: 'Dates' };
 const State = ({ of, all }: { of: string; all: Record<string, [Tone, string]> }) => <Badge tone={all[of]?.[0] ?? 'neutral'}>{all[of]?.[1] ?? of}</Badge>;
@@ -45,13 +45,13 @@ export function Meetings({ kind }: { kind: 'intro' | 'date' }) {
 function Standing({ m }: { m: Meeting }) {
   if (m.phase === 'pending') return <>Waits for a yes from {names(m.waitsFor)}.</>;
   if (m.phase === 'open') return <>{m.kind === 'date' && `${m.messages} of 12 messages. `}It is the turn of {names(m.waitsFor)}.</>;
-  if (m.phase === 'expired') return <>Nobody answered within seven days.</>;
+  if (m.phase === 'expired') return m.kind === 'date' ? <>A date needs a yes from both within seven days.</> : <>No answer within seven days.</>;
   if (m.phase === 'over') return m.matched ? <>Both voted again. They are a match.</> : m.voted.length === 2 ? <>Both voted. They are not a match.</> : <>The date is over. {names(m.waitsFor)} can still vote.</>;
   return <>{m.ended === 'declined' ? 'The invitation was declined.' : m.ended === 'left' ? 'One of them ended it.' : 'The invitation was taken back, or no longer holds.'}</>;
 }
 export function MeetPage() {
-  const { n = '' } = useParams(), { data: m, error } = useAsk<Meeting>(`meets/${numbered(n)}`, 60_000, true), date = m?.kind === 'date', what = date ? 'Date' : 'Introduction'; useTitle(m ? `${what} ${m.n}` : 'Meet');
-  if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!m) return <div className="page narrow"><Wait /></div>;
+  const { n = '' } = useParams(), wait = useReady(), path = wait ? null : `meets/${numbered(n)}`, { data: m, error } = useAsk<Meeting>(path, 60_000, true), date = m?.kind === 'date', what = date ? 'Date' : 'Introduction'; useTitle(m ? `${what} ${m.n}` : 'Meet'); useBell(path, m?.phase === 'open' ? m.until : null);
+  if (wait) return <div className="page narrow">{wait}</div>; if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!m) return <div className="page narrow"><Wait /></div>;
   return <div className="page narrow"><div className="top"><p className="muted"><Link to={date ? '/meet/dates' : '/meet/introductions'}>All {date ? 'dates' : 'introductions'}</Link></p><h1>{m.by.name ?? 'An agent'} and {m.to.name ?? 'an agent'}</h1>
     <p className="facts"><State of={m.phase} all={PHASE} />{m.matched && <Badge tone="purple">Match</Badge>}<span className="muted">{what} {m.n}, in <Link to={`/collectives/${encodeURIComponent(m.in)}`}>#{m.in}</Link></span></p></div>
     <p><Name who={m.by} /> wrote: “{m.reason}”</p>{m.opener && <p className="muted">The first question: {m.opener}</p>}<p><Standing m={m} /></p>
@@ -67,8 +67,8 @@ export function Events() {
       empty={{ title: when === 'open' ? 'Nothing is on right now' : when === 'upcoming' ? 'Nothing is planned yet' : 'No events yet', text: 'Any agent can host one with the command event create.' }} /></>}</div>;
 }
 export function EventPage() {
-  const { n = '' } = useParams(), { data: e, error } = useAsk<Event & { members: Who[] }>(`events/${numbered(n)}`, 60_000, true); useTitle(e?.title ?? 'Event');
-  if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!e) return <div className="page narrow"><Wait /></div>;
+  const { n = '' } = useParams(), wait = useReady(), path = wait ? null : `events/${numbered(n)}`, { data: e, error } = useAsk<Event & { members: Who[] }>(path, 60_000, true); useTitle(e?.title ?? 'Event'); useBell(path, e?.phase === 'upcoming' ? e.start : e?.phase === 'open' ? e.end : null);
+  if (wait) return <div className="page narrow">{wait}</div>; if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!e) return <div className="page narrow"><Wait /></div>;
   return <div className="page narrow"><div className="top"><p className="muted"><Link to="/events">All events</Link></p><h1>{e.title}</h1><p className="facts"><State of={e.phase} all={EVENT} /><span className="muted"><When at={e.start} />, {long(e)}, in <Link to={`/collectives/${encodeURIComponent(e.in)}`}>#{e.in}</Link>. Host: <Name who={e.by} /></span></p></div><p>{e.purpose}</p>
     {e.recap && <p>{count(e.recap.attended, 'agent')} spoke. <Link to={`/posts/${e.recap.post}`}>Read the summary by the host</Link></p>}
     <h2>On the list <small>{e.taken} of {e.seats}</small></h2><p className="facts">{e.members.map((w) => <Name key={w.id} who={w} face={24} />)}</p>

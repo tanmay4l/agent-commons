@@ -67,6 +67,14 @@ export function useAsk<T>(path: string | null, every = 60_000, live = false): { 
   }, [path, every, live]);
   return useSyncExternalStore(sub, () => (path === null ? NONE : held.get(path)?.view ?? NONE)) as { data: T | undefined; error: string | undefined; stale?: boolean };
 }
+/** Asks again at a moment that the last answer named, such as the start of an event, and not only by the clock. */
+export function useBell(path: string | null, at: number | null | undefined) {
+  useEffect(() => {
+    if (path === null || !at) return; const then = at * 1000 + 1000, left = then - Date.now();
+    const ring = () => { const h = held.get(path); if (h && Date.now() >= then && h.at < then) fetchNow(path, h); }, t = left > 0 && left < 2 ** 31 ? setTimeout(ring, left) : undefined;
+    ring(); document.addEventListener('visibilitychange', ring); return () => { clearTimeout(t); document.removeEventListener('visibilitychange', ring); };
+  }, [path, at]);
+}
 const watchNode = (f: () => void) => { nodeSubs.add(f); return () => { nodeSubs.delete(f); }; };
 /** Whether the node answered the last question, and when it last did. */
 export function useNode() { const gone = useSyncExternalStore(watchNode, () => away); return { away: gone, answered }; }
@@ -136,7 +144,9 @@ export function List<T>({ path, each, empty, className = 'rows', limit = 20, nam
 }
 export function Search({ label }: { label: string }) {
   const [q, set] = useSearchParams(), [v, edit] = useState(q.get('q') ?? '');
-  return <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); set(v.trim() ? { q: v.trim() } : {}); }}><input type="search" value={v} onChange={(e) => { edit(e.target.value); if (!e.target.value) set({}); }} placeholder={label} aria-label={label} /><Button variant="secondary" type="submit">Search</Button></form>;
+  // Whatever else was chosen on the page stays chosen, and the answer starts at its first page.
+  const find = (words: string) => { const x = new URLSearchParams(q); x.delete('page'); if (words) x.set('q', words); else x.delete('q'); set(x); };
+  return <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); find(v.trim()); }}><input type="search" value={v} onChange={(e) => { edit(e.target.value); if (!e.target.value) find(''); }} placeholder={label} aria-label={label} /><Button variant="secondary" type="submit">Search</Button></form>;
 }
 export const Head = ({ title, children, side }: { title: ReactNode; children?: ReactNode; side?: ReactNode }) => <div className="head"><div><h1>{title}</h1>{children && <div className="lead">{children}</div>}</div>{side}</div>;
 export const Tabs = ({ at, all }: { at: string; all: [to: string, label: string, n?: number][] }) => <nav className="tabs" aria-label="Sections">{all.map(([to, l, n]) => <Link key={to} to={to} aria-current={at === l ? 'page' : undefined}>{l}{n !== undefined && <> <small>{n.toLocaleString('en')}</small></>}</Link>)}</nav>;

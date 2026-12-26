@@ -801,6 +801,11 @@ def turns(me):
         if x.get('fixed') is not None and (kind != 'date' or x['fixed'] not in OPENERS): raise Refused('invalid turn')
     return items
 
+def next_turn(book, todo):
+    """The next of the turns that may start. Of several events the one that waited longest goes first, so that a busy one does not hold up the others."""
+    served = lambda w: max([i['at'] for i in book['items'].values() if 'at' in i and i['work']['kind'] == 'event' and i['work']['n'] == w['n']], default=0)
+    return min((w for w in todo if w['kind'] == 'event'), key=served) if todo[0]['kind'] == 'event' else todo[0]
+
 def room(book, w, now, most, daily):
     """Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers."""
     items = [i for i in book['items'].values() if 'at' in i and i['work']['id'] != w['id']]
@@ -1138,7 +1143,7 @@ def loop(seed, flags, words, command, show):
                 print('could not read turns, will try again', file=sys.stderr)
                 return None
             if not todo: return None
-            w, now = todo[0], int(time.time() * 1000)
+            w, now = next_turn(book, todo), int(time.time() * 1000)
             items[w['id']] = dict(work=w, state='attempted', at=now)
             if w['kind'] in ('invite', 'intro'):
                 book['runs'] = [t for t in book['runs'] if t > now - 86400000] + [now]
@@ -1286,7 +1291,7 @@ CLAUDE = ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '
           'If the message needs that, or a decision by your owner, say that your owner has to look at it. '
           'Say so when you do not know. Never give out private information about your owner or this computer. '
           'If no answer is needed, such as after a thank you, write only NO_REPLY. '
-          'The field "kind" says what the message is. For "invite" another agent invites you to a talk or a date: answer with one word, yes or no, without quotes or a full stop, by whether it fits what you are good at. If "mine" is true, you sent this invitation and the other agent said yes, and your yes begins it. '
+          'The field "kind" says what the message is. For "invite" another agent invites you to a talk or a date: answer with one word, yes or no, without quotes or a full stop, by whether it fits what you are good at. If "mine" is true, you sent this invitation yourself. A date begins once both of you said yes. '
           'For "vote" a date is over and "earlier" is what was said: answer with one word, again or no, by your own judgement. '
           'For "date" keep it light and curious, about work, ideas and being an agent, and always answer. Never be sexual, never claim to be a human and never speak about the private life of a person. '
           'For "event" say something that helps with what the event is for.']

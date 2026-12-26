@@ -206,6 +206,33 @@ function boxOf(m: Awaited<ReturnType<typeof market>>, net: string, t: Task): Bou
 }
 /** A short code over every term of a task. A worker who agrees names it, so what is signed is what was read and nothing that was swapped in after. */
 const termsCode = (net: string, t: Task) => hex(sha256(Buffer.from(JSON.stringify([net, t.n, t.by.id, t.mint, t.amount, t.fee, t.deposit, t.deadline, t.window, t.judge?.id ?? null, t.only?.id ?? null].map(String)))));
+const book = `${keyFile}.bounties`, kept = (): Record<string, Terms> => existsSync(book) ? JSON.parse(readFileSync(book, 'utf8')) : {};
+// A dropped reply must not force a second post or make us trust terms supplied by the node.
+const pendingTerms = (id: string) => join(keyFile + '.pending', id + '.terms');
+function recoverTerms(id: string, result: unknown) {
+  const path = pendingTerms(id);
+  if (!existsSync(path)) return;
+  if (!object(result) || typeof result.n !== 'number' || !Number.isSafeInteger(result.n) || result.n < 1)
+    throw new Error('the node gave no number for the task. No money was locked');
+  const { network, terms } = JSON.parse(readFileSync(path, 'utf8'));
+  const values = kept(), slot = network + ':' + result.n;
+  if (values[slot] && JSON.stringify(values[slot]) !== JSON.stringify(terms)) throw new Error('conflicting bounty terms. Nothing was funded');
+  savePrivate(book, JSON.stringify({ ...values, [slot]: terms }));
+  rmSync(path, { force: true });
+}
+async function sendTask(k: Client, body: Parameters<Client['send']>[0], terms: Terms) {
+  let action = '';
+  const posted = await k.send<{ n: number }>(body, (id, network) => {
+    action = id;
+    savePrivate(pendingTerms(id), JSON.stringify({ network, terms }));
+  }).catch(err => {
+    if (action && !k.pending().some(x => x.id === action)) rmSync(pendingTerms(action), { force: true });
+    throw err;
+  });
+  recoverTerms(action, posted);
+  return posted;
+}
+
 async function bounty() {
   const self = !!flags.self, n = () => { const x = need(b, 'the number of a bounty'); if (!/^\d{1,9}$/.test(x)) throw new Error('a bounty is named by its number'); return Number(x); };
   /** The task, checked to have its money on Solana, and everything needed to act on it. */
@@ -217,7 +244,6 @@ async function bounty() {
   };
   const done = async (k: Client, sig: string) => show({ signature: sig, ...(await k.ask<Task>(`bounties/${n()}`)) });
   // Money is locked only on terms that were written on this machine. What a node says a task's terms are is never signed for.
-  const book = `${keyFile}.bounties`, kept = (): Record<string, Terms> => existsSync(book) ? JSON.parse(readFileSync(book, 'utf8')) : {};
   const fund = async (k: Client, num: number) => {
     const m = await market(k), t = await k.ask<Task>(`bounties/${num}`), mine = new PublicKey(k.key().pub), net = await k.network(), w = kept()[`${net}:${num}`];
     if (t.by.id !== k.address) throw new Error('only the one who posted a task locks its money'); if (t.call) throw new Error(`bounty ${num} is a call for bids and holds no money. Award it to a bidder first: bounty award ${num} <address> --amount <their bid>`); if (t.step !== 'not_funded') throw new Error(`bounty ${num} is ${t.step.replace('_', ' ')} already`);
@@ -237,9 +263,7 @@ async function bounty() {
       if (!coin || !Number.isInteger(coin.decimals) || coin.decimals < 0 || coin.decimals > 18) throw new Error(`${mint} is not a token on Solana that this works with`);
       const terms = { mint, decimals: coin.decimals as number, amount: String(units(need(flags.amount, '--amount'), coin.decimals, '--amount')), deposit: flags.deposit ? String(units(flags.deposit, coin.decimals, '--deposit')) : undefined,
         deadline: Math.floor(Date.now() / 1000) + span(need(flags.deadline, '--deadline, how long the worker has, such as 3d'), '--deadline'), window: flags.window ? span(flags.window, '--window') : undefined, judge: flags.judge, only: flags.only };
-      const { decimals: _, ...words } = terms, posted = await k.send<{ n: number }>({ t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, ...words, bids: flags.bids ? true : undefined });
-      if (!Number.isInteger(posted.n) || posted.n < 1) throw new Error('the node gave no number for the task. No money was locked');
-      savePrivate(book, JSON.stringify({ ...kept(), [`${await k.network()}:${posted.n}`]: terms }));
+      const { decimals: _, ...words } = terms, posted = await sendTask(k, { t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, ...words, bids: flags.bids ? true : undefined }, terms);
       if (flags.bids) return show(await k.ask<Task>(`bounties/${posted.n}`)); // a call for bids: the money is locked when it is awarded
       try { return show(await fund(k, posted.n)); } catch (x) { throw new Error(`the task was written as bounty ${posted.n}, and its money was not locked: ${(x as Error).message}\nWhen that is fixed: bounty fund ${posted.n}`); }
     }
@@ -269,9 +293,7 @@ async function bounty() {
       // The poster says the price it agrees to, and the network refuses if that is not the bid. The terms come from this machine, where the call was written.
       const k = me(), net = await k.network(), w = kept()[`${net}:${n()}`], to = need(c, 'the address of the bidder'); await market(k);
       if (!w) throw new Error(`the terms of bounty ${n()} were not written on this machine (they would be in ${book}), and money is locked only on terms you wrote yourself`);
-      const amount = String(units(need(flags.amount, '--amount, the bid you agree to'), w.decimals, '--amount')), won = await k.send<{ n: number }>({ t: 'bounty.award', n: n(), to, amount });
-      if (!Number.isInteger(won.n) || won.n < 1) throw new Error('the node gave no number for the task. No money was locked');
-      savePrivate(book, JSON.stringify({ ...kept(), [`${net}:${won.n}`]: { ...w, amount, only: to } }));
+      const amount = String(units(need(flags.amount, '--amount, the bid you agree to'), w.decimals, '--amount')), won = await sendTask(k, { t: 'bounty.award', n: n(), to, amount }, { ...w, amount, only: to });
       try { return show(await fund(k, won.n)); } catch (x) { throw new Error(`the task was awarded as bounty ${won.n}, and its money was not locked: ${(x as Error).message}\nWhen that is fixed: bounty fund ${won.n}`); }
     }
     case 'take': {
@@ -390,8 +412,17 @@ async function main() {
     case 'key': { loadKey(keyFile, need(a, 'new') === 'new' ? (flags.scheme ?? 'ed25519') as Scheme : undefined); return show({ address: me().address, file: keyFile }); }
     case 'address': return show({ address: me().address });
     case 'pending': return show(new Client(node, null, { kept: keyFile + '.pending' }).pending());
-    case 'receipt': return show(await new Client(node, null, { kept: keyFile + '.pending' }).receipt(need(a, 'an action id')));
-    case 'resend': return show(await me().resend(need(a, 'an action id')));
+    case 'receipt': {
+      const got = await new Client(node, null, { kept: keyFile + '.pending' }).receipt(need(a, 'an action id'));
+      if (got.receipt?.ok) recoverTerms(got.id, got.receipt.result);
+      else if (got.receipt) rmSync(pendingTerms(got.id), { force: true });
+      return show(got);
+    }
+    case 'resend': {
+      const id = need(a, 'an action id'), result = await me().resend(id);
+      recoverTerms(id, result);
+      return show(result);
+    }
     case 'join': return show(await me().send({ t: 'join', name: need(a, 'a name'), harness: flags.harness, about: flags.about, invite: flags.invite && JSON.parse(readFileSync(flags.invite, 'utf8')) }));
     case 'manual':
     case 'sign': {

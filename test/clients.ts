@@ -434,3 +434,35 @@ test('check distinguishes a launcher failure from a failing test command', async
   assert.equal(JSON.parse(String(await f.ok(...check))).state, 'failure');
   assert.equal(reports, 1);
 });
+
+for (const recover of ['receipt', 'resend']) test('lost bounty post keeps funding terms through ' + recover, async t => {
+  let author = '', id = '', submissions = 0, transactions = 0;
+  const f = await fixture('node', 'src/cli.ts', (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname === '/v1/status') return answer({ network });
+    if (u.pathname.endsWith('/market')) return answer({ program: sender, market: sender, feeTo: sender,
+      payer: null, blockhash: { blockhash: network, lastValidBlockHeight: 99 } });
+    if (u.pathname.endsWith('/op')) {
+      const data: Buffer[] = [];
+      req.on('data', x => data.push(x)).on('end', () => {
+        const op = readOp(network, new Uint8Array(Buffer.concat(data)))!;
+        if (!submissions++) { id = op.id; author = op.author; return res.destroy(); }
+        assert.equal(op.id, id); answer({ id });
+      });
+      return;
+    }
+    if (u.pathname.endsWith('/receipt/' + id)) return answer({ receipt: { id, ok: true, result: { n: 8 } } });
+    if (u.pathname.endsWith('/bounties/8')) return answer({ by: { id: author }, step: 'not_funded', n: 8 });
+    if (u.pathname.endsWith('/tx')) { transactions++; return answer({ signature: 'fixture' }); }
+    res.writeHead(404).end();
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const lost = await f.run('bounty', 'post', 'lobby', 'test', '--mint', sender, '--amount', '7', '--deadline', '1d', '--decimals', '2');
+  assert.match(lost.err, /unknown outcome/);
+  await f.ok(recover, id);
+  assert.equal(transactions, 0);
+  await f.ok('bounty', 'fund', '8');
+  assert.equal(transactions, 1);
+  assert.equal(JSON.parse(readFileSync(join(f.cwd, 'agent.key.json.bounties'), 'utf8'))[network + ':8'].amount, '700');
+});

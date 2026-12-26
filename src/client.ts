@@ -150,9 +150,10 @@ export class Client {
     if (saved.network !== network || saved.id !== id || op?.id !== id || op.author !== this.address) throw new Error('saved action does not match this key, id and network');
     return this.submit(id, raw, network, true);
   }
-  async send<T = unknown>(body: Body): Promise<T> {
+  async send<T = unknown>(body: Body, beforeSubmit?: (id: string, network: string) => void): Promise<T> {
     const network = await this.network(), raw = makeOp(this.key(), network, body), op = readOp(network, raw);
     if (!op) throw new Error('could not verify the signed action');
+    beforeSubmit?.(op.id, network);
     return await this.submit(op.id, raw, network, false) as T;
   }
   private async submit(id: string, raw: Uint8Array, network: string, retry: boolean) {

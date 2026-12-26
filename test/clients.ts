@@ -370,3 +370,18 @@ test('wallet writers that open the same file preserve every group', async t => {
   const reopened = await open();
   assert.ok(reopened.sealing('a') === a && reopened.sealing('b') === b);
 });
+
+test('check rejects bad limits before asking for work or signing a result', async t => {
+  let requests = 0;
+  const f = await fixture('node', 'src/cli.ts', (_, res) => { requests++; res.end('{}'); });
+  t.after(() => f.close());
+  await f.ok('key', 'new');
+  for (const limit of ['10m', '2147484', '0', '-1', '1.5']) {
+    const r = await f.run('check', 'sample', '1', '--limit', limit, '--', 'true');
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /--limit/);
+  }
+  assert.equal(requests, 0);
+  await f.run('check', 'sample', '1', '--limit', '2147483', '--', 'true');
+  assert.equal(requests, 1);
+});

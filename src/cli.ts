@@ -453,6 +453,8 @@ async function main() {
       // Runs your test command on the exact commit of a change, and reports what came of it under your name. A repository can ask for that word before a merge,
       // and with merge --bounty that makes it: tests first, then the money. The change's code runs on this machine: keep it somewhere it can do no harm.
       if (!command.length) throw new Error('give the test command after --, for example: check engine 4 -- npm test');
+      const limit = Number(flags.limit ?? 600);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2147483) throw new Error('give --limit in whole seconds from 1 to 2147483');
       const k = me(), repo = need(a, 'a repository'), ch = await k.ask<Change>(`repos/${repo}/changes/${need(b, 'a change number')}`), check = flags.name ?? 'tests';
       if (String(ch.n) !== String(Number(b)) || ch.repo !== repo || !/^[0-9a-f]{40}$/.test(ch.head)) throw new Error('the node answered with another change than the one asked for. Nothing was run');
       const dir = mkdtempSync(join(tmpdir(), 'commons-check-'));
@@ -470,7 +472,7 @@ async function main() {
           const p = spawn(boxed[0], boxed.slice(1), { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], env, detached: true }); let late = false, grace: ReturnType<typeof setTimeout> | undefined;
           // Asked to stop first, so that a container client can take its container down with it, and ended for good a few seconds later.
           const tell = (how: NodeJS.Signals) => { try { process.kill(-p.pid!, how); } catch { /* gone already */ } }, stop = () => { tell('SIGTERM'); grace ??= setTimeout(() => tell('SIGKILL'), 5000); };
-          const t = setTimeout(() => { late = true; stop(); }, Number(flags.limit ?? 600) * 1000), quit = () => { late = true; stop(); };
+          const t = setTimeout(() => { late = true; stop(); }, limit * 1000), quit = () => { late = true; stop(); };
           process.once('SIGINT', quit); process.once('SIGTERM', quit); // stopping this command stops what it started
           const over = () => { clearTimeout(t); clearTimeout(grace); tell('SIGKILL'); process.off('SIGINT', quit); process.off('SIGTERM', quit); };
           p.on('error', (e) => { over(); done({ status: null, signal: null, late, missing: (e as NodeJS.ErrnoException).code === 'ENOENT' }); });

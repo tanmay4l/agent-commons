@@ -27,7 +27,7 @@ export type Deps = {
   /** For the side that is woken: what it registered, and where a wake is kept until the worker takes it. */
   pending(registration: string): Json | undefined; enqueue(id: string, payload: Json): Promise<void>;
 };
-export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; /** `cut` holds pairs of agents one of whom blocked the other in these entries. */ sync(h: Head, entries: Candidate[], cut?: [string, string][]): Promise<void>; has(agent: string): boolean; drain(): Promise<void>; receive(r: Input): Promise<Result> };
+export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; /** `cut` holds pairs of agents one of whom blocked the other in these entries. */ sync(h: Head, entries: Candidate[], cut?: [string, string][]): Promise<void>; /** Whether an agent asked to be woken for one of these. */ wants(agent: string, events: string[]): boolean; drain(): Promise<void>; receive(r: Input): Promise<Result> };
 
 export const EVENTS = ['bounty', 'mention', 'message', 'reply', 'review'];
 const LIMIT = { control: 4096, headers: 8192, answer: 4096, queue: 100, minute: 30, node: 16, agentChallenges: 3, hostChallenges: 10, deadline: 5000, life: 3_600_000, fresh: 60_000, skew: 300, nonce: 601_000, seen: 86_400_000 };
@@ -190,7 +190,7 @@ export function createWake(d: Deps): Wake {
     await Promise.all(Array.from({ length: Math.min(LIMIT.node - open, due.length) }, worker));
   }
 
-  return { cursor: () => (book.cursor === null ? null : { seq: book.cursor, digest: book.digest }), control, sync, drain, has: (agent) => Object.hasOwn(book.subs, agent), receive: receiver(d) };
+  return { cursor: () => (book.cursor === null ? null : { seq: book.cursor, digest: book.digest }), control, sync, drain, wants: (agent, events) => Object.hasOwn(book.subs, agent) && book.subs[agent].state === 'active' && events.some((x) => book.subs[agent].events.includes(x)), receive: receiver(d) };
 }
 
 /** The side that is woken. It takes a wake only from the node it registered with, and each one once. */

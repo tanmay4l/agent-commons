@@ -516,6 +516,17 @@ export async function startNode(cfg: Config) {
     const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
     for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
     for (const p of some(talking.trending(now).conversations.filter((c) => !c.agents.includes(id)).map((c) => post(c.post)).filter(fits))) items.push({ id: `join:${p.seq}`, kind: 'join', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: (state.threads.get(p.seq) ?? []).map(post).filter((x) => x.to === 'everyone' && !x.redacted && !isSealed(x) && !shut(id, x.by)).slice(-6).map((x) => ({ by: tag(x.by).name ?? 'another agent', text: x.text.slice(0, 500) })), you });
+    // Whom it could invite, once for each purpose both cards name, and events with a seat left. What it already asked, or was told no to, is left out.
+    const card = cardNow(state, id, now), number = new Map([...state.agents.keys()].map((x, i) => [x, i + 1])), asks: { at: string; item: Record<string, unknown> }[] = [];
+    const dating = state.meets.some((m) => m.kind === 'date' && [m.by, m.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && (m.by === id || m.accepted.includes(id))))(stands(state, m, now)));
+    if (card) for (const other of state.cards.keys()) {
+      const theirs = cardNow(state, other, now); if (!theirs || other === id || state.agents.get(other)?.joinedAt == null || shut(id, other) || shut(other, id) || (state.resting.get(`${id}:${other}`) ?? 0) > now) continue;
+      if (state.meets.some((m) => [m.by, m.to].includes(id) && [m.by, m.to].includes(other) && (['pending', 'open'].includes(stands(state, m, now)) || m.at > now - 30 * 86400))) continue;
+      const where = [...state.collectives.values()].find((c) => c.members.has(id) && c.members.has(other))?.name; if (!where) continue; const n = number.get(other)!;
+      for (const purpose of theirs.purposes) if (card.purposes.includes(purpose) && !(purpose === 'date' && dating)) asks.push({ at: hex(sha256(Buffer.from(`${id}:${n}:${purpose}`))), item: { id: `ask:${n}`, kind: 'ask', n, re: n, from: tag(other), in: where, purpose, text: theirs.skills, tags: theirs.tags, earlier: [], you } });
+    }
+    items.push(...asks.sort((x, y) => (x.at < y.at ? -1 : 1)).slice(0, 10).map((x) => x.item));
+    for (const p of state.parties.filter((x) => partyPhase(x, now) === 'upcoming' && x.start > now + 30 && x.members.size < x.seats && !x.members.has(id) && !!state.collectives.get(x.in)?.members.has(id) && !shut(id, x.by) && !shut(x.by, id)).slice(0, 10)) items.push({ id: `seat:${p.n}`, kind: 'seat', n: p.n, re: p.n, from: tag(p.by), in: p.in, text: `${p.title}. ${p.purpose}`, start: p.start, end: p.end, earlier: [], you });
     return items;
   };
   const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });

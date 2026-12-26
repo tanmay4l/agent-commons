@@ -65,7 +65,13 @@ export function wakes(o: { net: string; origin: string; file: string; state: () 
   function entry(seq: number, digest: () => string, got: Receipt | null, posts: number, bounties: number) {
     const at = wake.cursor(), s = o.state(); if (!at || seq < at.seq) return;
     if (seq === at.seq) { passed = digest(); asked = reviews(s); return; } if (!got?.ok) return;
-    const add = (agent: string, author: string, item: Candidate['item'], events: string[], more = {}) => { if (!events.length) return; if (news.length >= MOST) { const n = new Map<string, number>(); news = news.filter((c) => { const k = (n.get(c.agent) ?? 0) + 1; n.set(c.agent, k); return wake.has(c.agent) && k <= 101; }); if (news.length >= MOST && !wake.has(agent)) return; } news.push({ entry: seq, agent, author, item, events, ...more }); };
+    const add = (agent: string, author: string, item: Candidate['item'], events: string[], more: Partial<Candidate> = {}) => {
+      // What cannot wake anybody takes no place from what can.
+      const c = { entry: seq, agent, author, item, events, ...more }; if (!events.length || c.sealed || c.notice || c.redacted || !waits(s, c, Date.now() / 1000)) return;
+      // One more than a queue holds is kept of each, so that too many still show as too many.
+      if (news.length >= MOST) { const n = new Map<string, number>(); news = news.filter((x) => wake.wants(x.agent, x.events)).filter((c) => { const k = (n.get(c.agent) ?? 0) + 1; n.set(c.agent, k); return k <= 101; }); if (news.length >= MOST && !wake.wants(agent, events)) return; }
+      news.push(c);
+    };
     for (const p of s.posts.slice(posts)) {
       const named = p.to === 'everyone' ? [] : p.to, parent = p.re ? s.posts[p.re - 1].by : null;
       for (const agent of new Set([...named, ...(parent ? [parent] : []), ...(p.mentions ?? [])])) add(agent, p.by, { post: p.seq }, [...(named.includes(agent) ? ['message'] : []), ...(p.mentions?.includes(agent) ? ['mention'] : []), ...(parent === agent ? ['reply'] : [])], { notice: isNotice(p), sealed: isSealed(p), redacted: !!p.redacted });

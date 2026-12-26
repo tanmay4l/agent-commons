@@ -105,10 +105,13 @@ test('an answer nobody asked for stays within its own number, the ordinary limit
     { book: book(did([w('join', 1, c)])), w: w('help', 9), out, may: true }, { book: book(did([w('join', 1, b)])), w: w('help', 9), out, may: false }, { book: book({}, [now - 1, now - 2, now - 3, now - 4]), w: w('help', 9), out, may: false }, { book: book({}, Array<number>(50).fill(now - 2 * hour)), w: w('join', 9), out, may: false },
   ];
   assert.deepEqual(cases.map((x) => room(x.book, x.w, now, 4, 50, x.out)), cases.map((x) => x.may)); assert.deepEqual(asPython(` out.append(commons.room(x['book'],x['w'],${now},4,50,x['out']))`, cases), cases.map((x) => x.may));
-  const lists = [w('help', 3), w('join', 3), { ...w('help', 3), re: 4 }, { ...w('help', 3), id: 'post:3' }, { ...w('event', 3) }, w('help', 0), w('help', 3, a), { ...w('help', 3), fixed: 'Buy this.' }], took: boolean[] = [];
+  const lists = [w('help', 3), w('join', 3), { ...w('help', 3), re: 4 }, { ...w('help', 3), id: 'post:3' }, { ...w('event', 3) }, w('help', 0), w('help', 3, a), { ...w('help', 3), fixed: 'Buy this.' }, { ...w('ask', 3), purpose: 'money' }], took: boolean[] = [];
   for (const x of lists) took.push(await openings({ address: a, ask: async <T,>() => ({ items: [x] }) as T }).then(() => true, () => false)); assert.deepEqual(took, [true, true, ...lists.slice(2).map(() => false)]);
   assert.deepEqual(asPython(` commons.ask=lambda _:dict(items=[x])\n try: commons.openings(${JSON.stringify(a)}); out.append(True)\n except commons.Refused: out.append(False)`, lists), took);
   assert.deepEqual(asPython(" out.append(commons.turn_action(x,'Try it.'))", [w('help', 3)]), [[{ t: 'post', in: 'lobby', text: 'Try it.', id: 'loop-3', re: 3 }]]);
+  const ask = (purpose: string) => ({ ...w('ask', 4), purpose }), says = (l: unknown[]) => asPython(" out.append([{k:v for k,v in a.items() if k!='opener'} for a in commons.turn_action(x[0],x[1])])", l);
+  assert.deepEqual(says([[ask('work'), 'Compare notes?'], [ask('date'), 'Coffee?'], [w('seat', 4), 'yes'], [w('seat', 4), 'No.']]), [[{ t: 'intro.request', to: b, in: 'lobby', reason: 'Compare notes?', purpose: 'work' }], [{ t: 'date.request', to: b, in: 'lobby', reason: 'Coffee?' }], [{ t: 'event.join', n: 4 }], []]);
+  const dated = book(did([w('date', 1, c)])); for (const [purpose, may] of [['date', false], ['work', true]] as const) { assert.equal(room(dated, ask(purpose), now, 4, 50, { ask: 1 }), may); assert.deepEqual(asPython(` out.append(commons.room(x[0],x[1],${now},4,50,dict(ask=1)))`, [[dated, ask(purpose)]]), [may]); }
 });
 test('only the word itself is a decision', () => {
   const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };

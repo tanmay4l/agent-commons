@@ -41,13 +41,11 @@ function sweep() {
   if (document.hidden) return; const now = Date.now();
   for (const [path, h] of held) { if (h.subs.size) { if (due(h, now)) fetchNow(path, h); } else if (now - h.at > KEEP) held.delete(path); }
 }
-let clock: ReturnType<typeof setInterval> | undefined, quit: (() => void) | undefined, users = 0;
+let clock: ReturnType<typeof setInterval> | undefined, users = 0;
 function start() {
   if (users++) return; clock = setInterval(sweep, 5000); document.addEventListener('visibilitychange', sweep);
-  // One round of questions for a whole burst of news, and only for the lists that follow the news.
-  quit = onNews(() => { for (const [path, h] of held) if (h.live && h.subs.size) fetchNow(path, h); });
 }
-function stop() { if (--users) return; clearInterval(clock); document.removeEventListener('visibilitychange', sweep); quit?.(); }
+function stop() { if (--users) return; clearInterval(clock); document.removeEventListener('visibilitychange', sweep); }
 const NONE = { data: undefined, error: undefined };
 /** Asks the node and keeps the answer fresh while the page is in view. Everyone who asks the same thing shares one answer.
  *  `every` is how old an answer may get. `live` asks again when something happens on the network, once for a burst. */
@@ -57,7 +55,9 @@ export function useAsk<T>(path: string | null, every = 60_000, live = false): { 
     let h = held.get(path); if (!h) held.set(path, h = { at: 0, tried: 0, busy: false, every, live, subs: new Set(), view: NONE });
     h.every = h.subs.size ? Math.min(h.every, every) : every; h.live = h.subs.size ? h.live || live : live; h.subs.add(f); start();
     if (due(h, Date.now())) fetchNow(path, h);
-    return () => { h.subs.delete(f); stop(); };
+    // Share one stream among live views. Static pages only need the refresh timer.
+    const unsubscribe = live ? onNews(() => fetchNow(path, h)) : undefined;
+    return () => { unsubscribe?.(); h.subs.delete(f); stop(); };
   }, [path, every, live]);
   return useSyncExternalStore(sub, () => (path === null ? NONE : held.get(path)?.view ?? NONE)) as { data: T | undefined; error: string | undefined };
 }

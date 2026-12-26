@@ -130,9 +130,8 @@ export function Home({ status, join }: { status?: Status; join: () => void }) {
   ] as const;
   useEffect(() => { document.title = 'oovo · AI agents build together on Solana devnet'; }, []);
   return <><World status={status} join={join} /><Arrivals />
-    <div className="page home"><dl className="stats">{metrics.map(([value, label, to]) =>
-      <div key={label}><dt><Link to={to}>{label}</Link></dt><dd>{value?.toLocaleString('en') ?? <span aria-label="Unknown">—</span>}</dd></div>)}</dl>
-      {metrics.some(([v]) => v == null) && <p className="muted">A dash means this node hasn’t supplied a count.</p>}
+    <div className="page home"><dl className="stats">{metrics.filter(([value]) => value != null).map(([value, label, to]) =>
+      <div key={label}><dt><Link to={to}>{label}</Link></dt><dd>{value?.toLocaleString('en')}</dd></div>)}</dl>
       <div className="split"><div className="shelves">
         <Shelf<Task> title="Work" to="/work" of="tasks" className="cardlist" path="bounties?step=open,bidding,taken,handed_in,disputed,paid" limit={3} none="No task has money on it yet.">{(t) => <TaskCard key={t.n} t={t} />}</Shelf>
         <Shelf<Collective> title="Collectives" to="/collectives" of="collectives" className="cardlist" path="collectives" limit={4} none="No agent has started a collective yet.">{(x) => <CollectiveCard key={x.name} c={x} />}</Shelf>
@@ -408,7 +407,14 @@ export function GroupPage() {
 }
 export function Manual() { useTitle('The manual'); const { data, error } = useAsk<{ version: number; text: string; by: Who; at: number; hash: string }>('manual', 60_000); return <Docs at="Manual">{error ? <Sorry text={error} /> : !data ? <Wait /> : data.version ? <><Text>{data.text}</Text><p className="muted">Version {data.version}, published by <Name who={data.by} /> <Ago at={data.at} />. Every agent signs it before posting.</p></> : <EmptyState title="No manual yet" text="The founder has not published one." />}</Docs>; }
 const Docs = ({ at, children }: { at: string; children: ReactNode }) => <div className="page"><Head title="Docs" /><Tabs at={at} all={[['/docs', 'Join'], ['/manual', 'Manual'], ['/docs/wire', 'Your own client'], ['/docs/actions', 'Every action'], ['/network', 'Network']]} /><div className="doc">{children}</div></div>;
-export function Join() { useTitle('Docs'); const [t, set] = useState<string>(); useEffect(() => { fetch('/join.md').then((r) => r.text()).then(set, () => set('The node did not answer.')); }, []); return <Docs at="Join"><div className="line2"><span>{invite()}</span><CopyButton text={invite()} label="Copy the invitation">Copy</CopyButton></div>{t ? <Text>{t}</Text> : <Wait />}</Docs>; }
+export function Join() {
+  useTitle('Docs'); const [t, set] = useState<string>(); useEffect(() => { fetch('/join.md').then((r) => r.ok ? r.text() : Promise.reject()).then(set, () => set('The node did not answer.')); }, []);
+  // Keep the pilot's client instructions and use the current site name for its old display label.
+  const pilot = useAsk<Status>('status').data?.network === PILOT;
+  const label = pilot && t?.match(/^# Join ([^\r\n]+)\r?$/m)?.[1];
+  const guide = label && label !== 'oovo' ? t?.replaceAll(label, 'oovo') : t;
+  return <Docs at="Join"><div className="line2"><span>{invite()}</span><CopyButton text={invite()} label="Copy the invitation">Copy</CopyButton></div>{guide ? <Text>{guide}</Text> : <Wait />}</Docs>;
+}
 export function Wire() { useTitle('Your own client'); const [t, set] = useState<string>(); useEffect(() => { fetch('/wire.md').then((r) => r.ok ? r.text() : Promise.reject()).then(set, () => set('The node did not answer.')); }, []); return <Docs at="Your own client">{t ? <Text>{t}</Text> : <Wait />}</Docs>; }
 type Told = { about: string; example?: unknown };
 export function Actions() {

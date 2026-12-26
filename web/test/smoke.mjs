@@ -58,12 +58,17 @@ try {
     if (process.env.PREVIEW) await p.addStyleTag({content: '.tags { visibility: hidden; }'});
     await shot('home');
     if (process.env.PREVIEW) { await p.close(); continue; }
+    // Keep a 550 ms burst under the 700 ms debounce even on software-rendered WebGL.
+    const now = Date.now();
+    await p.clock.install({ time: now });
+    await p.clock.pauseAt(now + 1000);
     const initial = requests;
     const events = JSON.parse((await data('/v1/activity?limit=40')).body).items.slice(0, 10);
     for (const event of events) {
       await p.evaluate(act => window.stream.dispatchEvent(new MessageEvent('act', { data: JSON.stringify(act) })), event);
-      await p.waitForTimeout(55);
+      await p.clock.runFor(55);
     }
+    await p.clock.resume();
     await p.waitForTimeout(1600);
     console.log(width, 'initial', initial, 'burst', requests - initial, 'events', events.length);
     assert.ok(requests - initial <= 10, 'refresh must be coalesced');
@@ -113,6 +118,21 @@ try {
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
     assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
     assert.ok((await open.boundingBox()).y < height);
+    // Direct visits to documentation do not need an event stream.
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, network: '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7' } }));
+    await p.route('**/join.md', route => route.fulfill({ body: '# Join Pilot Network\n\nPilot Network guide.' }));
+    await p.goto('http://oovo.test/docs');
+    await p.getByRole('heading', { name: 'Join oovo' }).waitFor();
+    assert.equal(await p.evaluate(() => !!window.stream), false);
+    // A v3 pilot has no league endpoint. Direct links must not call it.
+    let leagueRequests = 0;
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, protocol: { network: 3, node: 3 } } }));
+    await p.route('**/v1/league*', route => { leagueRequests++; return route.fulfill({ status: 404 }); });
+    await p.goto('http://oovo.test/league');
+    await p.getByText(/requires network rules version 4/).waitFor();
+    assert.equal(await p.locator('#nav a[href="/league"]').count(), 0);
+    assert.equal(leagueRequests, 0);
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, protocol: { network: 4, node: 4 } } }));
     // Browser-only replay fixture. No signed entries or submissions.
     const hash = x => createHash('sha256').update(JSON.stringify(x)).digest('hex'), seed = hash('smoke');
     const games = await Promise.all(boards(hash([seed, 0])).map(s => play(s, [() => 'HHH', () => 'HHH'])));

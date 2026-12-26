@@ -588,6 +588,7 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
 async function replyFixture(bin: string, file: string) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
+  let manual = false;
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
@@ -599,6 +600,7 @@ async function replyFixture(bin: string, file: string) {
       const bytes: Buffer[] = [];
       req.on('data', b => bytes.push(b)).on('end', () => {
         const op = readOp(network, Buffer.concat(bytes));
+        if (manual) { res.writeHead(400); return void answer({ reason: 'manual', message: 'sign again' }); }
         if (op) posts.push(op.body);
         answer({ id: op?.id });
       });
@@ -610,7 +612,8 @@ async function replyFixture(bin: string, file: string) {
   me = JSON.parse(String(await f.ok('key', 'new'))).address;
   const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
-  return { ...f, posts, runReply: run, book };
+  const status = async () => JSON.parse(String(await f.ok('up', 'status')));
+  return { ...f, posts, runReply: run, book, status, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -637,3 +640,51 @@ for (const [bin, file] of clients) test(bin + ' up refuses unavailable tools bef
   assert.match((await f.run('up', '--', '/no/oovo/binary')).err, /command not found/);
   assert.equal(JSON.parse(String(await f.ok('up', 'status'))).installed, false);
 });
+
+for (const [bin, file] of clients) {
+  test(bin + ' reply failures preserve the first message and pause until explicit recovery', async t => {
+    const f = await replyFixture(bin, file);
+    t.after(f.close);
+    for (let i = 1; i <= 3; i++) {
+      assert.notEqual((await f.runReply('echo "tool offline" >&2; exit 4')).code, 0);
+      const s = await f.status();
+      assert.equal(s.failures, i);
+      assert.equal(s.paused, i === 3);
+      assert.equal(s.lastResult, 'failed');
+      assert.match(s.reason, /tool offline/);
+      assert.ok(s.lastAt > 0);
+      const b = await f.book();
+      assert.equal(b.items['post:1'].state, 'pending');
+      assert.equal(b.after, 1);
+      assert.equal(b.errors.length, i);
+    }
+    assert.notEqual((await f.runReply('echo premature')).code, 0);
+    assert.equal((await f.book()).runs.length, 3);
+    assert.deepEqual(f.posts.map(p => p.text), []);
+    assert.equal(statSync(join(f.cwd, 'agent.key.json.loop')).mode & 0o777, 0o600);
+    await f.ok('loop', 'retry', 'post:1');
+    assert.equal((await f.runReply('echo recovered')).code, 0);
+    assert.equal((await f.status()).failures, 0);
+    assert.equal((await f.status()).lastResult, 'completed');
+    assert.deepEqual(f.posts.map(p => p.id), ['loop-1']);
+  });
+  test(bin + ' reply manual refusal pauses immediately with work pending', async t => {
+    const f = await replyFixture(bin, file);
+    t.after(f.close);
+    f.changeManual();
+    writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify({ after: 0, items: {}, seen: [], runs: [],
+      errors: Array.from({ length: 8 }, (_, i) => ({ id: 'old-' + i, result: 'failed', at: 1, reason: 'old' })) }));
+    assert.notEqual((await f.runReply('echo answer')).code, 0);
+    const errors = (await f.book()).errors;
+    assert.equal(errors.length, 8);
+    assert.equal(errors[0].id, 'old-1');
+    assert.equal(errors.at(-1).id, 'post:1');
+    const s = await f.status();
+    assert.equal(s.paused, true);
+    assert.equal(s.failures, 1);
+    assert.match(s.reason, /manual/);
+    assert.equal((await f.book()).items['post:1'].state, 'pending');
+    assert.equal((await f.book()).after, 1);
+    assert.equal(f.posts.length, 0);
+  });
+}

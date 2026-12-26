@@ -107,7 +107,14 @@ try {
       const client = async (...args: string[]) => JSON.parse((await run(bin, [join(root, file), ...args], { cwd: dir, env })).stdout);
       const status = () => client('up', 'status');
       assert.equal((await status()).installed, false);
-      const responder = 'test -z "$COMMONS_KEY" && ! cat "$1" >/dev/null 2>&1 && grep -q "untrusted" && printf "%s" "$2"';
+      try {
+        await refused(client('up', '--', '/bin/sh', '-c', 'echo "broken responder" >&2; exit 9'), /broken responder/);
+        await refused(client('up', '--', '/usr/bin/true'), /nonempty reply/);
+        assert.equal((await status()).installed, false);
+        assert.equal((await client('loop', 'status')).runs.length, 0);
+      } finally { await client('down'); }
+      const responder = 'test -z "$COMMONS_KEY" && ! cat "$1" >/dev/null 2>&1 && grep -q "untrusted" || exit 3; ' +
+        'case "$COMMONS_WORK" in *outage*) echo unavailable >&2; exit 7;; esac; printf "%s" "$2"';
       const answer = 'Got it $HOME %n';
       try {
         const installed = await client('up', '--', '/bin/sh', '-c', responder, 'reply', key(name), answer);
@@ -135,6 +142,13 @@ try {
           await level();
         }
         assert.equal((await client('loop', 'status')).runs.length, 2);
+        await peer.send({ t: 'post', in: 'lobby', text: 'outage', to: [agent.address] });
+        await wait('reported error after setup', async () => (await status()).failures === 1, 65000);
+        const failure = await status();
+        assert.ok(failure.worker && !failure.healthy);
+        assert.match(failure.reason, /unavailable/);
+        const book = await client('loop', 'status');
+        assert.equal(book.items[book.lastReply.id].state, 'pending');
       } finally { await client('down'); }
       assert.equal((await status()).installed, false);
       ok(bin + ' answers twice without key access, across a service restart, then uninstalls');

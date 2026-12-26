@@ -11,7 +11,12 @@ type Flags = Record<string, string>;
 type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
 type State = 'pending' | 'attempted' | 'completed' | 'failed' | 'timed_out' | 'skipped';
 type Item = { state: State; work: Work; reason?: string };
-type Book = { after: number; seen: string[]; items: Record<string, Item>; runs: number[] };
+type ReplyResult = { id: string; result: State; at: number; reason?: string };
+type Book = {
+  after: number; seen: string[]; items: Record<string, Item>; runs: number[];
+  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string;
+};
+const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
 const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
 const person = (x: unknown): x is { id: string } => object(x) && typeof x.id === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.id);
 const natural = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
@@ -153,8 +158,12 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
   env.COMMONS_OUT = path;
   try {
     command = prepare(command, cwd, temp, key, flags);
+    let detail = '';
     const result = await new Promise<{ code: number | null; state: State; reason?: string }>((resolve, reject) => {
-      const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+      const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'inherit', flags.replies ? 'pipe' : 'inherit'] });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (detail.length < 512) detail = briefError(detail + chunk.toString());
+      });
       const signal = (s: NodeJS.Signals) => {
         try { if (child.pid) process.kill(-child.pid, s); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') reject(e); }
       };
@@ -177,8 +186,11 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
         if (!timeout) { signal('SIGKILL'); resolve({ code, state: code === 0 ? 'completed' : 'failed', reason: code === 0 ? undefined : 'exit ' + (sig ?? code) }); }
       });
     });
-    if (result.state === 'completed' && existsSync(path)) {
-      const actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies });
+    if (result.reason && detail) result.reason = briefError(result.reason + ' ' + detail.trim());
+    if (result.state === 'completed' && (flags.replies || existsSync(path))) {
+      let actions: Body[];
+      try { actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies }); }
+      catch (e) { throw new Error(briefError((e as Error).message + ' ' + detail.trim())); }
       for (const { packed, ...action } of actions) {
         if (action.t === 'repo.push') {
           if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
@@ -209,7 +221,9 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');
       const item = book.items[id];
       if (!['attempted', 'failed', 'timed_out', 'pending'].includes(item.state)) throw new Error('item already closed');
-      item.state = sub === 'retry' ? 'pending' : 'skipped'; write(); return console.log(JSON.stringify(item));
+      item.state = sub === 'retry' ? 'pending' : 'skipped';
+      if (book.pauseId === id) { delete book.pauseId; book.failures = 0; }
+      write(); return console.log(JSON.stringify(item));
     }
     const max = Number(flags.max ?? 4), daily = Number(flags['per-day'] ?? 50), limit = Number(flags.limit ?? 600);
     const count = replies ? (dry ? 5 : 1) : Number(flags.items ?? 5), every = Number(flags.every ?? 30);
@@ -226,6 +240,11 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       book.after = seq;
     }
     for (;;) {
+      if (replies && !dry && book.pauseId) {
+        if (flags.once) throw new Error('automatic replies paused. Inspect up status and loop status');
+        await pause(Math.max(2, every) * 1000);
+        continue;
+      }
       const got = await gather(k, book, only, count, replies).catch(e => {
         if (dry || flags.once) throw e;
         console.error('could not read work, will try again', String(e)); return null;
@@ -253,9 +272,21 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             write();
           };
           book.runs.push(now); mark('attempted');
-          const r = await job(k, command, flags, file, work, limit).catch(e => { mark('failed', String(e)); throw e; });
-          mark(r.state, r.reason);
-          console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: r.reason }));
+          const r = await job(k, command, flags, file, work, limit).catch(e => {
+            if (!replies) { mark('failed', String(e)); throw e; }
+            return { state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) };
+          });
+          if (replies) {
+            const failed = r.state !== 'completed';
+            book.failures = failed ? (book.failures ?? 0) + 1 : 0;
+            book.lastReply = { id: work[0].id, result: r.state, at: Date.now(), reason: r.reason };
+            if (failed) {
+              book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
+              if (book.failures >= 3 || /^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = work[0].id;
+            }
+          }
+          mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
+          console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else if (got.after !== book.after) { book.after = got.after; write(); }
       }

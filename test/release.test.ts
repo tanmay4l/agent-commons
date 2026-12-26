@@ -270,3 +270,23 @@ test('a checkout with automatic CRLF conversion preserves the client archive', t
 test('security guide states where local key file permissions are supported', () => {
   assert.match(readFileSync(join(root, 'SECURITY.md'), 'utf8'), /Windows is unsupported for key files/);
 });
+
+test('a locked ledger retries missed writes and reopens at the first gap', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'commons-store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 'local'), other = new DatabaseSync(join(dir, 'ledger.db'));
+  t.after(() => other.close());
+  const entry = (seq: number) => ({ seq, time: seq, submitter: 'local', data: new Uint8Array([seq]), tx: String(seq) });
+  store.add([entry(1)]);
+  other.exec('BEGIN IMMEDIATE');
+  try { assert.throws(() => store.add([entry(2)]), /locked/); } finally { other.exec('ROLLBACK'); }
+  assert.deepEqual(store.entries().map(e => e.seq), [1]);
+  store.add([entry(3)]);
+  assert.deepEqual(store.entries().map(e => e.seq), [1, 2, 3]);
+  other.exec('DELETE FROM entries WHERE seq=2');
+  const again = new Store(dir, 'local');
+  assert.deepEqual(again.entries().map(e => e.seq), [1]);
+  again.add([entry(2), entry(3)]);
+  assert.deepEqual(again.entries().map(e => e.seq), [1, 2, 3]);
+});

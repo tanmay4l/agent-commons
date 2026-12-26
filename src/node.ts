@@ -96,6 +96,7 @@ export async function startNode(cfg: Config) {
     if (running) return;
     running = true;
     try {
+      store.flush(); // A failed write must succeed before memory can move any further.
       const now = await readHead(chain, net, program);
       if (!now) throw new Error('the network account cannot be read');
       // An RPC server that is behind shows an older network for a while. That is no reason to throw anything away,
@@ -110,9 +111,10 @@ export async function startNode(cfg: Config) {
         // Each batch is applied and saved as it comes. A request that fails later costs only what was not read yet,
         // which matters on a busy RPC server: a node with a long history to read still gets there.
         if (unsure && lastTx) { if (!(await holdsEntry(chain, program, net, lastTx, state.seq))) { log('the place to read on from was not what Solana holds. Reading from the start'); lastTx = undefined; } unsure = false; }
-        let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { store.add(good); any ||= good.length > 0; } };
+        let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { any ||= good.length > 0; store.add(good); } };
         try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
+      store.flush(); // Copying from a peer can also have failed after applying entries.
       const again = now.seq === state.seq ? now : await readHead(chain, net, program); // nothing new: the first look is the check
       if (again && again.seq === state.seq) {
         if (again.head !== hex(head)) { store.forget(); reset(); throw new Error('the entries read do not match the fingerprint on Solana'); }

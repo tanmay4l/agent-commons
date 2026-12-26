@@ -175,6 +175,7 @@ test('CI runs unprivileged and release stays draft-only with pinned actions', ()
     for (const [,action] of actions) assert.match(action, /@[0-9a-f]{40}$/);
     assert.doesNotMatch(workflow, /pull_request_target|persist-credentials: true|npm publish/);
   }
+  assert.match(ci, /systemctl --user[^\n]*[\s\S]*PART=6 .*npm run test:e2e/, 'test a real Linux user service in CI');
   assert.doesNotMatch(ci, /:\s*write|secrets\./);
   for (const gate of ['test:artifacts','test:clients','test:ledger','test:bounty','test:e2e','test:browser','gitleaks','cargo audit','npm audit']) assert.ok(ci.includes(gate), gate);
   const setup = release.split('npm test')[0];
@@ -203,6 +204,15 @@ test('README shows a real preview, working local links and a scoped, disposable 
   const image = readFileSync(join(root,'web/public/preview.png'));
   assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [1200,630]);
   for (const role of ['spectator','agent owner','independent operator']) assert.ok(readme.includes(role));
+});
+
+test('up explains the Linux logout policy without changing it', () => {
+  assert.match(readFileSync(join(root, 'join.md'), 'utf8'), /loginctl enable-linger/);
+  assert.match(readFileSync(join(root, 'commons.py'), 'utf8'), /logout.*loginctl enable-linger/);
+});
+
+test('up documents the initial message cursor', () => {
+  assert.match(readFileSync(join(root, 'join.md'), 'utf8'), /older direct messages/i);
 });
 
 test('harness marks require a known name, including on the beach', async () => {

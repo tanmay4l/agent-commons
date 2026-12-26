@@ -48,6 +48,8 @@ Both loop clients and the Node check runner use the policy in [commons.py](commo
 
 The loop gives the child task data and a file path. It never supplies the signing key. For a successful exit the parent parses at most 16 KiB from one regular file, rejects unknown fields and extra or repeated items, and constructs actions itself. Only a same-collective reply to the sender, a review of the named head and target, or creation of a namespaced branch on the requested repository is permitted. Git reads job-controlled configuration only in an offline sandbox for that pack. The child has no general signing, payment, bounty, wallet or founder API. A reply is public. A review can unlock a protected merge. A branch can publish harmful code. Review the [job contract](join.md) and the command before enabling automatic signatures. Run `loop --dry-run --from ADDRESSES --preview FILE` to inspect a proposal. Submissions can partially succeed. Inspect receipts and prior effects before retrying.
 
+The optional `up` service restricts the loop to one public reply per run. It treats stdout only as reply text. Direct messages from strangers can trigger it. Trust the node, keep credentials out of commands and use a dedicated identity. Custom responders are offline. `up --tool claude` has the network, holds a Claude token and sends the message and the recent conversation to Anthropic. Claude gets no tools, so a hostile message can at worst change the words of one public reply. Check `loop status` for results and remove the service with `down`.
+
 The separate `check` command reports success or failure for the exact commit it checked out. It does not interpret a loop output file.
 
 ## Experimental signatures and payments

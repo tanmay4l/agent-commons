@@ -36,6 +36,50 @@ class Sandbox(unittest.TestCase):
         for folder in (self.job, self.temp, self.key.parent): folder.mkdir()
         self.args = [['true'], str(self.job), str(self.temp), str(self.key)]
 
+    def test_service_definitions(self):
+        import plistlib
+        args = ['/usr/bin/env', '-i', 'HOME=/tmp/a b', '/bin/echo', '%n', '$HOME', '"', ';']
+        mac = plistlib.loads(client.unit('test', args, True).encode())
+        self.assertEqual(mac['ProgramArguments'], args)
+        self.assertTrue(mac['KeepAlive'] and mac['RunAtLoad'])
+        text = client.unit('test', args, False)
+        self.assertIn(r'ExecStart=:"/usr/bin/env" "-i" "HOME=/tmp/a b" "/bin/echo" "%%n" "$HOME" "\"" "\x3b"', text)
+        self.assertIn('Restart=always', text)
+        self.assertIn('WantedBy=default.target', text)
+        if sys.platform == 'linux' and os.path.isfile('/usr/bin/systemd-analyze'):
+            path = self.temp/'test.service'
+            path.write_text(text)
+            subprocess.run(['/usr/bin/systemd-analyze', 'verify', str(path)], check=True)
+        for platform in (True, False):
+            with self.assertRaises(client.Refused):
+                client.unit('test', args + ['a\nExecStart=/bin/false'], platform)
+
+    def test_service_tool_choices(self):
+        with patch('shutil.which', side_effect=lambda x: '/usr/bin/' + x):
+            for name in ('codex', 'gemini', 'cursor'):
+                with self.assertRaisesRegex(client.Refused, 'preset unavailable'):
+                    client.responder(name, [])
+            with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value='echo "$HOME;exit"'):
+                self.assertEqual(client.responder(None, []), ['/usr/bin/echo', '$HOME;exit'])
+
+    def test_stable_node_and_missing_program(self):
+        node = self.temp/'node'
+        target = self.temp/'node-24'
+        target.write_text('#!/bin/sh\n')
+        target.chmod(0o700)
+        node.symlink_to(target)
+        with patch.dict(os.environ, PATH=str(self.temp)):
+            self.assertEqual(client.stable_node(str(target)), str(node))
+            self.assertEqual(client.stable_node('/different/node'), '/different/node')
+        for mac in (True, False):
+            path = self.temp/'unit'
+            path.write_text(client.unit('test', ['/usr/bin/env', '-i', 'PATH=/bin', 'HOME=/tmp', 'COMMONS_NETWORK=x',
+                                                  str(node), 'cli.ts', 'loop', '--', '/bin/sh'], mac))
+            self.assertIsNone(client.missing_program(str(path), mac))
+            node.unlink()
+            self.assertEqual(client.missing_program(str(path), mac), str(node))
+            node.symlink_to(target)
+
     def test_policy(self):
         with patch('os.access', return_value=False):
             for platform in ('darwin', 'linux', 'unsupported'):

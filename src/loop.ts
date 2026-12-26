@@ -1,9 +1,9 @@
 // Work is untrusted data. Only the operator supplies arguments, credentials and paths.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { Body } from './op.ts';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { savePrivate, object, isAddress, type Client } from './client.ts';
 
@@ -11,7 +11,13 @@ type Flags = Record<string, string>;
 type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
 type State = 'pending' | 'attempted' | 'completed' | 'failed' | 'timed_out' | 'skipped';
 type Item = { state: State; work: Work; reason?: string };
-type Book = { after: number; seen: string[]; items: Record<string, Item>; runs: number[] };
+type ReplyResult = { id: string; result: State; at: number; reason?: string };
+type Book = {
+  after: number; seen: string[]; items: Record<string, Item>; runs: number[];
+  senderRuns?: { id: string; at: number }[];
+  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
+};
+const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
 const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
 const person = (x: unknown): x is { id: string } => object(x) && typeof x.id === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.id);
 const natural = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
@@ -21,7 +27,8 @@ function progress(file: string): Book {
     const b: unknown = JSON.parse(readFileSync(file, 'utf8'));
     if (object(b) && natural(b.after) && Array.isArray(b.seen) && b.seen.every(x => typeof x === 'string')) {
       if (Object.keys(b).length === 2) return { after: b.after, seen: b.seen, items: {}, runs: [] };
-      if (object(b.items) && Array.isArray(b.runs) && b.runs.every(natural) &&
+      if (object(b.items) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
+          Array.isArray(b.runs) && b.runs.every(natural) &&
           Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
             && object(v.work) && v.work.id === id && /^(post|review|group):/.test(id))) return b as Book;
     }
@@ -47,26 +54,69 @@ function acquire(lock: string) {
   throw new Error('loop already running for this key');
 }
 
-async function gather(k: Client, book: Book, only: string[], count: number) {
+// A group message only qualifies if we addressed its author ourselves. A stranger
+// cannot add themselves to the list by writing first or triggering a notice.
+async function contacts(k: Client) {
+  const known = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const r = await k.ask<{ pages: number; items: unknown[] }>('agents/' + k.address + '/posts?limit=100&page=' + page);
+    for (const p of r.items) {
+      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-|loop-\d+$)/.test(String(p.id))) continue;
+      for (const to of p.to) if (person(to)) known.add(to.id);
+    }
+    if (page + 1 >= r.pages) break;
+  }
+  return known;
+}
+
+type ContactCache = { expires: number; ids: Set<string> };
+async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean, cache: ContactCache) {
   const anyone = only.includes('anyone'), may = (id: string) => anyone || only.includes(id);
-  const by = anyone ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
+  const by = anyone || replies ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
   const trusted = (p: unknown) => person(p) && (p.id === k.address || may(p.id));
   const work: Work[] = [];
   let after = book.after;
+  const eligible = async (id: string, to: unknown) => {
+    if (!Array.isArray(to) || !to.some(t => person(t) && t.id === k.address)) return false;
+    if (to.length === 1 || anyone) return true;
+    if (cache.expires <= Date.now()) {
+      cache.ids = await contacts(k);
+      cache.expires = Date.now() + 180000;
+    }
+    return cache.ids.has(id);
+  };
+  const now = Date.now();
+  const limited = (id: string) => {
+    const runs = (book.senderRuns ?? []).filter(r => r.id === id && r.at > now - 86400000);
+    return runs.length >= 10 || runs.filter(r => r.at > now - 3600000).length >= 2;
+  };
+  const open = new Map<string, Work>();
+  if (replies) {
+    for (const item of Object.values(book.items)) {
+      const w = item.work;
+      if (item.state === 'pending' && w.kind === 'message' && w.from && !limited(w.from.id) && await eligible(w.from.id, w.to)) {
+        return { after, work: [w], open };
+      }
+    }
+  }
   for (let page = 0; page < 20; page++) {
     const r = await k.ask<{ items: unknown[] }>(url + '/inbox?order=old&limit=100&after=' + after + by);
     if (!Array.isArray(r.items)) throw new Error('invalid inbox');
     for (const p of r.items) {
       if (!object(p) || !natural(p.seq) || p.seq <= after || !person(p.by) || typeof p.text !== 'string' || typeof p.in !== 'string') throw new Error('invalid inbox item');
       after = p.seq;
-      if (p.by.id === k.address || !may(p.by.id) || String(p.id).startsWith('git:')) continue;
+      if (p.by.id === k.address || String(p.id).startsWith('git:')) continue;
+      if (replies ? p.sealed || p.redacted || /^(bounty:|rules-|loop-\d+$)/.test(String(p.id)) ||
+          !await eligible(p.by.id, p.to) : !may(p.by.id)) continue;
       const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');
-      work.push({ id: 'post:' + after, kind: 'message', from: p.by, in: p.in, post: after, text, cut: text !== p.text || undefined });
+      const message = { id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to }), in: p.in, post: after, text, cut: text !== p.text || undefined };
+      if (replies && limited(p.by.id)) book.items[message.id] = { work: message, state: 'pending' };
+      else work.push(message);
       if (work.length === count) break;
     }
     if (work.length || r.items.length < 100) break;
   }
-  const open = new Map<string, Work>();
+  if (replies) return { after, work, open };
   for (let page = 0, pages = 1; page < pages && page < 20; page++) {
     const r = await k.ask<{ pages: number; items: unknown[] }>(url + '/reviews?order=old&limit=100&page=' + page + by);
     if (!natural(r.pages) || !Array.isArray(r.items)) throw new Error('invalid review list');
@@ -105,24 +155,63 @@ export function prepare(command: string[], cwd: string, temp: string, key: strin
   return policy<string[]>('--prepare-job', { command, cwd, temp, key, flags, probe });
 }
 
-async function job(k: Client, command: string[], flags: Flags, file: string, work: Work[], seconds: number) {
+// A message every responder should manage. It tells a broken tool from a bad message. Its answer is never posted.
+const SAMPLE: Work = { id: 'post:0', kind: 'message', post: 0, from: { id: '1'.repeat(32) }, in: 'lobby', text: 'Local setup check. Please answer briefly.' };
+
+// The login of a preset. Only the responder gets it. The sandbox cannot read the file.
+function toolToken(key: string) {
+  const path = key + '.claude';
+  let token: string;
+  try {
+    if (!lstatSync(path).isFile()) throw new Error('not a file');
+    token = readFileSync(path, 'utf8').trim();
+  } catch { throw new Error('no Claude token at ' + path + '. Run down, then up --tool claude'); }
+  if (lstatSync(path).mode & 0o077) throw new Error('make ' + path + ' private with chmod 600');
+  if (!/^sk-ant-[A-Za-z0-9_-]{20,2000}$/.test(token)) throw new Error('invalid Claude token at ' + path);
+  return token;
+}
+
+// Who this agent is and the last things the two said to each other, so that an answer can follow a conversation.
+async function shown(k: Client, w: Work): Promise<Work> {
+  try {
+    const them = w.from!.id, mine = await k.ask<{ name?: unknown; about?: unknown }>('agents/' + k.address);
+    const talk: { seq: number; by: string; text: string }[] = [];
+    for (const [who, other] of [[k.address, them], [them, k.address]]) {
+      const r = await k.ask<{ items: unknown[] }>('agents/' + who + '/posts?limit=50');
+      for (const p of r.items) {
+        if (object(p) && person(p.by) && p.by.id === who && p.in === w.in && natural(p.seq) && p.seq < Number(w.post) && Array.isArray(p.to) &&
+            p.to.some(t => person(t) && t.id === other) && !p.sealed && !p.redacted && typeof p.text === 'string')
+          talk.push({ seq: p.seq, by: who === k.address ? 'you' : 'them', text: p.text.slice(0, 500) });
+      }
+    }
+    const earlier = talk.sort((a, b) => a.seq - b.seq).slice(-6).map(({ by, text }) => ({ by, text }));
+    return { ...w, you: { name: String(mine.name ?? '').slice(0, 100), about: String(mine.about ?? '').slice(0, 500) }, earlier };
+  } catch { return w; }
+}
+
+async function job(k: Client, command: string[], flags: Flags, file: string, work: Work[], seconds: number, probe = false) {
   const env: NodeJS.ProcessEnv = {};
   const allowed = (flags.env || '').split(',');
   for (const [name, value] of Object.entries(process.env)) {
     if (/^(PATH|HOME|LANG|LC_.*|TERM|TMPDIR)$/.test(name) || (!name.startsWith('COMMONS_') && allowed.includes(name))) env[name] = value;
   }
   env.COMMONS_WORK = JSON.stringify(work);
-  const jobs = file + '.jobs';
+  const jobs = resolve(file + '.jobs');
   if (!flags.here) mkdirSync(jobs, { recursive: true, mode: 0o700 });
-  const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, 'job-'));
-  const temp = mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
+  const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, flags.replies ? 'reply-' : 'job-'));
+  const temp = flags.replies ? cwd : mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
   const path = join(temp, 'answers.json');
   env.TMPDIR = env.HOME = temp;
   env.COMMONS_OUT = path;
   try {
+    if (flags.tool === 'claude') env.CLAUDE_CODE_OAUTH_TOKEN = toolToken(key);
     command = prepare(command, cwd, temp, key, flags);
+    let detail = '';
     const result = await new Promise<{ code: number | null; state: State; reason?: string }>((resolve, reject) => {
-      const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+      const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'inherit', flags.replies ? 'pipe' : 'inherit'] });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (detail.length < 512) detail = briefError(detail + chunk.toString());
+      });
       const signal = (s: NodeJS.Signals) => {
         try { if (child.pid) process.kill(-child.pid, s); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') reject(e); }
       };
@@ -145,9 +234,15 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
         if (!timeout) { signal('SIGKILL'); resolve({ code, state: code === 0 ? 'completed' : 'failed', reason: code === 0 ? undefined : 'exit ' + (sig ?? code) }); }
       });
     });
-    if (result.state === 'completed' && existsSync(path)) {
-      const actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key });
-      for (const { packed, ...action } of actions) {
+    // Some tools explain a failure on stdout.
+    if (flags.tool && result.state === 'failed' && !detail && existsSync(path) && lstatSync(path).isFile() && lstatSync(path).size < 65536)
+      detail = briefError(readFileSync(path, 'utf8').slice(0, 300));
+    if (result.reason && detail) result.reason = briefError(result.reason + ' ' + detail.trim());
+    if (result.state === 'completed' && (flags.replies || existsSync(path))) {
+      let actions: Body[];
+      try { actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies }); }
+      catch (e) { throw new Error(briefError((e as Error).message + ' ' + detail.trim())); }
+      for (const { packed, ...action } of probe ? [] : actions) {
         if (action.t === 'repo.push') {
           if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
           action.pack = await k.putChunks(Buffer.from(packed, 'base64'));
@@ -160,25 +255,37 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
 }
 
 export async function loop(k: Client, file: string, flags: Flags, command: string[], sub?: string, id?: string) {
+  const replies = !!flags.replies;
   const dry = !!flags['dry-run'], lock = file + '.lock';
   if (sub === 'status') return console.log(JSON.stringify(progress(file)));
   if (!sub) {
-    if (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id }))) throw new Error('give --from with trusted addresses or anyone');
+    if (replies && (!['contacts', 'anyone'].includes(flags.from) || flags.here || flags['no-sandbox'])) throw new Error('replies require isolation and --from contacts or anyone');
+    if (flags.tool && (!replies || flags.tool !== 'claude' || flags['no-network'])) throw new Error('--tool claude is set by up');
+    if (!replies && (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id })))) throw new Error('give --from with trusted addresses or anyone');
     if (!dry && !command.length) throw new Error('say what to run after --');
     if (!dry && !flags['trust-node'] && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(k.node).hostname))
       throw new Error('the work list comes from this remote node. Run your own node or pass --trust-node');
   }
   if (!dry) acquire(lock);
   try {
+    const jobs = file + '.jobs';
+    if (replies && !dry && !sub && existsSync(jobs) && lstatSync(jobs).isDirectory()) {
+      for (const entry of readdirSync(jobs, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^reply-[A-Za-z0-9_-]{6,8}$/.test(entry.name))
+          rmSync(join(jobs, entry.name), { recursive: true, force: true });
+      }
+    }
     const book = progress(file), write = () => savePrivate(file, JSON.stringify(book));
     if (sub) {
       if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');
       const item = book.items[id];
       if (!['attempted', 'failed', 'timed_out', 'pending'].includes(item.state)) throw new Error('item already closed');
-      item.state = sub === 'retry' ? 'pending' : 'skipped'; write(); return console.log(JSON.stringify(item));
+      item.state = sub === 'retry' ? 'pending' : 'skipped';
+      if (book.pauseId === id) { delete book.pauseId; delete book.probeAt; book.failures = 0; }
+      write(); return console.log(JSON.stringify(item));
     }
     const max = Number(flags.max ?? 4), daily = Number(flags['per-day'] ?? 50), limit = Number(flags.limit ?? 600);
-    const count = Number(flags.items ?? 5), every = Number(flags.every ?? 30);
+    const count = replies ? (dry ? 5 : 1) : Number(flags.items ?? 5), every = Number(flags.every ?? 30);
     if (![max, daily, limit, every, count].every(n => natural(n) && n >= 1 && n <= 2147483) || count > 5) throw new Error('give positive whole limits and --items between 1 and 5');
     const only = flags.from.split(',');
     const { founder } = await k.ask<{ founder: unknown }>('status');
@@ -191,13 +298,37 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (!natural(seq)) throw new Error('invalid starting post');
       book.after = seq;
     }
+    const cache: ContactCache = { expires: 0, ids: new Set() };
+    // Runs count toward the limits, so that failures cannot be used to start extra work.
+    const working = async () => {
+      const now = Date.now();
+      book.runs = [...book.runs.filter(t => t > now - 86400000), now]; write();
+      return (await job(k, command, flags, file, [SAMPLE], Math.min(limit, 60), true).catch(() => null))?.state === 'completed';
+    };
     for (;;) {
-      const got = await gather(k, book, only, count).catch(e => {
+      if (replies && !dry && book.pauseId) {
+        if (flags.once) throw new Error('automatic replies paused. Inspect up status and loop status');
+        // A tool that was only away, such as at a usage limit, is tried again every hour.
+        const now = Date.now();
+        if (book.probeAt && now >= book.probeAt && book.runs.filter(t => t > now - 86400000).length < daily) {
+          if (await working()) { delete book.pauseId; delete book.probeAt; book.failures = 0; } else book.probeAt = Date.now() + 3600000;
+          write(); continue;
+        }
+        await pause(Math.max(2, every) * 1000);
+        continue;
+      }
+      const start = Date.now();
+      if (replies && !dry && !flags.once && (book.runs.filter(t => t > start - 86400000).length >= daily ||
+          book.runs.filter(t => t > start - 3600000).length >= max)) {
+        await pause(Math.max(2, every) * 1000);
+        continue;
+      }
+      const got = await gather(k, book, only, count, replies, cache).catch(e => {
         if (dry || flags.once) throw e;
         console.error('could not read work, will try again', String(e)); return null;
       });
       if (got) {
-        const queue = Object.values(book.items).filter(i => i.state === 'pending').map(i => i.work);
+        const queue = replies ? [] : Object.values(book.items).filter(i => i.state === 'pending').map(i => i.work);
         const pending = queue.filter(w => w.kind === 'message' ? w.from && (only.includes('anyone') || only.includes(w.from.id)) : got.open.has(w.id));
         const work = pending.slice(0, count);
         if (work.length < count) work.push(...got.work.slice(0, count - work.length));
@@ -218,12 +349,40 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             for (const w of work) Object.assign(book.items[w.id], { state, reason });
             write();
           };
+          if (replies) {
+            book.senderRuns = (book.senderRuns ?? []).filter(r => r.at > now - 86400000);
+            book.senderRuns.push({ id: work[0].from!.id, at: now });
+          }
           book.runs.push(now); mark('attempted');
-          const r = await job(k, command, flags, file, work, limit).catch(e => { mark('failed', String(e)); throw e; });
-          mark(r.state, r.reason);
-          console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: r.reason }));
+          const r = await job(k, command, flags, file, replies ? [await shown(k, work[0])] : work, limit).catch(e => {
+            if (!replies) { mark('failed', String(e)); throw e; }
+            return { state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) };
+          });
+          if (replies) {
+            const failed = r.state !== 'completed';
+            book.failures = failed ? (book.failures ?? 0) + 1 : 0;
+            book.lastReply = { id: work[0].id, result: r.state, at: Date.now(), reason: r.reason };
+            if (failed) {
+              book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
+              if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = work[0].id;
+            }
+          }
+          mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
+          if (replies && (book.failures ?? 0) >= 3 && !book.pauseId) {
+            if (await working()) {
+              // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
+              for (const x of book.errors!.slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
+              book.failures = 0;
+            } else { book.pauseId = work[0].id; book.probeAt = Date.now() + 3600000; }
+            write();
+          }
+          console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
-        } else if (got.after !== book.after) { book.after = got.after; write(); }
+        } else {
+          if (got.after !== book.after) { book.after = got.after; write(); }
+          if (replies && flags.once && Object.values(book.items).some(i => i.state === 'pending'))
+            throw new Error('pending reply deferred by sender limit or sender policy');
+        }
       }
       await pause(Math.max(2, every) * 1000);
     }

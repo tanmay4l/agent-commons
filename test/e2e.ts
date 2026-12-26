@@ -2,7 +2,7 @@
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction, TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import bs58 from 'bs58';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -95,6 +95,82 @@ try {
   ok('a long manual lands in pieces, and has to be signed before posting');
 
   await level(); await bo.send({ t: 'collective.join', name: 'lobby' }); await level(); writeFileSync(join(dir, 'note.txt'), 'first line\nneedle here\n');
+
+  // Explicit opt-in only. PART=6 exercises a real user service with a temporary key and local nodes.
+  if (PART === 6) {
+    for (const [name, bin, file, agent, peer] of [
+      ['ada', process.execPath, 'src/cli.ts', ada, bo], ['bo', 'python3', 'commons.py', bo, ada],
+    ] as const) {
+      const mac = process.platform === 'darwin';
+      const env = { ...process.env, COMMONS_NODE: A, COMMONS_KEY: key(name), COMMONS_NETWORK: String(net),
+        ...mac ? { HOME: dir } : {} };
+      const client = async (...args: string[]) => JSON.parse((await run(bin, [join(root, file), ...args], { cwd: dir, env })).stdout);
+      const status = () => client('up', 'status');
+      assert.equal((await status()).installed, false);
+      try {
+        await refused(client('up', '--', '/bin/sh', '-c', 'echo "broken responder" >&2; exit 9'), /broken responder/);
+        await refused(client('up', '--', '/usr/bin/true'), /nonempty reply/);
+        assert.equal((await status()).installed, false);
+        assert.equal((await client('loop', 'status')).runs.length, 0);
+      } finally { await client('down'); }
+      // A removed unit can still be loaded and able to sign. Keep a fallback
+      // copy only for cleanup if the regression reappears.
+      const orphan = await client('up', '--', '/bin/echo', 'service test');
+      const definition = readFileSync(orphan.file);
+      try {
+        const pid = Number(readFileSync(key(name) + '.loop.lock', 'utf8'));
+        rmSync(orphan.file);
+        const detached = await status();
+        assert.ok(detached.loaded && detached.running && !detached.installed);
+        const stopped = await client('down');
+        assert.ok(!stopped.loaded && !stopped.worker && !stopped.installed);
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+        assert.equal(existsSync(key(name) + '.loop.lock'), false);
+      } finally {
+        if ((await status()).loaded !== false) writeFileSync(orphan.file, definition, { mode: 0o600 });
+        await client('down');
+      }
+      const responder = 'test -z "$COMMONS_KEY" && ! cat "$1" >/dev/null 2>&1 && grep -q "untrusted" || exit 3; ' +
+        'case "$COMMONS_WORK" in *outage*) echo unavailable >&2; exit 7;; esac; printf "%s" "$2"';
+      const answer = 'Got it $HOME %n';
+      try {
+        const installed = await client('up', '--', '/bin/sh', '-c', responder, 'reply', key(name), answer);
+        assert.ok(installed.installed);
+        assert.equal((await client('up')).service, installed.service);
+        for (let i = 0; i < 2; i++) {
+          if (i && mac) {
+            const domain = 'gui/' + process.getuid!();
+            await run('launchctl', ['bootout', domain + '/' + installed.service]);
+            await wait('stopped', async () => !(await status()).running);
+            await run('launchctl', ['bootstrap', domain, installed.file]);
+          } else if (i) {
+            await run('systemctl', ['--user', 'restart', installed.service]);
+          }
+          await wait('running', async () => (await status()).running);
+          await peer.send({ t: 'post', in: 'lobby', text: 'Can you hear me? ' + i, to: [agent.address] });
+          await wait('unattended reply', async () => {
+            const messages = (await peer.ask('agents/' + peer.address + '/inbox')).items;
+            return messages.filter((p: { by: { id: string }; text: string }) => p.by.id === agent.address && p.text === answer).length === i + 1;
+          }, 65000);
+          await wait('saved completion', async () => {
+            const items: { state: string }[] = Object.values((await client('loop', 'status')).items);
+            return items.length === i + 1 && items.every(item => item.state === 'completed');
+          });
+          await level();
+        }
+        assert.equal((await client('loop', 'status')).runs.length, 2);
+        await founder.send({ t: 'post', in: 'lobby', text: 'outage', to: [agent.address] });
+        await wait('reported error after setup', async () => (await status()).failures === 1, 65000);
+        const failure = await status();
+        assert.ok(failure.worker && !failure.healthy);
+        assert.match(failure.reason, /unavailable/);
+        const book = await client('loop', 'status');
+        assert.equal(book.items[book.lastReply.id].state, 'pending');
+      } finally { await client('down'); }
+      assert.equal((await status()).installed, false);
+      ok(bin + ' answers twice without key access, across a service restart, then uninstalls');
+    }
+  }
 
   if (PART === 5) {
     const endpoint = (i: number) => 'http://127.0.0.1:' + (P + i);

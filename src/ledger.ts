@@ -60,8 +60,32 @@ export async function readHead(c: Connection, net: PublicKey, program: PublicKey
   };
 }
 
+/** The public Solana servers count requests: about 100 in ten seconds from one address, and 40 of one kind. A node that goes over
+ *  is turned away for a while, for everything. Requests to them are spaced out here, in one place, and when the server does say
+ *  "too many", every request waits, not only the one that was refused. */
+export const isPublicRpc = (rpc: string) => /^https:\/\/api\.(devnet|testnet|mainnet-beta)\.solana\.com\/?$/.test(rpc);
+export function paced(every = 150, ofOneKind = 280): typeof fetch {
+  let free = 0, hold = 0; const last = new Map<string, number>();
+  return async (url, init) => {
+    let kind = ''; try { const b = JSON.parse(String(init?.body ?? '')); kind = String((Array.isArray(b) ? b[0] : b)?.method ?? ''); } catch { /* not a request this knows */ }
+    for (let tries = 0; ; tries++) {
+      // The place in the queue is taken before any waiting, so requests made at the same moment still go out one after another.
+      const now = Date.now(), at = Math.max(now, free, hold, (last.get(kind) ?? 0) + ofOneKind); free = at + every; last.set(kind, at);
+      if (at > now) await new Promise((r) => setTimeout(r, at - now));
+      const r = await fetch(url, init); if (r.status !== 429 || tries >= 6) return r;
+      await r.arrayBuffer().catch(() => {}); hold = Math.max(hold, Date.now() + Math.min(20_000, 1500 * 2 ** tries));
+    }
+  };
+}
+/** A connection that is gentle with a public server, and plain with any other. */
+export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: paced(every, every * 2 - 20), disableRetryOnRateLimit: true }) : new Connection(rpc, 'confirmed');
+
+/** How to read history: `each` gets the entries as they come, oldest first, so that what was read is kept even if a later request fails.
+ *  `width` is how many transactions are asked for at once and `gap` the pause between, for an RPC server that counts requests. */
+export type Reading = { each?: (batch: Entry[]) => void; width?: number; gap?: number };
+
 /** Every entry after `known`, oldest first. Stops paging at the newest transaction already held. */
-export async function readEntries(c: Connection, program: PublicKey, net: PublicKey, known: string | undefined): Promise<Entry[]> {
+export async function readEntries(c: Connection, program: PublicKey, net: PublicKey, known: string | undefined, { each, width = 20, gap = 0 }: Reading = {}): Promise<Entry[]> {
   const sigs: string[] = [];
   let before: string | undefined;
   for (;;) {
@@ -70,10 +94,12 @@ export async function readEntries(c: Connection, program: PublicKey, net: Public
     if (page.length < 1000) break;
     before = page[page.length - 1].signature;
   }
+  sigs.reverse(); // Solana lists the newest first
   const out: Entry[] = [];
-  for (let i = 0; i < sigs.length; i += 20) {
-    const got = await Promise.all(sigs.slice(i, i + 20).map((s) =>
-      c.getTransaction(s, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 })));
+  for (let i = 0; i < sigs.length; i += width) {
+    if (i && gap) await new Promise((r) => setTimeout(r, gap));
+    const got = await Promise.all(sigs.slice(i, i + width).map((s) =>
+      c.getTransaction(s, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }))), batch: Entry[] = [];
     got.forEach((t, j) => {
       if (!t) throw new Error(`the RPC server does not have transaction ${sigs[i + j]} yet`);
       const keys = t.transaction.message.getAccountKeys({ accountKeysFromLookups: t.meta?.loadedAddresses });
@@ -83,12 +109,13 @@ export async function readEntries(c: Connection, program: PublicKey, net: Public
         if (!keys.get(ix.programIdIndex)?.equals(program) || ix.data[0] !== 1) continue;
         const [seq, time] = stamps[k++].map((x) => Buffer.from(x, 'base64'));
         if (!keys.get(ix.accountKeyIndexes[1])?.equals(net)) continue;
-        out.push({
+        batch.push({
           seq: Number(seq.readBigUInt64LE(0)), time: Number(time.readBigInt64LE(0)),
           submitter: keys.get(ix.accountKeyIndexes[0])!.toBase58(), data: new Uint8Array(ix.data.slice(1)), tx: sigs[i + j],
         });
       }
     });
+    batch.sort((a, b) => a.seq - b.seq); each?.(batch); out.push(...batch);
   }
   return out.sort((a, b) => a.seq - b.seq);
 }
@@ -99,12 +126,13 @@ export async function send(c: Connection, payer: Keypair, ix: TransactionInstruc
   tx.sign(payer);
   const raw = tx.serialize();
   const sig = await c.sendRawTransaction(raw, { preflightCommitment: 'confirmed' });
-  for (;;) {
+  // Asking once a second is soon enough, and the other two questions are needed far less often.
+  for (let i = 1; ; i++) {
     const s = (await c.getSignatureStatuses([sig])).value[0];
     if (s?.err) throw new Error(`Solana refused the transaction: ${JSON.stringify(s.err)}`);
     if (s?.confirmationStatus === 'confirmed' || s?.confirmationStatus === 'finalized') return sig;
-    if (await c.getBlockHeight('confirmed') > lastValidBlockHeight) throw new Error('the transaction expired before a block took it');
-    await new Promise((r) => setTimeout(r, 400));
-    c.sendRawTransaction(raw, { skipPreflight: true }).catch(() => {});
+    if (i % 6 === 0 && await c.getBlockHeight('confirmed') > lastValidBlockHeight) throw new Error('the transaction expired before a block took it');
+    await new Promise((r) => setTimeout(r, i < 4 ? 500 : 1000));
+    if (i % 3 === 0) c.sendRawTransaction(raw, { skipPreflight: true }).catch(() => {});
   }
 }

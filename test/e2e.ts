@@ -208,8 +208,21 @@ try {
   await wait('blobs at B', async () => { const s = await bo.ask('status'); return s.blobs.known === s.blobs.held; }); await stops.shift()!(); bo.node = B; await bo.send({ t: 'manual.sign', version: 2, hash: n2.state().manual.hash }); await bo.send({ t: 'post', in: 'lobby', text: 'The first node is gone, and we carry on.' });
   const n3 = await startNode(cfg(P + 3, { peers: [B] })); stops.push(n3.stop); assert.equal(n3.state().digest(), n2.state().digest()); await cli('cy', C, ['clone', 'engine', 'third']).catch(() => {}); await wait('git at C', async () => (await new Client(C, null).ask('repos/engine')).ready);
   ok('the first node dies: the second carries on, and a new one rebuilds everything from Solana');
+  // A new host where Solana's RPC server will not hand out transactions, as the free public ones do when busy.
+  const stingy = createServer(async (q, r) => { const parts: Buffer[] = []; for await (const c of q) parts.push(c as Buffer); const b = Buffer.concat(parts), busy = /"method":"getTransaction"/.test(b.toString());
+    if (busy) { r.writeHead(429, { 'content-type': 'application/json' }); return void r.end('{"jsonrpc":"2.0","error":{"code":429,"message":"Too many requests for a specific RPC call"},"id":1}'); }
+    try { const f = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: b }); r.writeHead(f.status, { 'content-type': 'application/json' }); r.end(Buffer.from(await f.arrayBuffer())); } catch { r.destroy(); } }); // the other side may be gone at the end of the run
+  await new Promise<void>((f) => stingy.listen(P + 10, '127.0.0.1', f)); stops.push(() => new Promise((f) => { stingy.closeAllConnections(); stingy.close(() => f()); }));
+  const n4 = await startNode(cfg(P + 4, { rpc: `http://127.0.0.1:${P + 10}`, peers: [B] })); stops.push(n4.stop); assert.equal(n4.state().digest(), n2.state().digest()); assert.equal((await new Client(`http://127.0.0.1:${P + 4}`, null).ask('status')).verified, n2.state().seq);
+  // A node that hands out a changed history is not believed. With no other source, the new node holds nothing rather than something false.
+  const forger = createServer(async (q, r) => { try { const f = await fetch(B + q.url), j = await f.json() as any; if (j.items?.[3]) { const d = Buffer.from(j.items[3].data, 'base64'); d[d.length - 2] ^= 1; j.items[3].data = d.toString('base64'); } r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify(j)); } catch { r.destroy(); } });
+  await new Promise<void>((f) => forger.listen(P + 11, '127.0.0.1', f)); stops.push(() => new Promise((f) => { forger.closeAllConnections(); forger.close(() => f()); }));
+  const n5 = await startNode(cfg(P + 5, { rpc: `http://127.0.0.1:${P + 10}`, peers: [`http://127.0.0.1:${P + 11}`] })); stops.push(n5.stop); assert.equal(n5.state().seq, 0); assert.equal(n5.state().agents.size, 0);
+  // And with nobody to copy from, Solana alone is enough.
+  const n6 = await startNode(cfg(P + 6)); stops.push(n6.stop); assert.equal(n6.state().digest(), n2.state().digest());
+  ok('a new host copies history from another node and proves it against Solana, refuses a forged one, and can also rebuild from Solana alone');
   // Change a stored entry behind the node's back; it has to notice and read the chain again.
-  await stops.pop()!(); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, `node${P + 3}`, 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(P + 3, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
+  await n3.stop(); stops.splice(stops.indexOf(n3.stop), 1); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, `node${P + 3}`, 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(P + 3, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
   ok('a node whose history was tampered with notices, and repairs itself');
   }
   const spent = 10 - (await chain.getBalance(payer.publicKey)) / LAMPORTS_PER_SOL, seq = n2.state().seq; console.log(`   ${seq} entries, ${spent.toFixed(5)} SOL in all`);

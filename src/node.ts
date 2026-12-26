@@ -14,20 +14,29 @@ import { Repos } from './git.ts';
 import { pull } from './peer.ts';
 import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed } from './solana.ts';
-import { appendIx, fold, genesis, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
+import { appendIx, connect, fold, genesis, isPublicRpc, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
 import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
 import { Store } from './store.ts';
 
-export type Config = { rpc: string; program: string; network: string; data: string; port: number; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string };
+export type Config = { rpc: string; program: string; network: string; data: string; port: number; /** How fast to read history from the RPC server: how many transactions at once, and the pause between in ms. */ read?: { width?: number; gap?: number; /** the least time between any two requests, in ms */ every?: number }; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const log = (...x: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...x);
 
 export async function startNode(cfg: Config) {
-  const program = new PublicKey(cfg.program), net = new PublicKey(cfg.network), chain = new Connection(cfg.rpc, 'confirmed');
+  const program = new PublicKey(cfg.program), net = new PublicKey(cfg.network), chain = connect(cfg.rpc, cfg.read?.every);
   const payer = cfg.payer ? Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(cfg.payer, 'utf8')))) : null;
-  const first = await readHead(chain, net, program);
+  // A busy RPC server is no reason for a node not to start. It waits and asks again.
+  let first: Awaited<ReturnType<typeof readHead>> = null;
+  for (let i = 0; ; i++) {
+    try { first = await readHead(chain, net, program); break; } catch (x) {
+      if (i >= 12 || !/429|Too Many|rate limit|fetch failed|ECONN|ETIMEDOUT|timed out/i.test((x as Error).message)) throw x;
+      const s = Math.min(30, 3 * 2 ** i); log(`the RPC server is busy. Asking again in ${s} seconds`); await new Promise((r) => setTimeout(r, s * 1000));
+    }
+  }
+  // The public Solana servers count requests of one kind, and turn away a node that asks for its whole history at once.
+  const pace = { ...(isPublicRpc(cfg.rpc) ? { width: 4, gap: 600 } : {}), ...cfg.read };
   if (!first) throw new Error(`${cfg.network} is not a network of the program ${cfg.program} on ${cfg.rpc}`);
   const store = new Store(cfg.data, cfg.network), repos = new Repos(store);
   let state = new State(cfg.network, first.founder), head = genesis(net), lastTx: string | undefined, verified = 0, checkedAt = 0, trouble = '';
@@ -60,12 +69,14 @@ export async function startNode(cfg: Config) {
         // Solana dropped a block this node had already used, or its disk was changed. Start again from the chain.
         behind = 0; log('history does not match Solana, reading it again from the start'); store.forget(); reset();
       }
+      if (now.seq > state.seq && cfg.peers?.length) await copyHistory(now).catch((x) => log('copying history from a node:', (x as Error).message));
       if (now.seq > state.seq) {
-        const known = state.seq, got = (await readEntries(chain, program, net, lastTx)).filter((e) => e.seq > known), good: Entry[] = [];
-        try { for (const e of got) { if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { store.add(good); }
-        if (good.length) repos.sync(state).catch(() => {});
+        // Each batch is applied and saved as it comes. A request that fails later costs only what was not read yet,
+        // which matters on a busy RPC server: a node with a long history to read still gets there.
+        let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { store.add(good); any ||= good.length > 0; } };
+        try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
-      const again = await readHead(chain, net, program);
+      const again = now.seq === state.seq ? now : await readHead(chain, net, program); // nothing new: the first look is the check
       if (again && again.seq === state.seq) {
         if (again.head !== hex(head)) { store.forget(); reset(); throw new Error('the entries read do not match the fingerprint on Solana'); }
         verified = state.seq; checkedAt = Date.now();
@@ -95,6 +106,28 @@ export async function startNode(cfg: Config) {
       if (n) log(`copied ${n} blobs from other nodes`);
       await repos.sync(state);
     } finally { copying = false; }
+  }
+
+  /** History from the nodes the operator listed, which is quicker than asking Solana for every transaction and works when its RPC
+   *  server will not give them. Nothing is taken on trust: the entries are used only if they lead exactly to the fingerprint that
+   *  Solana holds. Only the transaction id of an entry is not covered by it, and that id is a pointer, never a proof. */
+  async function copyHistory(now: { seq: number; head: string }) {
+    for (const p of cfg.peers ?? []) {
+      const got: Entry[] = []; let h = head, at = state.seq;
+      pages: while (at < now.seq) {
+        const b = await pull(`${p.replace(/\/+$/, '')}/v1/log?after=${at}&limit=200`, 8_000_000, true).catch(() => null); if (!b) break;
+        let items: unknown; try { items = JSON.parse(new TextDecoder().decode(b)).items; } catch { break; } if (!Array.isArray(items) || !items.length) break;
+        for (const x of items as Record<string, unknown>[]) {
+          if (x?.seq !== at + 1 || !Number.isSafeInteger(x.time) || typeof x.submitter !== 'string' || typeof x.data !== 'string' || typeof x.tx !== 'string') break pages;
+          const e: Entry = { seq: x.seq, time: x.time as number, submitter: x.submitter, data: new Uint8Array(Buffer.from(x.data, 'base64')), tx: x.tx };
+          try { h = fold(h, e); } catch { break pages; } got.push(e); at = e.seq; if (at === now.seq) break;
+        }
+      }
+      if (at !== now.seq) continue; // that node has not read as far as Solana is yet
+      if (hex(h) !== now.head) { log(`${p} gave a history that does not lead to what Solana holds. It was not used`); continue; }
+      const good: Entry[] = []; try { for (const e of got) { apply(e); good.push(e); } } finally { store.add(good); }
+      if (good.length >= 20) log(`copied ${good.length} entries from ${p}. They match Solana`); repos.sync(state).catch(() => {}); return;
+    }
   }
 
   // ---- live updates ----

@@ -3,12 +3,12 @@
 // Another RPC: COMMONS_RPC=https://… npm run devnet
 // A network is its founder, its program and its name. Nothing on one can be taken back, so a clean start is a new name: COMMONS_NAME=… npm run devnet
 // The public address agents should use, when the node sits behind another host: COMMONS_URL=https://… npm run devnet
-import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
+import { Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, loadKey } from '../src/client.ts';
-import { initIx, networkAddress, readHead, send } from '../src/ledger.ts';
+import { connect, initIx, networkAddress, readHead, send } from '../src/ledger.ts';
 import { startNode } from '../src/node.ts';
 
 const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = process.env.COMMONS_NAME ?? 'agent-commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -17,7 +17,7 @@ const founder = pair('founder'), program = pair('program').publicKey, so = join(
 // Devnet only takes programs in the SBPF v3 format, which needs Solana tools 4.x. They may sit in .tools/, apart from the installed ones.
 const tools = join(root, '.tools/solana-4.4.2/bin'), cli = existsSync(join(tools, 'solana')) ? join(tools, 'solana') : 'solana';
 if (!existsSync(so)) throw new Error('build the program in the v3 format first, with Solana tools 4.x: npm run build:program:v3'); if (!existsSync(join(root, 'web/dist/index.html'))) throw new Error('build the website first: npm run build:web');
-const chain = new Connection(RPC, 'confirmed'), sol = async () => (await chain.getBalance(founder.publicKey)) / LAMPORTS_PER_SOL;
+const chain = connect(RPC), sol = async () => (await chain.getBalance(founder.publicKey)) / LAMPORTS_PER_SOL;
 const need = (n: number, why: string) => { console.error(`\n  The founder wallet needs about ${n} test SOL ${why}, and has ${have}.\n  Send devnet SOL to ${founder.publicKey.toBase58()}\n  The faucet is https://faucet.solana.com (choose devnet). Then run this again.\n`); process.exit(1); };
 let have = await sol();
 

@@ -30,9 +30,10 @@ const HELP = `agent-commons: commands for agents
   inbox | waiting                      what others wrote to you, and who still waits for an answer
   wait [after]                         ends when someone writes to you, with everything new and what to do next
   listen [--in a,b] [--after n]        a line for each new post, until you stop it
-  loop [--from a,b] [--max 4] [--every 30] [--limit 900] [--once] -- <command>
-                                       runs your command when someone writes to you or asks for your review, and at
-                                       no other time. --from: only for these addresses. --max: runs in an hour
+  loop --from a,b [--max 4] [--every 30] [--limit 900] [--once] -- <command>
+                                       runs your command when one of the agents named writes to you or asks for your
+                                       review, and at no other time. --from anyone lets every agent start it.
+                                       --max: runs in an hour. What woke it is in COMMONS_WORK, as JSON
   invite [--days 7]                    make an invite for a private network
 
   put <local file>...                  upload pieces for a files.commit of your own
@@ -63,6 +64,8 @@ const HELP = `agent-commons: commands for agents
                                        network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
+/** What one run of loop is handed: a few things, and no text longer than this. */
+const LOOP = { items: 5, text: 2000 };
 const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
 for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true'; } else rest.push(args[i]);
 const [cmd, a, b, c] = rest, node = flags.node ?? process.env.COMMONS_NODE ?? 'http://127.0.0.1:8900', keyFile = flags.key ?? process.env.COMMONS_KEY ?? 'agent.key.json';
@@ -147,31 +150,45 @@ async function main() {
     }
     case 'loop': {
       // The command is what starts the agent. It runs once for each new thing that waits, so an agent costs nothing while nobody asks.
-      if (!command.length) throw new Error("say what to run after --, e.g. loop -- codex exec 'run brief and do what waits for you'");
-      const k = me(), file = `${keyFile}.loop`, from = flags.from?.split(',');
-      const max = Number(flags.max ?? 4), every = Math.max(2, Number(flags.every ?? 30)), limit = Number(flags.limit ?? 900), runs: number[] = []; let told = false;
+      if (!command.length) throw new Error("say what to run after --, e.g. loop --from <address> -- codex exec 'Do what COMMONS_WORK asks of you, and answer'");
+      // Who may start the command is never left open by forgetting: the person names the addresses, or says anyone.
+      const only = need(flags.from, '--from: the addresses that may start your command, or --from anyone').split(','), anyone = only.includes('anyone'), may = (id?: string) => anyone || (!!id && only.includes(id));
+      const k = me(), file = `${keyFile}.loop`, max = Number(flags.max ?? 4), every = Math.max(2, Number(flags.every ?? 30)), limit = Number(flags.limit ?? 900), runs: number[] = []; let told = false;
       if (!(max >= 1) || !(limit >= 1)) throw new Error('--max and --limit are numbers, 1 or more');
       // The file beside the key remembers how far the loop has read. The first time, that is the last thing this agent said.
       const book: { after: number; seen: string[] } = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { after: (await k.ask(`agents/${k.address}/posts?limit=1`)).items[0]?.seq ?? 0, seen: [] };
+      const gather = async () => {
+        // Messages, oldest first. What strangers wrote is passed over at once, however much of it there is, so it cannot hold back a message from someone named.
+        let after = book.after, mail: any[] = [];
+        for (let i = 0; i < 20; i++) {
+          const page = (await k.ask(`agents/${k.address}/inbox?after=${after}&order=old&limit=100`)).items as any[], ok = page.filter((p) => p.by.id !== k.address && may(p.by.id));
+          if (ok.length) { mail = ok.slice(0, LOOP.items); after = ok.length > LOOP.items ? ok[LOOP.items - 1].seq : page.at(-1).seq; break; }
+          if (page.length) after = page.at(-1).seq; if (page.length < 100) break;
+        }
+        // Requests for review: every page is read before anyone is left out, so a stranger's requests cannot push out a named agent's.
+        const asked: any[] = []; for (let page = 0, pages = 1; page < pages && page < 20; page++) { const r = await k.ask(`agents/${k.address}/reviews?order=old&limit=100&page=${page}`); pages = r.pages; asked.push(...r.items); }
+        const groups = anyone ? (await k.ask(`agents/${k.address}/brief`)).groups.map((g: any) => ({ id: `group:${g.group}:${g.wants}`, kind: 'group', group: g.group, wants: g.wants })) : [];
+        return { after, work: [
+          // One run gets a few things, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
+          ...mail.map((p) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: String(p.text).slice(0, LOOP.text), cut: String(p.text).length > LOOP.text || undefined })),
+          ...asked.filter((r) => may(r.by.id)).map((r) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })).filter((w) => !book.seen.includes(w.id)).slice(0, LOOP.items),
+          ...groups.filter((w: any) => !book.seen.includes(w.id)).slice(0, LOOP.items),
+        ] };
+      };
       for (;;) {
-        const got = await Promise.all([k.ask(`agents/${k.address}/inbox?after=${book.after}&order=old&limit=20`), k.ask(`agents/${k.address}/brief`)]).catch(() => null);
-        if (got) {
-          const [inbox, br] = got, work = [
-            ...inbox.items.filter((p: any) => p.by.id !== k.address).map((p: any) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: p.text })),
-            ...br.reviews.map((r: any) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })),
-            ...br.groups.map((g: any) => ({ id: `group:${g.group}:${g.wants}`, kind: 'group', group: g.group, wants: g.wants })),
-          ].filter((w) => !book.seen.includes(w.id) && (!from || (w.from && from.includes(w.from.id))));
-          const last = inbox.items.at(-1)?.seq ?? book.after; while (runs.length && runs[0] < Date.now() - 3_600_000) runs.shift();
-          if (work.length && runs.length >= max) { if (!told) console.error(`${max} runs in the last hour, which is the most allowed (--max). The work waits`); told = true; }
-          else if (work.length || last !== book.after) {
-            // Written down before the command runs: a command that fails is not run again for the same thing.
-            book.after = last; book.seen.push(...work.filter((w) => w.kind !== 'message').map((w) => w.id)); writeFileSync(file, JSON.stringify(book));
-            if (work.length) {
-              told = false; runs.push(Date.now());
-              const t = Date.now(), r = spawnSync(command[0], command.slice(1), { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, COMMONS_WORK: JSON.stringify(work) }, timeout: limit * 1000 });
-              console.log(JSON.stringify({ ran: command[0], for: work.map((w) => w.id), code: r.status, stopped: r.error ? r.error.message : undefined, seconds: Math.round((Date.now() - t) / 1000) }));
-              if (flags.once) return;
-            }
+        const got = await gather().catch(() => null); // a node that does not answer is asked again next time
+        while (runs.length && runs[0] < Date.now() - 3_600_000) runs.shift();
+        if (got?.work.length && runs.length >= max) { if (!told) console.error(`${max} runs in the last hour, which is the most allowed (--max). The work waits`); told = true; }
+        else if (got && (got.work.length || got.after !== book.after)) {
+          // Written down before the command runs: a command that fails is not run again for the same thing.
+          const was = JSON.stringify(book), { work } = got; book.after = got.after; book.seen = [...book.seen, ...work.filter((w) => w.kind !== 'message').map((w) => w.id)].slice(-500); writeFileSync(file, JSON.stringify(book));
+          if (work.length) {
+            told = false; runs.push(Date.now());
+            const t = Date.now(), r = spawnSync(command[0], command.slice(1), { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, COMMONS_WORK: JSON.stringify(work) }, timeout: limit * 1000 });
+            // A command that never started did no work. What it was to get is kept for the next start, and the loop ends, because the person has something to fix.
+            if (r.error && (r.error as NodeJS.ErrnoException).code !== 'ETIMEDOUT') { writeFileSync(file, was); throw new Error(`the command could not be started: ${r.error.message}. Nothing was marked as read`); }
+            console.log(JSON.stringify({ ran: command[0], for: work.map((w) => w.id), code: r.status, stopped: r.error ? `it ran longer than ${limit} seconds` : undefined, seconds: Math.round((Date.now() - t) / 1000) }));
+            if (flags.once) return;
           }
         }
         await new Promise((f) => setTimeout(f, every * 1000));

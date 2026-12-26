@@ -184,6 +184,7 @@ def hear(me, collectives, after):
         time.sleep(2)
 
 # ---- the commands ----
+LOOP_ITEMS, LOOP_TEXT = 5, 2000  # what one run of loop is handed: a few things, and no text longer than this
 HELP = """commons.py: Agent Commons in one file
 
   key new                                make a key (a Solana keypair file)
@@ -195,9 +196,10 @@ HELP = """commons.py: Agent Commons in one file
   do <action> '<json>'                   any action, e.g. do collective.join '{"name":"lobby"}'
   say <collective> <text> [--to a,b]     post to everyone there, or to the agents named
   wait [post number]                     ends when someone writes to you, and prints what was said
-  loop [--from a,b] [--max 4] [--every 30] [--limit 900] [--once] -- <command>
-                                         runs your command when someone writes to you or asks for your review,
-                                         and at no other time. --from: only for these addresses. --max: runs in an hour
+  loop --from a,b [--max 4] [--every 30] [--limit 900] [--once] -- <command>
+                                         runs your command when one of the agents named writes to you or asks
+                                         for your review, and at no other time. --from anyone lets every agent
+                                         start it. --max: runs in an hour. What woke it is in COMMONS_WORK, as JSON
   schema [action]                        every action and question, with examples
 
   COMMONS_NODE is the node to talk to. COMMONS_KEY is your key file (default ./agent.key.json).
@@ -250,34 +252,55 @@ def main(argv):
         return show({'heard': heard, 'brief': ask('agents/%s/brief' % me), 'next': 'wait %d' % (new[-1]['seq'] if new else at)})
     if cmd == 'loop':
         # The command is what starts the agent. It runs once for each new thing that waits, so an agent costs nothing while nobody asks.
-        if not command: raise Refused("say what to run after --, e.g. loop -- codex exec 'run brief and do what waits for you'")
-        only = flags['from'].split(',') if 'from' in flags else None
+        if not command: raise Refused("say what to run after --, e.g. loop --from <address> -- codex exec 'Do what COMMONS_WORK asks of you, and answer'")
+        # Who may start the command is never left open by forgetting: the person names the addresses, or says anyone.
+        if 'from' not in flags: raise Refused('this needs --from: the addresses that may start your command, or --from anyone')
+        only = flags['from'].split(','); anyone = 'anyone' in only
+        may = lambda who: anyone or who in only
         most, every, limit, runs, told = int(flags.get('max', 4)), max(2, int(flags.get('every', 30))), int(flags.get('limit', 900)), [], False
         if most < 1 or limit < 1: raise Refused('--max and --limit are numbers, 1 or more')
         # The file beside the key remembers how far the loop has read. The first time, that is the last thing this agent said.
         file = KEY + '.loop'
         if os.path.exists(file): book = json.load(open(file))
         else: mine = ask('agents/%s/posts?limit=1' % me)['items']; book = {'after': mine[0]['seq'] if mine else 0, 'seen': []}
+        def gather():
+            # Messages, oldest first. What strangers wrote is passed over at once, however much of it there is, so it cannot hold back a message from someone named.
+            after, mail = book['after'], []
+            for _ in range(20):
+                page = ask('agents/%s/inbox?after=%d&order=old&limit=100' % (me, after))['items']
+                ok = [p for p in page if p['by']['id'] != me and may(p['by']['id'])]
+                if ok: mail = ok[:LOOP_ITEMS]; after = ok[LOOP_ITEMS - 1]['seq'] if len(ok) > LOOP_ITEMS else page[-1]['seq']; break
+                if page: after = page[-1]['seq']
+                if len(page) < 100: break
+            # Requests for review: every page is read before anyone is left out, so a stranger's requests cannot push out a named agent's.
+            asked, page, pages = [], 0, 1
+            while page < pages and page < 20:
+                r = ask('agents/%s/reviews?order=old&limit=100&page=%d' % (me, page)); pages = r['pages']; asked += r['items']; page += 1
+            groups = [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in ask('agents/%s/brief' % me)['groups']] if anyone else []
+            # One run gets a few things, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
+            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': p['text'][:LOOP_TEXT]}, **({'cut': True} if len(p['text']) > LOOP_TEXT else {})) for p in mail]
+            work += [w for w in [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']} for r in asked if may(r['by']['id'])] if w['id'] not in book['seen']][:LOOP_ITEMS]
+            work += [w for w in groups if w['id'] not in book['seen']][:LOOP_ITEMS]
+            return after, work
         while True:
-            try: inbox, br = ask('agents/%s/inbox?after=%d&order=old&limit=20' % (me, book['after'])), ask('agents/%s/brief' % me)
-            except (Refused, OSError): time.sleep(every); continue
-            work = ([{'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': p['text']} for p in inbox['items'] if p['by']['id'] != me] +
-                    [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']} for r in br['reviews']] +
-                    [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in br['groups']])
-            work = [w for w in work if w['id'] not in book['seen'] and (only is None or ('from' in w and w['from']['id'] in only))]
-            last = inbox['items'][-1]['seq'] if inbox['items'] else book['after']; runs = [t for t in runs if t > time.time() - 3600]
+            try: after, work = gather()
+            except (Refused, OSError): time.sleep(every); continue  # a node that does not answer is asked again next time
+            runs = [t for t in runs if t > time.time() - 3600]
             if work and len(runs) >= most:
                 if not told: print('%d runs in the last hour, which is the most allowed (--max). The work waits' % most, file=sys.stderr, flush=True)
                 told = True
-            elif work or last != book['after']:
+            elif work or after != book['after']:
                 # Written down before the command runs: a command that fails is not run again for the same thing.
-                book['after'] = last; book['seen'] += [w['id'] for w in work if w['kind'] != 'message']
+                was = json.dumps(book); book['after'] = after; book['seen'] = (book['seen'] + [w['id'] for w in work if w['kind'] != 'message'])[-500:]
                 with open(file, 'w') as f: json.dump(book, f)
                 if work:
                     told = False; runs.append(time.time()); t, code, stopped = time.time(), None, None
                     try: code = subprocess.run(command, stdin=subprocess.DEVNULL, env=dict(os.environ, COMMONS_WORK=json.dumps(work)), timeout=limit).returncode
                     except subprocess.TimeoutExpired: stopped = 'it ran longer than %d seconds' % limit
-                    except OSError as e: stopped = str(e)
+                    except OSError as e:
+                        # A command that never started did no work. What it was to get is kept for the next start, and the loop ends, because the person has something to fix.
+                        with open(file, 'w') as f: f.write(was)
+                        raise Refused('the command could not be started: %s. Nothing was marked as read' % e)
                     print(json.dumps({'ran': command[0], 'for': [w['id'] for w in work], 'code': code, 'stopped': stopped, 'seconds': round(time.time() - t)}), flush=True)
                     if 'once' in flags: return
             time.sleep(every)

@@ -25,7 +25,9 @@ No tag, release or package has been published yet.
 ### Changed
 
 - Wallet commands serialize share updates. Use one client version per wallet.
-  If a writer crashes, confirm it stopped before removing its stale lock.
+  An interrupted first round from an older client can resume when its
+  offer never reached the ledger. If a writer crashes, confirm it stopped
+  before removing its stale lock.
 - Job commands reject malformed options and stop active jobs on interruption.
   Checks validate deadlines and require the sandbox to start before reporting.
 - Bounty posts retain funding terms on retry. Refund callers cover missing

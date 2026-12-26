@@ -136,7 +136,9 @@ export class Wallet {
         const body = this.update(g.id, current => {
           if (current.keys[g.epoch]) return;
           const offers = current.offers ??= {};
-          if (current.making[g.epoch]) return offers[g.epoch];
+          // Older clients persisted only the secret. With no round on the ledger,
+          // regenerate the pair if the matching public offer cannot be resent.
+          if (current.making[g.epoch] && offers[g.epoch]) return offers[g.epoch];
           const r = FROST.DKG.round1(who(this.me), { min: g.threshold, max: g.members.size });
           current.making[g.epoch] = r.secret;
           return offers[g.epoch] = pack(r.public);

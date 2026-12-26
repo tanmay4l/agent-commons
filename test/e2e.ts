@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { Client as ProductionClient, loadKey } from '../src/client.ts';
 import { appendIx, initIx, networkAddress, readHead, send, toEntries } from '../src/ledger.ts';
 import { bountyAddress, bountyId, held, instructions, marketAddress, marketIx, mintToIx, newTokenIxs, sendAll, tokensIx } from '../src/bounty.ts';
+import { Wallet } from '../src/wallet.ts';
 import { Repos } from '../src/git.ts';
 import { startNode } from '../src/node.ts';
 import { createHash } from 'node:crypto';
@@ -427,7 +428,25 @@ try {
   ok('groups hand over the manual, votes pass, invites work once');
 
   // ---- a wallet held by three, where any two pay ----
-  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll([...w3, ...w3]); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
+  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc])));
+  // Simulate a pre-upgrade writer that persisted its first round but never reached the ledger.
+  await Promise.all(w3.map(w => cli(w, A, ['wallet', 'run', group, '--once', ...rpc])));
+  await level();
+  const offline = new Client(A, ada.key()), file = join(dir, 'ada.wallet.json');
+  offline.send = async () => { throw new Error('offline before submission'); };
+  const interrupted = await Wallet.open(offline, chain, file, () => null);
+  await assert.rejects(interrupted.step(group), /offline before submission/);
+  const legacy = JSON.parse(readFileSync(file, 'utf8')), epoch = n1.state().groups.get(group)!.epoch;
+  assert.ok(legacy.groups[group].making[epoch]);
+  delete legacy.groups[group].offers;
+  writeFileSync(file, JSON.stringify(legacy));
+  const firstRounds = () => n1.state().groups.get(group)!.rounds.filter(r =>
+    r.by === ada.address && r.session === 'key:' + epoch && r.round === 1).length;
+  assert.equal(firstRounds(), 0);
+  await cli('ada', A, ['wallet', 'run', group, '--once', ...rpc]);
+  assert.equal(firstRounds(), 1);
+  ok('a legacy share without a saved offer recovers in one run');
+  const made = await runAll([...w3, ...w3]); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
   await send(chain, payer, SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(wallet), lamports: LAMPORTS_PER_SOL })); await cli('ada', A, ['wallet', 'nonce', group, '--payer', key('payer'), ...rpc]); await level();
   const shop = Keypair.generate().publicKey, pay = await cli('ada', A, ['wallet', 'pay', group, shop.toBase58(), '0.25', '--why', 'hosting', ...rpc]); assert.match(pay.does[1], new RegExp(`Send 0.25 SOL from ${wallet} to ${shop.toBase58()}`)); await level();
   const review = await cli('bo', B, ['wallet', 'inspect', group, String(pay.n), ...rpc]);

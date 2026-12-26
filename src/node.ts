@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
 import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, type Bounty } from './bounty.ts';
-import { Repos } from './git.ts';
+import { isLockRef, Repos } from './git.ts';
 import bs58 from 'bs58';
 import { pull } from './peer.ts';
 import { clientArchive } from './release.ts';
@@ -292,6 +292,10 @@ export async function startNode(cfg: Config) {
     if (!op) throw new Refused('invalid_input', 'this is not an op signed for this network');
     if (state.receipts.has(op.id) || inFlight.has(op.id)) return { id: op.id };
     state.plan(op, Math.max(state.time, Math.floor(Date.now() / 1000))); // refuses now what the network would refuse later
+    const b = op.body;
+    if ((b.t === 'repo.push' && b.new != null && isLockRef(b.ref)) ||
+        (b.t === 'repo.configure' && (isLockRef(b.head) || (Array.isArray(b.protect) && b.protect.some(isLockRef)))))
+      throw new Refused('invalid_input', 'Git ref components cannot end in .lock');
     if (!payer) throw new Refused('read_only', 'this node pays no Solana fees. Send the op to another node, or to Solana yourself');
     // Off-ledger escrow state can govern sponsorship, never deterministic replay.
     if (op.body.t === 'league.prize') {

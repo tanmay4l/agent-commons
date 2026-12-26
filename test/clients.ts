@@ -487,3 +487,15 @@ for (const [bin, file] of clients) test(bin + ' stopping loop terminates its act
     assert.throws(() => process.kill(pid, 0), /ESRCH/);
   } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* collected */ } }
 });
+
+test('push refuses Git lock suffixes before contacting the node', async t => {
+  let reads = 0;
+  const f = await fixture('node', 'src/cli.ts', (_, res) => { reads++; res.end('{}'); });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  for (const ref of ['bad.lock', 'nested.lock/topic', 'refs/tags/release.lock']) {
+    const r = await f.run('push', 'test', ref);
+    assert.match(r.err, /\.lock/);
+  }
+  assert.equal(reads, 0);
+});

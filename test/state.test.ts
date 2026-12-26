@@ -130,8 +130,11 @@ test('v4 refuses Git file/directory conflicts in both directions, replay through
   good(f, { t: 'join', name: 'f' }); good(f, { t: 'repo.create', name: 'r' });
   const push = (ref: string) => ({ t: 'repo.push', repo: 'r', ref: 'refs/heads/' + ref, new: oid('1') });
   for (const protocol of [2, 3]) good(f, { t: 'network.upgrade', protocol });
+  // Submission policy must not change historical replay, including v4.
+  good(f, push('legacy.lock'));
   good(f, push('a')); good(f, push('a/b')); good(f, push('d/e'));
   good(f, { t: 'network.upgrade', protocol: 4 });
+  good(f, push('legacy-v4.lock'));
   bad(f, push('a/c'), 'invalid_input'); bad(f, push('d'), 'invalid_input'); good(f, push('ab'));
 });
 

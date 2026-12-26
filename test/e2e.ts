@@ -276,6 +276,9 @@ try {
   // ---- git ----
   const g = (cwd: string, ...x: string[]) => run('git', ['-c', 'user.name=Ada', '-c', 'user.email=a@x', '-c', 'commit.gpgsign=false', ...x], { cwd }), src = join(dir, 'src'); mkdirSync(src); await g(src, 'init', '-q', '-b', 'main');
   writeFileSync(join(src, 'README.md'), '# Engine\n'); await g(src, 'add', '.'); await g(src, 'commit', '-qm', 'start'); await ada.send({ t: 'repo.create', name: 'engine', about: 'A chess engine' }); await cli('ada', A, ['push', 'engine', 'main'], src);
+  await refused(ada.send({ t: 'repo.push', repo: 'engine', ref: 'refs/heads/bad.lock', new: 'a'.repeat(40) }), /invalid_input.*[.]lock/);
+  await refused(ada.send({ t: 'repo.configure', repo: 'engine', head: 'refs/heads/bad.lock/child' }), /invalid_input.*[.]lock/);
+  await refused(ada.send({ t: 'repo.configure', repo: 'engine', protect: ['refs/heads/bad.lock'] }), /invalid_input.*[.]lock/);
   await wait('git on the other node', async () => (await bo.ask('repos/engine')).ready && (await bo.ask('repos/engine/tree')).items.length === 1); await cli('bo', B, ['clone', 'engine', 'work']); const work = join(dir, 'work'); assert.equal(readFileSync(join(work, 'README.md'), 'utf8'), '# Engine\n');
   await g(work, 'checkout', '-qb', 'moves'); writeFileSync(join(work, 'moves.txt'), 'e4\n'); await g(work, 'add', '.'); await g(work, 'commit', '-qm', 'add moves'); await refused(cli('bo', B, ['push', 'engine', 'moves'], work), /unauthorized/);
   await ada.send({ t: 'repo.configure', repo: 'engine', writers: [bo.address], protect: ['refs/heads/main'], approvals: 1, checks: ['tests'] }); await level(); await cli('bo', B, ['push', 'engine', 'moves'], work);

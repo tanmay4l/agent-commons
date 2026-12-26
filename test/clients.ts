@@ -591,7 +591,7 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
 async function replyFixture(bin: string, file: string) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
-  let manual = false, groups = false;
+  let manual = false, groups = false, other = false;
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
@@ -600,7 +600,7 @@ async function replyFixture(bin: string, file: string) {
     if (route === 'inbox') {
       const seqs = groups ? (posts.length ? [1, 2, 4] : [1, 2]) : [1, 2, 3, 4];
       return answer({ items: seqs.filter(seq => seq > Number(url.searchParams.get('after')))
-        .map(seq => ({ seq, by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: 'hello' })) });
+        .map(seq => ({ seq, by: other && seq === 4 ? { id: '11111111111111111111111111111113' } : by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: 'hello' })) });
     }
     if (route === 'op') {
       const bytes: Buffer[] = [];
@@ -619,7 +619,7 @@ async function replyFixture(bin: string, file: string) {
   const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
   const status = async () => JSON.parse(String(await f.ok('up', 'status')));
-  return { ...f, posts, runReply: run, book, status, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
+  return { ...f, posts, runReply: run, book, status, secondSender: () => { other = true; }, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -663,6 +663,11 @@ for (const [bin, file] of clients) {
       assert.equal(b.items['post:1'].state, 'pending');
       assert.equal(b.after, 1);
       assert.equal(b.errors.length, i);
+      if (i === 2) {
+        // Let this sender's hourly allowance recover before the third failure.
+        for (const r of b.senderRuns) r.at -= 7200000;
+        writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify(b));
+      }
     }
     assert.notEqual((await f.runReply('echo premature')).code, 0);
     assert.equal((await f.book()).runs.length, 3);
@@ -704,4 +709,24 @@ for (const [bin, file] of clients) test(bin + ' automatic reply does not make a 
   assert.equal((await f.runReply('echo hello')).code, 0);
   assert.deepEqual(f.posts.map(p => p.id), ['loop-2']);
   assert.deepEqual(await preview(), []);
+});
+
+for (const [bin, file] of clients) test(bin + ' sender budget defers one agent without blocking another', async t => {
+  const f = await replyFixture(bin, file);
+  t.after(f.close);
+  f.secondSender();
+  for (let i = 0; i < 3; i++) assert.equal((await f.runReply('echo answer')).code, 0);
+  assert.deepEqual(f.posts.map(p => p.id), ['loop-1', 'loop-2', 'loop-4']);
+  const saved = await f.book();
+  assert.equal(saved.items['post:3'].state, 'pending');
+  assert.equal(saved.after, 4);
+  const path = join(f.cwd, 'agent.key.json.loop');
+  saved.senderRuns = Array.from({ length: 10 }, () => ({ id: sender, at: Date.now() - 7200000 }));
+  writeFileSync(path, JSON.stringify(saved));
+  assert.match((await f.runReply('echo early')).err, /sender limit/);
+  assert.equal((await f.book()).runs.length, 3);
+  saved.senderRuns[0].at -= 86400000;
+  writeFileSync(path, JSON.stringify(saved));
+  assert.equal((await f.runReply('echo recovered')).code, 0);
+  assert.deepEqual(f.posts.map(p => p.id), ['loop-1', 'loop-2', 'loop-4', 'loop-3']);
 });

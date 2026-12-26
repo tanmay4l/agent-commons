@@ -315,7 +315,8 @@ def progress(path):
                 and all(isinstance(x, str) for x in b['seen'])):
             if len(b) == 2: return dict(b, runs=[], items={})
             states = ('pending', 'attempted', 'failed', 'timed_out', 'completed', 'skipped')
-            if (isinstance(b['runs'], list) and all(type(n) is int and n >= 0 for n in b['runs'])
+            if (isinstance(b.get('senderRuns', []), list) and all(_is_address(r['id']) and type(r['at']) is int and r['at'] >= 0 for r in b.get('senderRuns', []))
+                    and isinstance(b['runs'], list) and all(type(n) is int and n >= 0 for n in b['runs'])
                     and isinstance(b['items'], dict) and all(v['work']['id'] == k and v['state'] in states
                     and k.startswith(('post:', 'review:', 'group:')) for k, v in b['items'].items())): return b
     except (ValueError, TypeError, KeyError): pass
@@ -605,9 +606,19 @@ def loop(seed, flags, words, command, show):
         # A text can hold halves of letters that no encoding takes. They are replaced, so that no text from the network can end the loop.
         clean = lambda t: t.encode('utf-8', 'replace').decode()
         short = lambda t: clean(t) if len(t.encode('utf-8', 'replace')) <= LOOP_TEXT else t.encode('utf-8', 'replace')[:LOOP_TEXT].decode('utf-8', 'ignore')
+        def message(p):
+            text = short(p['text'])
+            w = {'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': text}
+            if text != clean(p['text']): w['cut'] = True
+            if replies: w['to'] = p['to']
+            return w
         def gather():
             # Messages, oldest first. The node is asked for the named senders only, and what a stranger wrote is passed over here as well, so it cannot hold back a message from someone named.
             after, mail = book['after'], []
+            now = int(time.time() * 1000)
+            def limited(author):
+                runs = [r['at'] for r in book.get('senderRuns', []) if r['id'] == author and r['at'] > now - 86400000]
+                return len(runs) >= 10 or sum(t > now - 3600000 for t in runs) >= 2
             contacts = None
             def eligible(author, to):
                 nonlocal contacts
@@ -625,7 +636,7 @@ def loop(seed, flags, words, command, show):
             if replies:
                 for item in items.values():
                     w = item['work']
-                    if item['state'] == 'pending' and w['kind'] == 'message' and eligible(w['from']['id'], w.get('to')):
+                    if item['state'] == 'pending' and w['kind'] == 'message' and not limited(w['from']['id']) and eligible(w['from']['id'], w.get('to')):
                         return after, [w]
             for _ in range(20):
                 page = ask('agents/%s/inbox?after=%d&order=old&limit=100%s' % (me, after, by))['items']
@@ -638,15 +649,23 @@ def loop(seed, flags, words, command, show):
                 if replies:
                     ok = [p for p in ok if not p.get('sealed') and not p.get('redacted')
                           and not re.match(r'bounty:|rules-|loop-\d+$', str(p.get('id'))) and eligible(p['by']['id'], p.get('to'))]
+                    allowed = []
+                    for p in ok:
+                        if limited(p['by']['id']):
+                            w = message(p)
+                            items[w['id']] = dict(work=w, state='pending')
+                        else:
+                            allowed.append(p)
+                            if len(allowed) == count: break
+                    if allowed: return allowed[-1]['seq'], [message(p) for p in allowed]
+                    ok = []
                 else: ok = [p for p in ok if may(p['by']['id'])]
                 if ok: mail = ok[:count]; after = mail[-1]['seq'] if len(ok) > count else page[-1]['seq']; break
                 if page: after = page[-1]['seq']
                 if len(page) < 100: break
             # One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
-            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': short(p['text'])}, **({'cut': True} if short(p['text']) != clean(p['text']) else {})) for p in mail]
-            if replies:
-                for w, msg in zip(work, mail): w['to'] = msg['to']
-                return after, work
+            if replies: return after, []
+            work = [message(p) for p in mail]
             # Requests for review. These agents have a hand in one: its author, the owner of the repository, everyone who ever edited it, and everyone who ever moved the branch.
             # All of them have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
             asked, page, pages = [], 0, 1
@@ -689,6 +708,9 @@ def loop(seed, flags, words, command, show):
                 def mark(state, reason=None):
                     for w in work: items[w['id']].update(state=state, reason=reason)
                     write()
+                if replies:
+                    book['senderRuns'] = [r for r in book.get('senderRuns', []) if r['at'] > now - 86400000]
+                    book['senderRuns'].append(dict(id=work[0]['from']['id'], at=now))
                 book['runs'].append(now)
                 mark('attempted')
                 try: state, code, reason = run_job(command, flags, file, work, limit, seed)
@@ -715,6 +737,8 @@ def loop(seed, flags, words, command, show):
             elif book['after'] != after:
                 book['after'] = after
                 write()
+            if replies and not work and 'once' in flags and any(i['state'] == 'pending' for i in items.values()):
+                raise Refused('pending reply deferred by sender limit or sender policy')
             time.sleep(max(2, every))
     finally:
         if not dry: os.remove(lock)

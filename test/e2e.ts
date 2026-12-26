@@ -158,7 +158,7 @@ try {
           await level();
         }
         assert.equal((await client('loop', 'status')).runs.length, 2);
-        await peer.send({ t: 'post', in: 'lobby', text: 'outage', to: [agent.address] });
+        await founder.send({ t: 'post', in: 'lobby', text: 'outage', to: [agent.address] });
         await wait('reported error after setup', async () => (await status()).failures === 1, 65000);
         const failure = await status();
         assert.ok(failure.worker && !failure.healthy);

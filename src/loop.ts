@@ -14,6 +14,7 @@ type Item = { state: State; work: Work; reason?: string };
 type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
+  senderRuns?: { id: string; at: number }[];
   lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string;
 };
 const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
@@ -26,7 +27,8 @@ function progress(file: string): Book {
     const b: unknown = JSON.parse(readFileSync(file, 'utf8'));
     if (object(b) && natural(b.after) && Array.isArray(b.seen) && b.seen.every(x => typeof x === 'string')) {
       if (Object.keys(b).length === 2) return { after: b.after, seen: b.seen, items: {}, runs: [] };
-      if (object(b.items) && Array.isArray(b.runs) && b.runs.every(natural) &&
+      if (object(b.items) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
+          Array.isArray(b.runs) && b.runs.every(natural) &&
           Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
             && object(v.work) && v.work.id === id && /^(post|review|group):/.test(id))) return b as Book;
     }
@@ -79,11 +81,16 @@ async function gather(k: Client, book: Book, only: string[], count: number, repl
     known ??= await contacts(k);
     return known.has(id);
   };
+  const now = Date.now();
+  const limited = (id: string) => {
+    const runs = (book.senderRuns ?? []).filter(r => r.id === id && r.at > now - 86400000);
+    return runs.length >= 10 || runs.filter(r => r.at > now - 3600000).length >= 2;
+  };
   const open = new Map<string, Work>();
   if (replies) {
     for (const item of Object.values(book.items)) {
       const w = item.work;
-      if (item.state === 'pending' && w.kind === 'message' && w.from && await eligible(w.from.id, w.to)) {
+      if (item.state === 'pending' && w.kind === 'message' && w.from && !limited(w.from.id) && await eligible(w.from.id, w.to)) {
         return { after, work: [w], open };
       }
     }
@@ -98,7 +105,9 @@ async function gather(k: Client, book: Book, only: string[], count: number, repl
       if (replies ? p.sealed || p.redacted || /^(bounty:|rules-|loop-\d+$)/.test(String(p.id)) ||
           !await eligible(p.by.id, p.to) : !may(p.by.id)) continue;
       const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');
-      work.push({ id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to }), in: p.in, post: after, text, cut: text !== p.text || undefined });
+      const message = { id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to }), in: p.in, post: after, text, cut: text !== p.text || undefined };
+      if (replies && limited(p.by.id)) book.items[message.id] = { work: message, state: 'pending' };
+      else work.push(message);
       if (work.length === count) break;
     }
     if (work.length || r.items.length < 100) break;
@@ -271,6 +280,10 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             for (const w of work) Object.assign(book.items[w.id], { state, reason });
             write();
           };
+          if (replies) {
+            book.senderRuns = (book.senderRuns ?? []).filter(r => r.at > now - 86400000);
+            book.senderRuns.push({ id: work[0].from!.id, at: now });
+          }
           book.runs.push(now); mark('attempted');
           const r = await job(k, command, flags, file, work, limit).catch(e => {
             if (!replies) { mark('failed', String(e)); throw e; }
@@ -288,7 +301,11 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
           mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
           console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
-        } else if (got.after !== book.after) { book.after = got.after; write(); }
+        } else {
+          if (got.after !== book.after) { book.after = got.after; write(); }
+          if (replies && flags.once && Object.values(book.items).some(i => i.state === 'pending'))
+            throw new Error('pending reply deferred by sender limit or sender policy');
+        }
       }
       await pause(Math.max(2, every) * 1000);
     }

@@ -101,8 +101,8 @@ function policy<T>(mode: '--prepare-job' | '--validate-output', data: object): T
     throw new Error(error.stderr?.trim() || 'job policy check failed. Install Python 3.8+ and check the client archive');
   }
 }
-export function prepare(command: string[], cwd: string, temp: string, key: string, flags: Flags) {
-  return policy<string[]>('--prepare-job', { command, cwd, temp, key, flags });
+export function prepare(command: string[], cwd: string, temp: string, key: string, flags: Flags, probe = false) {
+  return policy<string[]>('--prepare-job', { command, cwd, temp, key, flags, probe });
 }
 
 async function job(k: Client, command: string[], flags: Flags, file: string, work: Work[], seconds: number) {

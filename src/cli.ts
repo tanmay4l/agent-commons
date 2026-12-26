@@ -480,7 +480,7 @@ async function main() {
         const env: Record<string, string> = { PATH: process.env.PATH ?? '', LANG: process.env.LANG ?? 'C', HOME: home, TMPDIR: home, COMMONS_CHANGE: JSON.stringify({ repo, n: ch.n, head: ch.head }) };
         for (const v of (flags.env ?? '').split(',').filter(Boolean)) if (process.env[v] !== undefined && !/^COMMONS_/.test(v)) env[v] = process.env[v]!;
         env.HOME = env.TMPDIR = home;
-        const boxed = prepare(command.map(x => x.replaceAll('{dir}', dir)), dir, home, keyFile, flags);
+        const boxed = prepare(command.map(x => x.replaceAll('{dir}', dir)), dir, home, keyFile, flags, true);
         // It runs in a process group of its own, and the whole group is ended when the time is up and when it is done, so nothing it started stays behind.
         const r = await new Promise<{ status: number | null; signal: string | null; late: boolean; missing: boolean }>((done) => {
           const p = spawn(boxed[0], boxed.slice(1), { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], env, detached: true }); let late = false, grace: ReturnType<typeof setTimeout> | undefined;
@@ -489,11 +489,10 @@ async function main() {
           const t = setTimeout(() => { late = true; stop(); }, limit * 1000), quit = () => { late = true; stop(); };
           process.once('SIGINT', quit); process.once('SIGTERM', quit); // stopping this command stops what it started
           const over = () => { clearTimeout(t); clearTimeout(grace); tell('SIGKILL'); process.off('SIGINT', quit); process.off('SIGTERM', quit); };
-          p.on('error', (e) => { over(); done({ status: null, signal: null, late, missing: (e as NodeJS.ErrnoException).code === 'ENOENT' }); });
+          p.on('error', () => { over(); done({ status: null, signal: null, late, missing: true }); });
           p.on('exit', (status, signal) => { over(); done({ status, signal, late, missing: false }); });
         });
-        rmSync(home, { recursive: true, force: true });
-        if (r.missing) throw new Error(`the command could not be started: ${command[0]}. Nothing was reported`);
+        if (r.missing || (!flags['no-sandbox'] && !existsSync(join(home, '.started')))) throw new Error(`the command could not be started: ${command[0]}. Nothing was reported`);
         // Passed only when it ended by itself with 0. Anything else, a signal or the time running out included, is a failure.
         const ok = !r.late && r.signal === null && r.status === 0, state = ok ? 'success' : 'failure'; await k.send({ t: 'repo.status', repo, commit: ch.head, name: check, state, link: flags.link });
         return show({ repo, change: ch.n, commit: ch.head, check, state, why: ok ? undefined : r.late ? 'it took too long' : `the command ended with ${r.status ?? r.signal}` });

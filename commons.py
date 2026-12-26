@@ -339,7 +339,7 @@ def acquire(lock):
     raise Refused('loop already running for this key')
 
 # One policy for both clients. Node asks this file for launch arguments and validated actions via stdin.
-def sandbox(command, cwd, temp, key, flags, platform=None):
+def sandbox(command, cwd, temp, key, flags, platform=None, probe=False):
     if 'no-sandbox' in flags:
         if any(k in flags for k in ('no-network', 'allow-read', 'allow-write')):
             raise Refused('sandbox flags need a sandbox. Remove --no-sandbox')
@@ -375,6 +375,9 @@ def sandbox(command, cwd, temp, key, flags, platform=None):
             for root, dirs, files in os.walk(folder, onerror=failed):
                 if '.devnet' in dirs or any(n.endswith(('.key.json', '.wallet.json', '_history')) for n in files):
                     raise Refused('sandbox directory contains private state')
+    if probe:
+        # This shell can run only after the sandbox has been entered. Keep argv as data.
+        command = ['/bin/sh', '-c', ': > "$HOME/.started" || exit 125; exec "$@"', 'check'] + command
     offline = 'no-network' in flags
     if local:
         # No access to home or user data by default, even for custom locations of the key.

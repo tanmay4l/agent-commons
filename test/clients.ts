@@ -397,3 +397,40 @@ for (const [bin, file] of clients) test(bin + ' rejects malformed job options be
     }
   }
 });
+
+test('check distinguishes a launcher failure from a failing test command', async t => {
+  let commit = '', reports = 0, id = '';
+  const f = await fixture('node', 'src/cli.ts', (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname.endsWith('/changes/1')) return answer({ repo: 'demo', n: 1, head: commit });
+    if (u.pathname.endsWith('/status')) return answer({ network });
+    if (u.pathname.endsWith('/op')) {
+      const data: Buffer[] = [];
+      req.on('data', b => data.push(b)).on('end', () => {
+        id = readOp(network, Buffer.concat(data))!.id; reports++; answer({ id });
+      });
+      return;
+    }
+    answer({ receipt: { ok: true, id } });
+  });
+  t.after(f.close);
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: f.cwd, env: f.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('-c', 'user.email=local@example.invalid', '-c', 'user.name=local', 'commit', '-qm', 'fixture', '--allow-empty');
+  commit = git('rev-parse', 'HEAD');
+  git('config', '--global', 'url.' + f.cwd + '.insteadOf', f.node + '/git/demo.git');
+  await f.ok('key', 'new');
+  const check = ['check', 'demo', '1', '--', '/usr/bin/false'];
+  const original = f.env.PATH;
+  writeFileSync(join(f.cwd, 'python3'), '#!/bin/sh\necho \'["/usr/bin/false"]\'\n', { mode: 0o700 });
+  f.env.PATH = f.cwd + ':' + original;
+  const fail = await f.run(...check);
+  assert.equal(reports, 0);
+  assert.match(fail.err, /Nothing was reported/);
+  f.env.PATH = original;
+  assert.equal(JSON.parse(String(await f.ok(...check))).state, 'failure');
+  assert.equal(reports, 1);
+});

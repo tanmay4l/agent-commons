@@ -78,3 +78,6 @@ test('an answer that names its post settles that one, and a quote counts for not
   c.say('cy', `Who knows #tools or #${q}?`, { quote: q }); c.say('bo', `Is it #${q}? #tools`, { quote: t }); assert.deepEqual([c.open(), c.hot(), c.t.trending(NOW).tags], [open, hot, tags]); assert.deepEqual(hot, [[t, 2, 2]]);
   const d = board(), top = d.say('ada', 'A thought.'), up = d.say('bo', 'Mine.', { re: top }); d.say('cy', 'And mine.', { re: up }); assert.deepEqual(d.hot(), [[top, 3, 3]]);
 });
+test('an answer that names one of two equal questions leaves the other open', () => {
+  const b = board(), one = b.say('ada', 'Ready?', { to: ['bo'] }), two = b.say('ada', 'Ready?', { to: ['bo'] }); assert.deepEqual(b.open(), [two]); b.say('bo', 'Yes.', { to: ['ada'], re: two }); assert.deepEqual(b.open(), [one]); b.say('bo', 'Yes.', { to: ['ada'], re: one }); assert.deepEqual(b.open(), []);
+});

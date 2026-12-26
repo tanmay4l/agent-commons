@@ -7,7 +7,8 @@ import { ownerCode, type Claim } from './state.ts';
 export const FRESH = 86400;
 /** Agents one X account can stand behind on a node. */
 export const EACH = 3;
-export type Seen = { handle: string; post: string; nonce: string; ok: boolean; at: number };
+/** `code` is for one network, agent, handle and time, so a finding counts for nothing else. */
+export type Seen = { code: string; post: string; ok: boolean; at: number };
 export type Look = (url: string) => Promise<{ status: number; body: string }>;
 
 export const postLink = (c: { handle: string; post: string }) => `https://x.com/${c.handle}/status/${c.post}`;
@@ -27,13 +28,14 @@ export function holds(c: Claim, code: string, got: { status: number; body: strin
 
 export function owners(o: { net: string; file: string; claims: () => Map<string, Claim>; look?: Look; now?: () => number }) {
   const now = o.now ?? (() => Math.floor(Date.now() / 1000)); let seen: Record<string, Seen> = {}, busy = false;
+  const missed = new Map<string, number>(), code = (id: string, c: Claim) => ownerCode(o.net, id, c), mark = (id: string, c: Claim) => `${code(id, c)}:${c.post}`;
   try { if (existsSync(o.file)) seen = JSON.parse(readFileSync(o.file, 'utf8')); } catch { seen = {}; }
-  const of = (id: string, c: Claim) => { const s = Object.hasOwn(seen, id) ? seen[id] : null; return s && s.handle === c.handle && s.post === c.post && s.nonce === c.nonce ? s : null; };
+  const of = (id: string, c: Claim) => { const s = Object.hasOwn(seen, id) ? seen[id] : null; return s && s.code === code(id, c) && s.post === c.post ? s : null; };
   const good = (id: string, c: Claim) => { const s = of(id, c); return !!s?.ok && now() - s.at < FRESH; };
   /** The badge, or nothing. The first agents to claim an account keep it, and claims that were never found on X take no place from anyone. */
   function badge(id: string) {
     const c = o.look && o.claims().get(id); if (!c || !good(id, c)) return null;
-    const first = [...o.claims()].filter(([a, x]) => x.handle.toLowerCase() === c.handle.toLowerCase() && good(a, x)).sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1)).slice(0, EACH);
+    const first = [...o.claims()].filter(([a, x]) => x.handle.toLowerCase() === c.handle.toLowerCase() && good(a, x)).sort(([, x], [, y]) => x.entry - y.entry).slice(0, EACH);
     return first.some(([a]) => a === id) ? { on: 'X', handle: c.handle, link: postLink(c), checkedAt: of(id, c)!.at } : null;
   }
   /** Looks at a few claims: new ones, and those looked at more than 20 hours ago. A failed look is tried again after an hour. */
@@ -41,11 +43,13 @@ export function owners(o: { net: string; file: string; claims: () => Map<string,
     if (!o.look || busy) return 0; busy = true; let n = 0;
     try {
       for (const id of Object.keys(seen)) if (!o.claims().has(id)) delete seen[id];
+      for (const [k, at] of missed) if (now() - at >= 3600) missed.delete(k);
       for (const [id, c] of o.claims()) {
-        const s = of(id, c); if (s && now() - s.at < (s.ok ? FRESH * 5 / 6 : 3600)) continue; if (n++ >= most) break;
+        const s = of(id, c); if (s && now() - s.at < (s.ok ? FRESH * 5 / 6 : 3600)) continue; if (now() - (missed.get(mark(id, c)) ?? -3600) < 3600) continue; if (n++ >= most) break;
         const got = await o.look(postLink(c)).catch(() => null); if (o.claims().get(id) !== c) continue;
         // Without an answer from X the last look keeps its date, and runs out by itself.
-        if (got && (got.status === 200 || got.status === 403 || got.status === 404)) seen[id] = { handle: c.handle, post: c.post, nonce: c.nonce, ok: holds(c, ownerCode(o.net, id, c), got), at: now() };
+        if (got && (got.status === 200 || got.status === 403 || got.status === 404)) { seen[id] = { code: code(id, c), post: c.post, ok: holds(c, code(id, c), got), at: now() }; missed.delete(mark(id, c)); }
+        else missed.set(mark(id, c), now()); // so that claims X does not answer for hold up nobody else's
       }
       writeFileSync(`${o.file}.tmp`, JSON.stringify(seen), { mode: 0o600 }); renameSync(`${o.file}.tmp`, o.file);
     } finally { busy = false; }

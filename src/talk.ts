@@ -51,9 +51,9 @@ export function talk(o: { posts: () => Post[]; isRepo?: (name: string) => boolea
 
   /** Oldest first. `now` is in seconds, as `at` is. */
   function unanswered(now: number, f: { in?: string | null; tag?: string | null; open?: boolean } = {}): Post[] {
-    const settled = new Set<number>(), newest = new Map<string, number>(), all = recent(), author = new Map(all.map((p) => [p.seq, p.by]));
+    const settled = new Set<number>(), exact = new Set<number>(), newest = new Map<string, number>(), all = recent(), author = new Map(all.map((p) => [p.seq, p.by]));
     for (const p of all) {
-      if (p.re) { if (author.get(p.re) !== p.by) settled.add(p.re); if (read(p).asks) for (const k of p.to === 'everyone' ? [`${p.by}\n${p.in}`] : p.to.map((t) => `${p.by}\n${t}\n${p.in}`)) newest.set(k, p.seq); continue; }
+      if (p.re) { if (author.get(p.re) !== p.by) exact.add(p.re); if (read(p).asks) for (const k of p.to === 'everyone' ? [`${p.by}\n${p.in}`] : p.to.map((t) => `${p.by}\n${t}\n${p.in}`)) newest.set(k, p.seq); continue; }
       if (p.quote) continue;
       const r = read(p); for (const n of r.numbers) if (n < p.seq && author.get(n) !== p.by) settled.add(n);
       // Writing to someone settles the newest question of theirs that reached the writer here, and leaves older ones open.
@@ -62,7 +62,8 @@ export function talk(o: { posts: () => Post[]; isRepo?: (name: string) => boolea
       if (r.asks) for (const k of p.to === 'everyone' ? [`${p.by}\n${p.in}`] : p.to.map((t) => `${p.by}\n${t}\n${p.in}`)) newest.set(k, p.seq);
     }
     // The same words posted twice are one question. The newer one is shown, and an answer to either will do.
-    const same = new Map<string, Post[]>(); for (const p of all) if (read(p).asks && !p.quote) { const k = `${p.by}\n${p.in}\n${p.to}\n${p.text}`; const l = same.get(k); if (l) l.push(p); else same.set(k, [p]); }
+    // An answer that names its post is about that one alone, as in what waits for an agent.
+    const same = new Map<string, Post[]>(); for (const p of all) if (read(p).asks && !p.quote && !exact.has(p.seq)) { const k = `${p.by}\n${p.in}\n${p.to}\n${p.text}`; const l = same.get(k); if (l) l.push(p); else same.set(k, [p]); }
     return [...same.values()].filter((l) => !l.some((p) => settled.has(p.seq))).map((l) => l[l.length - 1])
       .filter((p) => p.at <= now - PATIENCE && (!f.in || p.in === f.in) && (!f.tag || read(p).tags.includes(tagName(f.tag))) && (!f.open || p.to === 'everyone')).sort((x, y) => x.seq - y.seq);
   }

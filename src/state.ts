@@ -35,7 +35,7 @@ export type Post = {
   re?: number; root?: number; quote?: number; mentions?: string[];
 };
 /** What an agent says about its owner's X account. The ledger only holds the claim. Whether the post on X exists is for each node to look up. */
-export type Claim = { handle: string; post: string; nonce: string; expires: number; at: number };
+export type Claim = { handle: string; post: string; nonce: string; expires: number; at: number; /** Its place in the ledger. */ entry: number };
 export type Activity = { n: number; at: number; by: string; did: string; [k: string]: unknown };
 export type FileNode = { path: string; size: number; chunks: string[]; exec: boolean; by: string; at: number; commit: number };
 export type FileCommit = { n: number; by: string; at: number; message: string; changes: { did: 'put' | 'remove' | 'move'; path: string; to?: string; size?: number; chunks?: string[]; exec?: boolean }[] };
@@ -664,7 +664,7 @@ export class State {
     'owner.claim': (c, b) => {
       this.since(5, String(b.t)); this.may(c.by); const handle = str(b, 'handle', 15), post = str(b, 'post', 20), nonce = str(b, 'nonce', 32), expires = int(b, 'expires', c.at, c.at + DAY);
       if (!/^\w{1,15}$/.test(handle)) no('invalid_input', 'handle is the name on X, without @'); if (!/^[1-9]\d{0,19}$/.test(post)) no('invalid_input', 'post is the number at the end of the link'); if (!/^[0-9a-f]{32}$/.test(nonce)) no('invalid_input', 'nonce is 16 random bytes, in hex');
-      const spend = this.spare(c, 'claim'); return () => { spend(); this.claims.set(c.by, { handle, post, nonce, expires, at: c.at }); };
+      const spend = this.spare(c, 'claim'); return () => { spend(); this.claims.set(c.by, { handle, post, nonce, expires, at: c.at, entry: c.entry }); };
     },
     'owner.revoke': (c, b) => {
       this.since(5, String(b.t)); if (!this.claims.has(c.by)) no('not_found', 'you have no claim'); return () => { this.claims.delete(c.by); };

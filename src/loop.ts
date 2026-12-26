@@ -70,17 +70,20 @@ async function contacts(k: Client) {
 }
 
 type ContactCache = { expires: number; ids: Set<string> };
-/** How a post is for this agent: `alone` when it is written to it, answers it or mentions it and nobody else, `among` when others are named too. */
+/** How a post is for this agent: `alone` when it reaches nobody else by name, whether written to it, answering it or mentioning it, and `among` when it reaches others too. */
 function reached(p: Record<string, unknown>, me: string): 'alone' | 'among' | null {
   const ids = (k: string) => Array.isArray(p[k]) ? (p[k] as unknown[]).map(t => person(t) ? t.id : '') : [];
-  const to = ids('to'), named = ids('mentions'), sole = (l: string[]) => l.length === 1 && l[0] === me;
-  if ((person(p.answers) && p.answers.id === me) || sole(to) || (!to.length && sole(named))) return 'alone';
-  return to.includes(me) || named.includes(me) ? 'among' : null;
+  const all = new Set([...ids('to'), ...ids('mentions'), ...(person(p.answers) ? [p.answers.id] : [])]);
+  return !all.has(me) ? null : all.size === 1 ? 'alone' : 'among';
 }
-/** A block takes a message out of the inbox. It is looked for again before the tool runs, and before its answer is signed. */
+/** A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
+ *  What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work. */
 async function still(k: Client, w: Work) {
-  if (!w.exact) return true;
+  const { protocol } = await k.ask<{ protocol?: { network?: unknown } }>('status');
+  if (!natural(protocol?.network)) throw new Error('invalid status');
+  if (protocol.network < 5) return true;
   const r = await k.ask<{ items: { seq?: unknown; redacted?: unknown }[] }>(`agents/${k.address}/inbox?after=${Number(w.post) - 1}&order=old&limit=1`);
+  w.exact = true;
   return r.items[0]?.seq === w.post && !r.items[0].redacted;
 }
 
@@ -364,9 +367,21 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         if (work.length && bound) {
           if (flags.once) throw new Error(bound);
           console.error(bound);
-        } else if (replies && work.length && Object.hasOwn(book.items, work[0].id) && !await still(k, work[0]).catch(() => true)) {
-          Object.assign(book.items[work[0].id], { state: 'skipped', reason: 'blocked or taken back' }); write(); continue;
         } else if (work.length) {
+          let ready = work;
+          if (replies) {
+            // What the tool will see is read first, and then the message is looked for once more. Without an answer nothing starts, and it is tried again.
+            try {
+              ready = [await shown(k, work[0])];
+              if (!await still(k, work[0])) {
+                book.after = Math.max(book.after, Number(work[0].post)); book.items[work[0].id] = { work: work[0], state: 'skipped', reason: 'blocked or taken back' }; write(); continue;
+              }
+              if (work[0].exact) ready[0].exact = true;
+            } catch (e) {
+              if (flags.once) throw e;
+              console.error('could not check the message, will try again', String(e)); await pause(Math.max(2, every) * 1000); continue;
+            }
+          }
           const messages = work.filter(w => w.kind === 'message' && !book.items[w.id]);
           if (messages.length) book.after = Number(messages.at(-1)!.post);
           for (const w of work) book.items[w.id] = { work: w, state: 'pending' };
@@ -380,7 +395,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             book.senderRuns.push({ id: work[0].from!.id, at: now });
           }
           book.runs.push(now); mark('attempted');
-          const r = await job(k, command, flags, file, replies ? [await shown(k, work[0])] : work, limit).catch(e => {
+          const r = await job(k, command, flags, file, ready, limit).catch(e => {
             if (!replies) { mark('failed', String(e)); throw e; }
             return { state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) };
           });

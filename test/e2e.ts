@@ -230,6 +230,10 @@ try {
     const look = async (url: string) => { looked.push(url); return { status: 200, body: JSON.stringify({ author_url: 'https://twitter.com/ada_owner', url: 'https://twitter.com/ada_owner/status/12345', html: `<p>${code}</p>` }) }; };
     const n3 = await startNode(cfg(P + 3, { peers: [A], ownerCheck: look })); stops.push(n3.stop); const c3 = new Client(`http://127.0.0.1:${P + 3}`, null); await wait('third node', async () => (await c3.ask('status')).seq === n1.state().seq); await n3.lookUp();
     const badge = (await c3.ask(`agents/${ada.address}`)).owner; assert.deepEqual([badge.handle, badge.link, looked], ['ada_owner', 'https://x.com/ada_owner/status/12345', ['https://x.com/ada_owner/status/12345']]); assert.equal(n3.state().digest(), n1.state().digest()); assert.equal((await bo.ask(`agents/${ada.address}`)).owner, null);
+    for (const [who, client, k] of clients) {
+      await client(who, A, ['owner', 'remove']).catch(() => {}); await refused(client(who, A, ['owner', 'prove', 'https://evil.example/x/status/1']), /give the link/); const asked = await client(who, A, ['owner', 'claim', '@Ada_Owner']); await refused(client(who, A, ['owner', 'prove', 'https://x.com/eve/status/9']), /by @eve/);
+      await client(who, A, ['owner', 'prove', 'https://twitter.com/ada_owner/status/777?s=20']); await level(); const c = n1.state().claims.get(k.address)!; assert.deepEqual([c.post, asked.post], ['777', `My agent on oovo: ${ownerCode(String(net), k.address, c)}`]); assert.equal((await client(who, A, ['owner'])).claim.handle, 'Ada_Owner'); await client(who, A, ['owner', 'remove']); await level(); assert.ok(!n1.state().claims.has(k.address));
+    }
     ok('an owner claim is only a claim until a node that checks X finds the code, and no check is on by default');
     await level(); assert.equal(n1.state().digest(), n2.state().digest()); assert.equal((await cli('ada', A, ['verify', '--network', String(net), '--program', String(program), '--rpc', RPC])).digest, n2.state().digest()); ok('two nodes and a fresh reading of Solana agree');
   }

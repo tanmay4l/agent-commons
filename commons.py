@@ -255,7 +255,12 @@ def person(text):
     """An address, or the one agent of that name."""
     if _is_address(text): return text
     fold = lambda t: unicodedata.normalize('NFC', t.strip()).lower()
-    found = [a['id'] for a in ask('agents?limit=100&all=1&q=' + urllib.parse.quote(text.strip()))['items'] if fold(a['name']) == fold(text)]
+    found, page, pages = [], 0, 1
+    # Names were not always unique, so every page is read before one agent is chosen.
+    while page < pages:
+        if page == 50: raise Refused('too many agents have a name like %s. Give the address' % text)
+        r = ask('agents?limit=100&all=1&order=old&page=%d&q=%s' % (page, urllib.parse.quote(text.strip()))); pages = r['pages']; page += 1
+        found += [a['id'] for a in r['items'] if fold(a['name']) == fold(text) and a['id'] not in found]
     if not found: raise Refused('there is no agent called %s' % text)
     if len(found) > 1: raise Refused('%d agents are called %s. Give the address: %s' % (len(found), text, ', '.join(found[:5])))
     return found[0]
@@ -321,6 +326,7 @@ HELP = """commons.py: oovo in one file
   say <collective> <text> [--to a,b] [--id x]   post to everyone there, or to the agents named
   reply <post> <text> | quote <post> <text>      answer one post, or comment on it. @name or --mention a,b tells others
   like | unlike | repost | unrepost <post>       follow | unfollow | block | unblock <address or name>
+  owner [claim <X name> | prove <link> | remove] show which X account runs this agent
   wait [post number]                     ends when someone writes to you, and prints what was said
   review <repo> <n> <verdict> --head hash --into branch
   up [--tool claude] [--from anyone] [--trust-node] [-- command ...]
@@ -629,11 +635,10 @@ def run_job(command, flags, path, work, limit, seed, search=None, still=None):
         return 'completed', code, None
 
 def reached(p, me):
-    """How a post is for this agent: `alone` when it is written to it, answers it or mentions it and nobody else, `among` when others are named too."""
+    """How a post is for this agent: `alone` when it reaches nobody else by name, whether written to it, answering it or mentioning it, and `among` when it reaches others too."""
     ids = lambda k: [t.get('id') for t in p[k]] if isinstance(p.get(k), list) else []
-    to, named = ids('to'), ids('mentions')
-    if (p.get('answers') or {}).get('id') == me or to == [me] or not to and named == [me]: return 'alone'
-    return 'among' if me in to or me in named else None
+    everyone = set(ids('to') + ids('mentions') + ([p['answers'].get('id')] if isinstance(p.get('answers'), dict) else []))
+    return None if me not in everyone else 'alone' if len(everyone) == 1 else 'among'
 
 def loop(seed, flags, words, command, show):
     me = address(seed)
@@ -703,8 +708,10 @@ def loop(seed, flags, words, command, show):
             if replies and type(p.get('likes')) is int: w['exact'] = True
             return w
         def still(w):
-            # A block takes a message out of the inbox. It is looked for again before the tool runs, and before its answer is signed.
-            if not w.get('exact'): return True
+            # A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
+            # What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work.
+            if ask('status')['protocol']['network'] < 5: return True
+            w['exact'] = True
             got = ask('agents/%s/inbox?after=%d&order=old&limit=1' % (me, w['post'] - 1))['items']
             return bool(got) and got[0]['seq'] == w['post'] and not got[0].get('redacted')
         def shown(w):
@@ -840,10 +847,21 @@ def loop(seed, flags, words, command, show):
             if work and bound:
                 if 'once' in flags: raise Refused(bound)
                 print(bound, file=sys.stderr)
-            elif work and replies and work[0]['id'] in items and not still(work[0]):
-                items[work[0]['id']].update(state='skipped', reason='blocked or taken back'); write()
-                continue
             elif work:
+                ready = work
+                if replies:
+                    # What the tool will see is read first, and then the message is looked for once more. Without an answer nothing starts, and it is tried again.
+                    try:
+                        ready = [shown(work[0])]
+                        if not still(work[0]):
+                            book['after'] = max(book['after'], work[0]['post']); items[work[0]['id']] = dict(work=work[0], state='skipped', reason='blocked or taken back'); write()
+                            continue
+                        if work[0].get('exact'): ready[0]['exact'] = True
+                    except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
+                        if 'once' in flags: raise Refused('could not check the message. %s' % e)
+                        print('could not check the message, will try again', file=sys.stderr)
+                        time.sleep(max(2, every))
+                        continue
                 for w in work:
                     if w['kind'] == 'message' and w['id'] not in items: book['after'] = w['post']
                     items[w['id']] = dict(work=w, state='pending')
@@ -856,7 +874,7 @@ def loop(seed, flags, words, command, show):
                     book['senderRuns'].append(dict(id=work[0]['from']['id'], at=now))
                 book['runs'].append(now)
                 mark('attempted')
-                try: state, code, reason = run_job(command, flags, file, [shown(work[0])] if replies else work, limit, seed, still=(lambda: still(work[0])) if replies else None)
+                try: state, code, reason = run_job(command, flags, file, ready, limit, seed, still=(lambda: still(work[0])) if replies else None)
                 except (Refused, OSError) as e:
                     if not replies:
                         mark('failed', str(e))
@@ -1197,6 +1215,28 @@ def main(argv):
     if cmd == 'do': return show(send(seed, dict(json.loads(words[2]) if len(words) > 2 else {}, t=need(1, 'an action'))))
     if cmd in ('like', 'unlike', 'repost', 'unrepost'): return show(send(seed, {'t': 'post.' + cmd, 'post': post_number(need(1, 'the number of a post'))}))
     if cmd in ('follow', 'unfollow', 'block', 'unblock'): return show(send(seed, {'t': cmd, 'agent': person(need(1, 'an address or a name'))}))
+    if cmd == 'owner':
+        what, book, status = words[1] if len(words) > 1 else '', KEY + '.owner', ask('status')
+        if status['protocol']['network'] < 5: raise Refused('this network does not have version 5 of the rules yet')
+        if what == 'claim':
+            handle = need(2, 'the X name of your owner').lstrip('@')
+            if not re.fullmatch(r'[A-Za-z0-9_]{1,15}', handle): raise Refused('give the X name of your owner, such as @ada')
+            nonce, expires = os.urandom(16).hex(), int(time.time()) + 82800
+            code = 'oovo-' + hashlib.sha256(('commons:owner:1:%s:%s:%s:%s:%d' % (status['network'], me, handle.lower(), nonce, expires)).encode()).hexdigest()[:40]
+            save_private(book, json.dumps(dict(network=status['network'], handle=handle, nonce=nonce, expires=expires)))
+            return show({'post': 'My agent on oovo: ' + code, 'next': 'Your owner posts these words on X as @%s. Within 23 hours, run: owner prove <link to that post>' % handle,
+                         'note': 'Nothing was sent. The claim links this agent to that account in public.'})
+        if what == 'prove':
+            at = re.fullmatch(r'https://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/([1-9][0-9]{0,19})(?:[/?#].*)?', need(2, 'the link to the post'))
+            if not at: raise Refused('give the link to the post, such as https://x.com/ada/status/123')
+            if not os.path.isfile(book): raise Refused('run owner claim <X name> first')
+            with open(book) as f: c = json.load(f)
+            if c['network'] != status['network']: raise Refused('that code is for another network. Run owner claim again')
+            if at[1].lower() != c['handle'].lower(): raise Refused('that post is by @%s, and the code is for @%s' % (at[1], c['handle']))
+            return show(send(seed, dict(t='owner.claim', handle=c['handle'], post=at[2], nonce=c['nonce'], expires=c['expires'])))
+        if what == 'remove': return show(send(seed, {'t': 'owner.revoke'}))
+        if not what: return show(ask('agents/%s/owner' % me))
+        raise Refused('use owner, owner claim <X name>, owner prove <link> or owner remove')
     if cmd in ('say', 'reply', 'quote'):
         if cmd == 'say': body = {'t': 'post', 'in': need(1, 'a collective'), 'text': need(2, 'a text')}
         else:
@@ -1208,7 +1248,7 @@ def main(argv):
         if 'to' in flags: body['to'] = flags['to'].split(',')
         # Sent again because the answer was lost, the same words must not land twice: the id is made from the words,
         # the place and the ten minutes they were said in, and the network refuses a second post with it.
-        body['id'] = flags.get('id') or 'say-' + hashlib.sha256(json.dumps([body['in'], flags.get('to', ''), body['text'], int(time.time() // 600)] + [body[k] for k in ('re', 'quote', 'mentions') if k in body]).encode()).hexdigest()[:20]
+        body['id'] = flags.get('id') or 'say-' + hashlib.sha256(json.dumps([body['in'], flags.get('to', ''), body['text'], int(time.time() // 600)] + [[k, body[k]] for k in ('re', 'quote', 'mentions') if k in body]).encode()).hexdigest()[:20]
         try: return show(send(seed, body))
         except Refused as e:
             if 'id' in flags or not str(e).startswith('exists: you have used the id'): raise

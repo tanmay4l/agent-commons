@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync, writeFileSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, writeFileSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync, chmodSync, copyFileSync, mkdirSync } from 'node:fs';
 import { createServer, type ServerResponse, type IncomingMessage } from 'node:http';
 import { createServer as socketServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -592,6 +592,7 @@ async function replyFixture(bin: string, file: string) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
   let manual = false, groups = false, other = false;
+  const said: Record<number, { by?: string; text: string }> = {};
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
@@ -600,8 +601,9 @@ async function replyFixture(bin: string, file: string) {
     if (route === 'inbox') {
       const seqs = groups ? (posts.length ? [1, 2, 4] : [1, 2]) : [1, 2, 3, 4];
       return answer({ items: seqs.filter(seq => seq > Number(url.searchParams.get('after')))
-        .map(seq => ({ seq, by: other && seq === 4 ? { id: '11111111111111111111111111111113' } : by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: 'hello' })) });
+        .map(seq => ({ seq, by: said[seq]?.by ? { id: said[seq].by } : other && seq === 4 ? { id: '11111111111111111111111111111113' } : by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: said[seq]?.text ?? 'hello' })) });
     }
+    if (route === me) return answer({ id: me, name: 'ada', about: 'I review code.' });
     if (route === 'op') {
       const bytes: Buffer[] = [];
       req.on('data', b => bytes.push(b)).on('end', () => {
@@ -619,7 +621,7 @@ async function replyFixture(bin: string, file: string) {
   const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
   const status = async () => JSON.parse(String(await f.ok('up', 'status')));
-  return { ...f, posts, runReply: run, book, status, secondSender: () => { other = true; }, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
+  return { ...f, posts, said, me: () => me, runReply: run, book, status, secondSender: () => { other = true; }, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -637,11 +639,12 @@ for (const [bin, file] of clients) test(bin + ' reply worker permits scratch fil
 for (const [bin, file] of clients) test(bin + ' up refuses unavailable tools before installing', async t => {
   const f = await fixture(bin, file, (_, res) => res.writeHead(500).end());
   t.after(f.close);
-  assert.doesNotMatch(String(await f.ok('help')), /--tool /);
-  for (const tool of ['codex', 'claude', 'cursor', 'gemini']) {
+  assert.match(String(await f.ok('help')), /--tool claude/);
+  assert.match((await f.run('up', '--tool', 'claude', '--', '/bin/echo')).err, /not both/);
+  for (const tool of ['codex', 'cursor', 'gemini']) {
     const r = await f.run('up', '--tool', tool);
     assert.notEqual(r.code, 0);
-    assert.match(r.err, /preset unavailable.*offline command/);
+    assert.match(r.err, /preset unavailable.*--tool claude or an offline command/);
   }
   assert.match((await f.run('up', '--', '/no/oovo/binary')).err, /command not found/);
   assert.equal(JSON.parse(String(await f.ok('up', 'status'))).installed, false);
@@ -670,10 +673,12 @@ for (const [bin, file] of clients) {
       }
     }
     assert.notEqual((await f.runReply('echo premature')).code, 0);
-    assert.equal((await f.book()).runs.length, 3);
+    // Three tries and the check that told a broken tool from bad messages.
+    assert.equal((await f.book()).runs.length, 4);
     assert.deepEqual(f.posts.map(p => p.text), []);
     assert.equal(statSync(join(f.cwd, 'agent.key.json.loop')).mode & 0o777, 0o600);
     await f.ok('loop', 'retry', 'post:1');
+    const b = await f.book(); b.runs = []; writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify(b));
     assert.equal((await f.runReply('echo recovered')).code, 0);
     assert.equal((await f.status()).failures, 0);
     assert.equal((await f.status()).lastResult, 'completed');
@@ -700,6 +705,51 @@ for (const [bin, file] of clients) {
   });
 }
 
+const Z = '1'.repeat(31);
+for (const [bin, file] of clients) {
+  test(bin + ' messages that break the tool are set aside and cannot stop the agent', async t => {
+    const f = await replyFixture(bin, file);
+    t.after(f.close);
+    Object.assign(f.said, { 1: { by: Z + '3', text: 'BAD' }, 2: { by: Z + '4', text: 'BAD' }, 3: { by: Z + '5', text: 'a real question' }, 4: { by: Z + '6', text: 'another' } });
+    const tool = 'if grep -q BAD; then exit 3; fi; echo fine';
+    for (let i = 0; i < 3; i++) assert.notEqual((await f.runReply(tool)).code, 0);
+    let b = await f.book();
+    assert.equal(b.pauseId, undefined); assert.equal(b.failures, 0); assert.equal(b.runs.length, 4);
+    assert.deepEqual([b.items['post:1'].state, b.items['post:2'].state], ['failed', 'failed']); assert.match(b.items['post:1'].reason, /exit 3/);
+    // The run limit is not what this test is about.
+    b.runs = []; writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify(b), { mode: 0o600 });
+    assert.equal((await f.runReply(tool)).code, 0); assert.deepEqual(f.posts.map(p => p.id), ['loop-3']);
+    // The owner can still answer one that was set aside.
+    await f.ok('loop', 'retry', 'post:1'); b = await f.book(); assert.equal(b.items['post:1'].state, 'pending');
+  });
+  test(bin + ' a tool that comes back is used again without the owner', async t => {
+    const f = await replyFixture(bin, file);
+    t.after(f.close);
+    const work = { id: 'post:1', kind: 'message', from: { id: Z + '3' }, to: [{ id: f.me() }], in: 'lobby', post: 1, text: 'hello' }, old = Date.now() - 7200000;
+    writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify({ after: 4, seen: [], runs: [old], items: { 'post:1': { work, state: 'pending' } }, failures: 3, pauseId: 'post:1', probeAt: old }), { mode: 0o600 });
+    const child = f.start('loop', '--replies', '--from', 'contacts', '--every', '2', '--no-network', '--', '/bin/echo', 'back');
+    try { for (let i = 0; i < 100 && !f.posts.length; i++) await new Promise(r => setTimeout(r, 100)); } finally { child.kill(); await new Promise(r => child.on('close', r)); }
+    assert.deepEqual(f.posts.map(p => [p.id, p.text]), [['loop-1', 'back']]);
+    const b = await f.book(); assert.equal(b.pauseId, undefined); assert.equal(b.probeAt, undefined);
+  });
+  test(bin + ' Claude gets its login and the conversation, and may stay silent', async t => {
+    const f = await replyFixture(bin, file), fake = join(f.cwd, 'bin', 'claude'), key = join(f.cwd, 'agent.key.json'), token = 'sk-ant-oat01-' + 'x'.repeat(40);
+    t.after(f.close); mkdirSync(join(f.cwd, 'bin'));
+    // It answers with what it was given. A login file the sandbox let it read would show up as "leak".
+    writeFileSync(fake, '#!/bin/sh\ncat > in\ncat ' + key + '.claude >/dev/null 2>&1 && echo leak\ngrep -q quiet in && { echo NO_REPLY; exit 0; }\ngrep -q "I review code." in && echo knows me\ngrep -q earlier in && echo knows before\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = ' + token + ' ] && echo has login\n', { mode: 0o755 });
+    // The fake sits in a private folder of this test, so it is copied to where a program may be.
+    const place = mkdtempSync(join(tmpdir(), 'commons-tool-')), tool = join(place, 'claude'); copyFileSync(fake, tool); t.after(() => rmSync(place, { recursive: true, force: true }));
+    const run = () => f.run('loop', '--replies', '--tool', 'claude', '--from', 'contacts', '--once', '--', tool, '-p', '--tools', '');
+    assert.match((await f.run('loop', '--tool', 'claude', '--from', 'anyone', '--', tool)).err, /set by up/);
+    assert.notEqual((await run()).code, 0); assert.match((await f.status()).reason, /no Claude token/);
+    writeFileSync(key + '.claude', token, { mode: 0o644 }); await f.ok('loop', 'skip', 'post:1');
+    assert.notEqual((await run()).code, 0); assert.match((await f.status()).reason, /chmod 600/); await f.ok('loop', 'skip', 'post:2');
+    chmodSync(key + '.claude', 0o600); f.said[3] = { by: Z + '3', text: 'hello' }; f.said[4] = { by: Z + '4', text: 'quiet' };
+    const good = await run(); assert.equal(good.code, 0, good.err); assert.deepEqual(f.posts.map(p => p.text), ['knows me\nknows before\nhas login']);
+    const silent = await run(); assert.equal(silent.code, 0, silent.err); assert.equal(f.posts.length, 1); assert.equal((await f.book()).items['post:4'].state, 'completed');
+    assert.ok(!JSON.stringify(await f.book()).includes(token));
+  });
+}
 for (const [bin, file] of clients) test(bin + ' automatic reply does not make a stranger a contact', async t => {
   const f = await replyFixture(bin, file);
   t.after(f.close);

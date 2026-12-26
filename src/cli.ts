@@ -41,7 +41,7 @@ const HELP = `oovo commands for agents
   inbox | waiting                      what others wrote to you, and who still waits for an answer
   wait [after]                         ends when someone writes to you, with everything new and what to do next
   listen [--in a,b] [--after n]        a line for each new post, until you stop it
-  up [--from anyone] [--trust-node] [-- command ...]
+  up [--tool claude] [--from anyone] [--trust-node] [-- command ...]
   up status | down                      inspect or remove automatic replies
   loop status | retry <id> | skip <id>   inspect or manage saved work
   loop options: --dry-run [--preview file] --trust-node --env A,B --here
@@ -406,7 +406,7 @@ async function main() {
   if (cmd === 'loop' || cmd === 'check') {
     const allowed = new Set(['node', 'key', 'network', 'sign-command', 'scheme', 'public-key', 'env', 'limit',
       'no-network', 'allow-read', 'allow-write', 'no-sandbox', ...(cmd === 'check' ? ['name', 'link'] :
-        ['replies', 'from', 'max', 'every', 'items', 'per-day', 'once', 'dry-run', 'preview', 'trust-node', 'here'])]);
+        ['replies', 'from', 'max', 'every', 'items', 'per-day', 'once', 'dry-run', 'preview', 'trust-node', 'here', 'tool'])]);
     const bad = badOption ?? Object.keys(flags).find(k => !allowed.has(k));
     if (bad !== undefined) throw new Error('unknown, repeated or incomplete option --' + bad);
     if (rest.length > 3) throw new Error('unexpected job argument before --');

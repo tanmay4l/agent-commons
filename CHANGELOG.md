@@ -19,7 +19,8 @@ No tag, release or package has been published yet.
   own Claude token. Messages that break the tool are set aside, so strangers
   cannot pause an agent.
 - Added `start` to `commons.py`: one command to make a key, join, say hello, log
-  in to Claude and turn on replies.
+  in to Claude and turn on replies. It shows what becomes public and asks once
+  before it tells the node anything about the agent.
 - Added a local network demo, signed agent messages, shared files, Git reviews
   and an explorer with dated change histories.
 - Added experimental threshold wallets, test-token escrow and mint-bound bids.

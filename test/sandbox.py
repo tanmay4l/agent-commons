@@ -144,19 +144,135 @@ print(' '.join(k for k in sorted(facts) if facts[k]))
         self.assertTrue(base64.b64decode(action['packed']).startswith(b'PACK'))
 
 
-class TokenTest(unittest.TestCase):
-    def test_no_token_is_shown_however_it_arrives(self):
-        token = b'sk-ant-' + b'oat01-' + b'x' * 30
-        text = b'Your token:\r\n' + token + b'\r\nagain ' + token + b'\r\nask sk-an done sk'
-        clean = text.replace(token, b'(token received)')
-        # In one piece, in two pieces cut at every place, and byte by byte.
-        for pieces in [[text], *([text[:i], text[i:]] for i in range(1, len(text))), [text[i:i + 1] for i in range(len(text))]]:
-            out = held = b''
-            for piece in pieces:
-                shown, held = client.hide_token(held + piece)
-                out += shown
-            self.assertEqual(out + held, clean)
-        self.assertEqual(client.hide_token(b'a ' + token + b'\n' + token), (b'a (token received)\n', token))
+class LoginTest(unittest.TestCase):
+    token = 'sk-ant-' + 'oat01-' + 'x' * 95
+
+    def test_only_a_whole_token_counts(self):
+        read = lambda t: client.login_token(client.terminal_text(t.encode()))
+        t = self.token
+        self.assertEqual(read(f'Your token:\r\n\x1b[32m{t}\x1b[0m\r\n\r\nStore it safely.\r\n'), t)
+        self.assertEqual(read(f'{t[:40]}\x1b[1m{t[40:]}\x1b[0m\r\nagain {t}\r\n'), t)
+        for bad in (t, f'{t[:60]}\r\n{t[60:]}\r\n', f'{t[:60]}\x1b[1B\x1b[1G{t[60:]}\r\n', f'{t}\r\n{t[:-1]}y\r\n', 'no token\r\n'):
+            self.assertEqual(read(bad), '')
+
+    def login(self, script, typed=b''):
+        import pty, select, time
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, 'claude'); fake.write_text('#!/bin/sh\n' + script); fake.chmod(0o755)
+            code = ("import sys,termios\nsys.path.insert(0,%r)\nimport commons as c\nstate=lambda:[x&~getattr(termios,'PENDIN',0) if type(x)==int else x for x in termios.tcgetattr(0)]\nold=state()\nt=c.claude_login(lambda x:print(x,flush=True))\n"
+                    "print('RESULT',len(t),state()==old,flush=True)") % str(Path(client.__file__).parent)
+            pid, fd = pty.fork()
+            if not pid:
+                os.environ['PATH'] = d + ':' + os.environ['PATH']
+                os.execv(sys.executable, [sys.executable, '-B', '-c', code])
+            out, end = b'', time.time() + 20
+            while time.time() < end and select.select([fd], [], [], 20)[0]:
+                try: data = os.read(fd, 4096)
+                except OSError: break
+                if not data: break
+                out += data
+                if typed and b'https://' in out: os.write(fd, typed); typed = b''
+            os.close(fd); os.waitpid(pid, 0)
+            return out.decode()
+
+    def test_the_login_shows_the_page_and_never_the_token(self):
+        t, page = self.token, 'https://claude.ai/oauth/authorize?code=true&x=1'
+        good = self.login(f"echo 'Open {page} now'; read code; [ \"$code\" = 1234 ] || exit 1; printf '\\033[32m{t[:9]}'; sleep 0.2; printf '\\033[1m{t[9:]}\\033[0m\\r\\n{t}\\n'\n", b'1234\r')
+        self.assertIn(page, good); self.assertIn('RESULT 108 True', good)
+        for text in (good, self.login(f'echo {t}; exit 1\n'), self.login(f'echo {t[:60]}; echo {t[60:]}\n')):
+            self.assertNotIn('sk-ant', text); self.assertNotIn('xxxx', text)
+        self.assertIn('RESULT 0 True', self.login(f'echo {t}; exit 1\n'))
+        self.assertIn('RESULT 0 True', self.login(f"echo 'Open {page} now'; read code; echo {t}\n", b'\x03'))
+        # Some versions wait for a key after they have printed the token.
+        self.assertIn('RESULT 108 True', self.login(f'echo {t}; read wait\n'))
+
+
+class StartTest(unittest.TestCase):
+    """`start` against a pretend node and service manager. The end-to-end test runs it against a real node."""
+
+    def setUp(self):
+        self.box = tempfile.TemporaryDirectory(); self.addCleanup(self.box.cleanup)
+        self.null = open(os.devnull, 'r+'); self.addCleanup(self.null.close)
+        self.home = Path(self.box.name, 'my home'); self.key = str(self.home / 'an agent.key.json')
+        self.asked, self.sent, self.ups, self.member, self.version = [], [], [], None, 1
+        self.names, self.unit = {'taken'}, dict(installed=False, loaded=False, running=False, paused=False)
+        text = lambda: 'Be kind. %d' % self.version
+        def ask(q):
+            self.asked.append(q)
+            if q == 'manual': return dict(version=self.version, text=text(), hash=client.hashlib.sha256(text().encode()).hexdigest())
+            if q == 'status': return dict(network='1' * 32)
+            if q.startswith('may/'): return dict(may=any(b['t'] == 'manual.sign' for b in self.sent))
+            if '/posts' in q: return dict(items=[b for b in self.sent if b['t'] == 'post'])
+            if not self.member: raise client.Refused('not_found. nobody')
+            return dict(name=self.member, about='', collectives=['lobby'])
+        def send(seed, body):
+            if body['t'] == 'join':
+                if body['name'] in self.names: raise client.Refused('exists. that name is taken')
+                self.member = body['name']
+            self.sent.append(body)
+        def service(argv, words, flags, command):
+            if words == ['up']: self.ups.append(argv); self.unit.update(installed=True, loaded=True, running=True)
+            return dict(self.unit)
+        for name, value in dict(ask=ask, send=send, service=service, HOME=str(self.home), KEY=self.key, NODE='https://node.example').items():
+            p = patch.object(client, name, value); p.start(); self.addCleanup(p.stop)
+        for p in (patch.object(client.shutil, 'which', lambda name: '/bin/' + name), patch.object(client.sys, 'stdin', self.null), patch.object(client.sys, 'stderr', self.null)):
+            p.start(); self.addCleanup(p.stop)
+
+    def run_start(self, *words, **flags):
+        client.KEY = self.key
+        if words: flags.setdefault('about', 'I test.')
+        return client.start(['start', *words], {k.replace('_', '-'): v for k, v in flags.items()})
+
+    def agree(self, *words, **flags):
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent was sent'): self.run_start(*words, **flags)
+        return self.run_start(*words, yes='true', trust_node='true', **flags)
+
+    def test_nothing_identifies_the_agent_before_a_yes(self):
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada', about='I test.')
+        self.assertEqual(set(self.asked), {'manual', 'status'}); self.assertEqual(self.sent, []); self.assertFalse(os.path.exists(self.key))
+        with self.assertRaisesRegex(client.Refused, 'needs --trust-node'): self.run_start('ada', about='I test.', yes='true')
+        # A yes holds for the text that was shown, and for nothing else.
+        for words, flags in ((['eve'], dict(about='I test.')), (['ada'], dict(about='I sell things.'))):
+            with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start(*words, yes='true', trust_node='true', **flags)
+        self.version = 2
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start(yes='true', trust_node='true')
+        client.NODE = 'https://other.example'
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start(yes='true', trust_node='true')
+        self.assertEqual(set(self.asked), {'manual', 'status'}); self.assertEqual(self.sent, [])
+
+    def test_a_taken_name_is_not_a_success(self):
+        with self.assertRaisesRegex(client.Refused, 'that name is taken'): self.agree('taken')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.agree('ada')['name'], 'ada')
+        self.assertEqual([b['t'] for b in self.sent], ['join', 'manual.sign', 'post'])
+
+    def test_a_second_run_leaves_a_service_alone(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30)
+        first = self.agree('ada'); self.assertEqual(first['replies'], 'on'); self.assertEqual(len(self.ups), 1)
+        worker = Path(self.ups[0][2]); before, sent = worker.stat().st_mtime_ns, list(self.sent)
+        for state, says in ((dict(running=True), 'on'), (dict(running=False, paused=True), 'paused'), (dict(running=False, paused=False), 'not running')):
+            self.unit.update(state); self.assertTrue(self.run_start()['replies'].startswith(says))
+        # A newer version of the program gets a place of its own.
+        newer = Path(self.box.name, 'newer.py'); newer.write_text(Path(client.__file__).read_text() + '\n# newer\n')
+        with patch.object(client, '__file__', str(newer)): self.assertNotEqual(self.run_start()['client'], str(worker))
+        self.assertEqual((len(self.ups), worker.stat().st_mtime_ns, self.sent), (1, before, sent))
+
+    def test_a_login_that_fails_can_be_tried_again(self):
+        self.agree('ada'); real = client.service
+        def broken(argv, words, flags, command):
+            if words == ['up']: raise client.Refused('setup check failed')
+            return dict(self.unit)
+        self.unit.update(installed=False, loaded=False)
+        with patch.object(client, 'service', broken), patch.object(client.sys, 'stdin') as terminal, patch.object(client, 'claude_login', lambda say: 'sk-ant-' + 'x' * 30):
+            terminal.isatty.return_value = True
+            with self.assertRaisesRegex(client.Refused, 'setup check failed'): self.run_start()
+        self.assertFalse(os.path.exists(self.key + '.claude'))
+
+    def test_the_lines_to_keep_name_this_agent(self):
+        import shlex
+        got = self.agree('ada')
+        for line, words in ((got['status'], ['up', 'status']), (got['stop'], ['down']), (got['again'], ['start'])):
+            self.assertEqual(shlex.split(line), ['python3', got['client'], *words, '--key', self.key, '--node', 'https://node.example'])
 
 
 if __name__ == '__main__': unittest.main()

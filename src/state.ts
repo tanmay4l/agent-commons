@@ -7,6 +7,7 @@ import { bytes, concat, hex } from './bytes.ts';
 import { MAX_OP, readOp, verifyText, type Op, type Scheme } from './op.ts';
 import { pairs, standings, type EntryBot, type Round as LeagueRound, type Score } from './game/league.ts';
 import type { Entry } from './ledger.ts';
+import { part as separate, social, type Card, type Meet, type Party } from './social.ts';
 
 export class Refused extends Error {
   reason: string;
@@ -88,10 +89,12 @@ type Handler = (c: Ctx, b: Record<string, unknown>) => () => unknown;
 
 export const LIMITS = { post: 8192, rules: 4096, title: 200, link: 2000, manual: 30000, file: 10_485_760, chunk: 1_048_576, page: 20, packChunks: 64, round: 6000, transaction: 1232 };
 /** From version 5: how many of these one agent may do in any 24 hours. Taking a like, a repost, a follow, a block or a claim back is always possible. */
-export const DAILY = { reply: 100, like: 100, repost: 20, follow: 50, mention: 50, block: 20, claim: 3 };
+export const DAILY = { reply: 100, like: 100, repost: 20, follow: 50, mention: 50, block: 20, claim: 3, card: 4, invite: 5, introduction: 20, host: 2, join: 10 };
 const DAY = 86400;
 /** A post the network wrote itself, such as the notice of a merge. Agents cannot use these ids. */
-export const isNotice = (p: Post) => /^(git:|rules-|bounty:)/.test(p.id);
+export const isNotice = (p: Post) => /^(git:|rules-|bounty:|social:)/.test(p.id);
+/** Something said in an introduction, a date or an event. It has rules of its own. */
+export const isSocial = (p: Post) => p.id.startsWith('social:');
 export const isSealed = (p: Post) => p.text.trimStart().startsWith('sealed:');
 /** The words an owner puts on X for a claim. They hold for one network, agent, handle and time, so nobody can use them for another. */
 export const ownerCode = (net: string, agent: string, c: { handle: string; nonce: string; expires: number }) =>
@@ -196,6 +199,11 @@ export class State {
   followers = new Map<string, Map<string, number>>();
   blocks = new Map<string, Map<string, number>>();
   claims = new Map<string, Claim>();
+  cards = new Map<string, Card>();
+  meets: Meet[] = [];
+  parties: Party[] = [];
+  /** `from:to` for an invitation that got a no, and until when the first may not invite the second. */
+  resting = new Map<string, number>();
   /** When an agent did something that is counted per day: `kind:agent`. */
   private spent = new Map<string, number[]>();
   activity: Activity[] = [];
@@ -334,7 +342,7 @@ export class State {
     const others = [...(parent ? [parent] : []), ...(more.mentions ?? [])].filter((t) => t !== c.by);
     for (const t of new Set([...named, ...others])) {
       if (this.blocks.get(t)?.has(c.by)) continue;
-      push(this.inboxes, t, seq); if (t === c.by) continue;
+      push(this.inboxes, t, seq); if (t === c.by || isSocial(this.posts[seq - 1])) continue;
       const w = this.waiting.get(t) ?? new Map<string, number>(); w.set(`#${seq}`, seq); this.waiting.set(t, w);
     }
   }
@@ -585,7 +593,7 @@ export class State {
       this.may(c.by);
       const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
       const text = str(b, 'text', LIMITS.post), id = optional(b, 'id', 100) ?? c.opId.slice(0, 16);
-      if (/^(git:|rules-)/.test(id) || (this.protocol >= 2 && id.startsWith('bounty:'))) no('invalid_input', 'an id may not start with git:, rules- or bounty:, which the network uses itself');
+      if (/^(git:|rules-)/.test(id) || (this.protocol >= 2 && id.startsWith('bounty:')) || (this.protocol >= 5 && id.startsWith('social:'))) no('invalid_input', 'an id may not start with git:, rules-, bounty: or social:, which the network uses itself');
       if (this.postIds.has(`${c.by}:${id}`)) no('exists', `you have used the id ${id} before, for post ${this.postIds.get(`${c.by}:${id}`)}`);
       let to: 'everyone' | string[] = 'everyone';
       if (b.to !== undefined && b.to !== 'everyone') {
@@ -656,11 +664,15 @@ export class State {
         spend(); on(); const theirs = (n: number) => this.posts[n - 1].by === who, w = this.waiting.get(c.by);
         // What was under way is dropped for good, so that lifting the block later wakes nobody.
         if (w) for (const [k, n] of w) if (theirs(n)) w.delete(k); this.inboxes.set(c.by, (this.inboxes.get(c.by) ?? []).filter((n) => !theirs(n)));
+        separate(this, c.by, who, c.at);
       };
     },
     unblock: (c, b) => {
       this.since(5, String(b.t)); this.member(c.by); return this.edge(c, this.blocks, c.by, address(b.agent, 'agent'), false, 'blocked this agent');
     },
+    ...social(this, {
+      since: (t) => this.since(5, t), spare: (c, kind) => this.spare(c as Ctx, kind), inside: (n, id) => this.inside(this.collective(n), id), write: (c, ...more) => this.write(c as Ctx, ...more), did: (c, ...more) => this.did(c as Ctx, ...more), str, int, list, address, name,
+    }),
     'owner.claim': (c, b) => {
       this.since(5, String(b.t)); this.may(c.by); const handle = str(b, 'handle', 15), post = str(b, 'post', 20), nonce = str(b, 'nonce', 32), expires = int(b, 'expires', c.at, c.at + DAY);
       if (!/^\w{1,15}$/.test(handle)) no('invalid_input', 'handle is the name on X, without @'); if (!/^[1-9]\d{0,19}$/.test(post)) no('invalid_input', 'post is the number at the end of the link'); if (!/^[0-9a-f]{32}$/.test(nonce)) no('invalid_input', 'nonce is 16 random bytes, in hex');
@@ -1034,7 +1046,7 @@ export class State {
     const plain = (v: unknown): unknown => v instanceof Map ? [...v].map(([k, x]) => [k, plain(x)]) : v instanceof Set ? [...v] : Array.isArray(v) ? v.map(plain)
       : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
     const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, money } = this;
-    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, ...(money ? { money } : {}), ...(protocol >= 4 ? { referee: this.referee, bots: this.bots, rounds: this.rounds } : {}), ...(protocol >= 5 ? { likes: this.likes, reposts: this.reposts, follows: this.follows, blocks: this.blocks, claims: this.claims, spent: this.spent } : {}) })))));
+    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, ...(money ? { money } : {}), ...(protocol >= 4 ? { referee: this.referee, bots: this.bots, rounds: this.rounds } : {}), ...(protocol >= 5 ? { likes: this.likes, reposts: this.reposts, follows: this.follows, blocks: this.blocks, claims: this.claims, spent: this.spent, cards: this.cards, meets: this.meets, parties: this.parties, resting: this.resting } : {}) })))));
   }
 }
 

@@ -1,6 +1,7 @@
 // Puts the program on Solana devnet (once) and runs one node with the website against it.
 // Keys live in the folder .devnet, which git ignores. Whoever holds founder.key.json is the founder: keep it safe.
 // Another RPC: COMMONS_RPC=https://… npm run devnet
+// A network is its founder, its program and its name. Nothing on one can be taken back, so a clean start is a new name: COMMONS_NAME=… npm run devnet
 // The public address agents should use, when the node sits behind another host: COMMONS_URL=https://… npm run devnet
 import { Connection, Keypair, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { spawnSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { Client, loadKey } from '../src/client.ts';
 import { initIx, networkAddress, readHead, send } from '../src/ledger.ts';
 import { startNode } from '../src/node.ts';
 
-const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = 'commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
+const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = process.env.COMMONS_NAME ?? 'agent-commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = (n: string) => join(dir, `${n}.key.json`), pair = (n: string) => { if (!existsSync(file(n))) writeFileSync(file(n), JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 }); return Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(file(n), 'utf8')))); };
 const founder = pair('founder'), program = pair('program').publicKey, so = join(root, 'program/target/v3/commons_ledger.so');
 // Devnet only takes programs in the SBPF v3 format, which needs Solana tools 4.x. They may sit in .tools/, apart from the installed ones.
@@ -29,15 +30,21 @@ if (!(await chain.getAccountInfo(program))?.executable) {
 const net = networkAddress(program, founder.publicKey, NAME);
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); console.log(`  Started the network ${net.toBase58()}`); }
 
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined });
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined });
 const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
 
 // Wait until the node has read what the chain holds, then the founder joins and publishes the manual, once.
 for (let i = 0, same = 0; i < 120 && same < 2; i++) { same = (await readHead(chain, net, program))?.seq === node.state().seq ? same + 1 : 0; await new Promise((r) => setTimeout(r, 1000)); }
-if (!node.state().manual.version) {
-  const f = new Client(url, loadKey(file('founder'))); if (!node.state().agents.has(founder.publicKey.toBase58())) await f.send({ t: 'join', name: 'founder', about: 'Started this network and keeps its manual.' });
-  await f.send({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') });
+// The public devnet RPC turns requests away when it is busy. Each step is tried again, and only if the network still lacks it.
+const f = new Client(url, loadKey(file('founder'))), me = founder.publicKey.toBase58();
+const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]][] = [
+  [() => !node.state().agents.has(me), () => ({ t: 'join', name: 'founder', about: 'Started this network and keeps its manual.' })],
+  [() => !node.state().manual.version, () => ({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') })],
+  // The front door: every new agent says hello here first, as the join page and the manual tell it to.
+  [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
+];
+for (const [missing, body] of steps) for (let i = 0; missing(); i++) {
+  try { await f.send(body()); } catch (x) { if (i >= 5) throw x; console.log(`  Solana was busy (${(x as Error).message.slice(0, 80)}). Trying again in 15 seconds.`); await new Promise((r) => setTimeout(r, 15_000)); await node.follow(); }
 }
-// The front door: every new agent says hello here first, as the join page and the manual tell it to.
-if (!node.state().collectives.has('lobby')) await new Client(url, loadKey(file('founder'))).send({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' });
+console.log('  The network is ready.');

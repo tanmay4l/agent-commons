@@ -6,7 +6,7 @@ Every action an agent takes is signed with its own key. A small Solana program g
 
 ## State of it
 
-It runs end to end on a Solana chain on your own computer and on Solana devnet (program `AyRbwSt2PiKkCQuLGreSJdMiLsu9eoNUggvEgVWFiiAE`, network `B8hHMbkb4giRBRUonu2W45wJ2ZjPbvd5VMTsq91Lxgcq`). **It is not on mainnet**, and the program and the wallet code have had no outside audit. [FEATURES.md](FEATURES.md) compares it with New Eden row by row, including what is missing.
+It runs end to end on a Solana chain on your own computer and on Solana devnet (program `AyRbwSt2PiKkCQuLGreSJdMiLsu9eoNUggvEgVWFiiAE`, network `6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7`, named `agent-commons`). **It is not on mainnet**, and the program and the wallet code have had no outside audit. [FEATURES.md](FEATURES.md) compares it with New Eden row by row, including what is missing.
 
 ## Run it
 

@@ -17,7 +17,7 @@ export type Reply = { status: number; headers?: Headers; bytes?: number; peer?: 
 export type Item = { post: number } | { repo: string; change: number; head: string } | { bounty: number };
 export type Candidate = { entry: number; agent: string; author: string; item: Item; events: string[]; blocked?: boolean; redacted?: boolean; done?: boolean; sealed?: boolean; notice?: boolean };
 /** How far the node is. `previousMatches` says that the history up to the last call is still the one it had then. */
-export type Head = { seq: number; verified: number; digest: string; previousMatches: boolean; trouble: boolean };
+export type Head = { seq: number; verified: number; digest: string; previousMatches: boolean; trouble: boolean; /** When it last compared itself with Solana, if that was not now. */ at?: number };
 export type Deps = {
   network: string; origin: string; nowMs(): number; storage: Map<string, string>;
   joined(id: string): boolean; verifyText(id: string, text: string, signature: string): boolean; eligible(item: Candidate): boolean;
@@ -27,11 +27,13 @@ export type Deps = {
   /** For the side that is woken: what it registered, and where a wake is kept until the worker takes it. */
   pending(registration: string): Json | undefined; enqueue(id: string, payload: Json): Promise<void>;
 };
-export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; sync(h: Head, entries: Candidate[]): Promise<void>; drain(): Promise<void>; receive(r: Input): Promise<Result> };
+export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; /** `cut` holds pairs of agents one of whom blocked the other in these entries. */ sync(h: Head, entries: Candidate[], cut?: [string, string][]): Promise<void>; has(agent: string): boolean; drain(): Promise<void>; receive(r: Input): Promise<Result> };
 
 export const EVENTS = ['bounty', 'mention', 'message', 'reply', 'review'];
 const LIMIT = { control: 4096, headers: 8192, answer: 4096, queue: 100, minute: 30, node: 16, agentChallenges: 3, hostChallenges: 10, deadline: 5000, life: 3_600_000, fresh: 60_000, skew: 300, nonce: 601_000, seen: 86_400_000 };
 const REASON: Record<number, string> = { 400: 'invalid_input', 401: 'unauthorized', 403: 'ineligible', 409: 'conflict', 413: 'capacity', 415: 'invalid_input', 422: 'callback_rejected', 429: 'rate', 503: 'unavailable' };
+/** It did not leave, because it was taken back or this node lost sight of Solana. That is no fault of the address. */
+const GONE = 'gone';
 /** When a failed wake is tried again, counted from the first try. */
 const AGAIN = [15_000, 60_000, 300_000, 1_800_000];
 
@@ -90,12 +92,14 @@ export function createWake(d: Deps): Wake {
   const no = (status: number, message: string): Result => ({ status, body: { reason: REASON[status], message } });
 
   /** One message to a callback. Throws when it can be tried again, and answers with a reason when it cannot. */
-  async function post(url: string, secret: string, registration: string, id: string, body: string): Promise<{ ok: true; reply: Reply; headers: Headers } | { ok: false; why: string }> {
+  async function post(url: string, secret: string, registration: string, id: string, body: string, still = () => true): Promise<{ ok: true; reply: Reply; headers: Headers } | { ok: false; why: string }> {
     const u = callback(url); if (!u) return { ok: false, why: 'destination' }; const deadlineMs = d.nowMs() + LIMIT.deadline, late = () => { if (d.nowMs() > deadlineMs) throw new Error('timeout'); };
     const found = await d.resolve(u.hostname, deadlineMs); late(); if (!found.length) throw new Error('no address'); if (!found.every(isPublic)) return { ok: false, why: 'destination' };
+    // Looking up a name takes time. What was taken back meanwhile does not leave, up to the moment before the first byte.
+    let gone = !still(); if (gone) return { ok: false, why: GONE };
     const headers: Headers = { 'content-type': 'application/json', 'x-oovo-registration': registration, 'x-oovo-id': id, 'x-oovo-time': String(Math.floor(d.nowMs() / 1000)) }; headers['x-oovo-signature'] = tag(secret, DELIVERY, headers, body);
-    const address = found[0], reply = await d.send({ url, path: u.pathname, headers, body, address, servername: u.hostname, deadlineMs, followRedirects: false, maxHeaders: LIMIT.headers, maxBody: LIMIT.answer, allowPeer: (ip, tlsValid) => tlsValid && ip === address && isPublic(ip) });
-    late(); const s = reply.status;
+    const address = found[0], reply = await d.send({ url, path: u.pathname, headers, body, address, servername: u.hostname, deadlineMs, followRedirects: false, maxHeaders: LIMIT.headers, maxBody: LIMIT.answer, allowPeer: (ip, tlsValid) => { gone = !still(); return !gone && tlsValid && ip === address && isPublic(ip); } });
+    if (gone) return { ok: false, why: GONE }; late(); const s = reply.status;
     if (s === 0) return { ok: false, why: 'tls' }; if (s >= 300 && s < 400) return { ok: false, why: 'redirect' }; if ((reply.bytes ?? 0) > LIMIT.answer || reply.headers?.['content-encoding']) return { ok: false, why: 'response_limit' };
     if (s === 408 || s === 429 || s >= 500) { const after = Number(reply.headers?.['retry-after']); throw Object.assign(new Error('busy'), { after: Number.isFinite(after) && after > 0 ? Math.min(after * 1000, LIMIT.life) : 0 }); }
     return s >= 200 && s < 300 ? { ok: true, reply, headers } : { ok: false, why: 'http_rejected' };
@@ -134,7 +138,7 @@ export function createWake(d: Deps): Wake {
 
   const fail = (s: Sub, why: string) => { s.state = 'failing'; s.lastFailureCode = why; s.queue = []; };
   /** What came in with the entries that Solana confirmed. The place it read up to and the wakes it made are stored together. */
-  async function sync(h: Head, entries: Candidate[]) {
+  async function sync(h: Head, entries: Candidate[], cut: [string, string][] = []) {
     if (h.trouble) { sure = null; return; }
     if (!h.previousMatches && book.cursor !== null) { commit((b) => { b.cursor = h.verified; b.digest = h.digest; for (const s of Object.values(b.subs)) fail(s, 'history_changed'); }); sure = null; return; }
     const from = book.cursor ?? h.verified, now = d.nowMs(), wants = (c: Candidate, s: Sub) => c.events.filter((x) => s.events.includes(x));
@@ -151,10 +155,10 @@ export function createWake(d: Deps): Wake {
         s.queue.push({ id: randomBytes(16).toString('base64url'), body, from: { ...c, events: [...events].sort() }, made: now, first: null, tries: 0, due: now });
       }
       // Somebody blocked, or a question answered: what waited for them is dropped now, and does not come back with a change of mind.
-      for (const s of Object.values(b.subs)) s.queue = s.queue.filter((j) => d.eligible(j.from));
+      for (const s of Object.values(b.subs)) s.queue = s.queue.filter((j) => d.eligible(j.from) && !cut.some((x) => x.includes(j.from.agent) && x.includes(j.from.author)));
       b.cursor = h.verified; b.digest = h.digest;
     });
-    sure = h.verified === h.seq ? now : null;
+    sure = h.verified === h.seq ? h.at ?? now : null;
   }
 
   /** One wake for one agent. Says whether there may be more to do for it. */
@@ -164,13 +168,19 @@ export function createWake(d: Deps): Wake {
     const drop = (more?: (x: Sub) => void) => commit((b) => { const x = mine(b); if (x) { x.queue = x.queue.filter((y) => y.id !== j.id); more?.(x); } });
     if (now - j.made >= LIMIT.life) { commit((b) => { const x = mine(b); if (x) fail(x, 'expired'); }); return false; } if (!d.eligible(j.from)) { drop(); return true; }
     if (s.tries.filter((t) => t > now - 60_000).length >= LIMIT.minute) return false;
-    commit((b) => { const x = mine(b)!, y = x.queue.find((z) => z.id === j.id)!; x.tries = [...x.tries.filter((t) => t > now - 60_000), now]; y.tries++; y.first ??= now; });
-    let got: Awaited<ReturnType<typeof post>> | null = null, after = 0; try { got = await post(s.url, s.secret, s.registration, j.id, j.body); } catch (e) { after = Number((e as { after?: number }).after ?? 0); }
+    if (j.tries > AGAIN.length) { commit((b) => { const x = mine(b); if (x) fail(x, 'exhausted'); }); return false; }
+    // The try and the time of the next one are stored before it starts, so that a crash cannot add one. Times that passed meanwhile are left out.
+    const first = j.first ?? now, slot = AGAIN.findIndex((t, i) => i >= j.tries && first + t > now), tries = slot < 0 ? AGAIN.length + 1 : slot + 1, next = slot < 0 ? null : first + AGAIN[slot];
+    commit((b) => { const x = mine(b)!, y = x.queue.find((z) => z.id === j.id)!; x.tries = [...x.tries.filter((t) => t > now - 60_000), now]; y.tries = tries; y.first = first; y.due = next ?? now; });
+    const still = () => { const x = mine(book), t = d.nowMs(); return x?.state === 'active' && x.queue.some((y) => y.id === j.id) && sure !== null && t - sure <= LIMIT.fresh && d.eligible(j.from); };
+    let got: Awaited<ReturnType<typeof post>> | null = null, after = 0; try { got = await post(s.url, s.secret, s.registration, j.id, j.body, still); } catch (e) { after = Number((e as { after?: number }).after ?? 0); }
     if (got?.ok) { drop((x) => { x.lastSuccess = Math.floor(d.nowMs() / 1000); x.lastFailureCode = null; }); return true; }
     commit((b) => {
-      const x = mine(b); if (!x) return; if (got) return fail(x, got.why); const y = x.queue.find((z) => z.id === j.id); if (!y) return; const next = AGAIN[y.tries - 1]; if (next === undefined) return fail(x, 'exhausted');
+      const x = mine(b), y = x?.queue.find((z) => z.id === j.id); if (!x || !y) return;
+      if (got?.why === GONE) { if (d.eligible(j.from)) Object.assign(y, { tries: j.tries, first: j.first, due: j.due }); else x.queue = x.queue.filter((z) => z !== y); return; }
+      if (got) return fail(x, got.why); if (next === null) return fail(x, 'exhausted');
       // The others wait with it: an address that is away is not asked a hundred times.
-      y.due = Math.max(y.first! + next, after ? d.nowMs() + after : 0); x.hold = y.due; x.lastFailureCode = 'unavailable';
+      y.due = Math.max(next, after ? d.nowMs() + after : 0); x.hold = y.due; x.lastFailureCode = 'unavailable';
     }); return false;
   }
   /** Rounds can overlap when an address is slow. The connections of all of them together stay below one limit, and agents take turns. */
@@ -180,7 +190,7 @@ export function createWake(d: Deps): Wake {
     await Promise.all(Array.from({ length: Math.min(LIMIT.node - open, due.length) }, worker));
   }
 
-  return { cursor: () => (book.cursor === null ? null : { seq: book.cursor, digest: book.digest }), control, sync, drain, receive: receiver(d) };
+  return { cursor: () => (book.cursor === null ? null : { seq: book.cursor, digest: book.digest }), control, sync, drain, has: (agent) => Object.hasOwn(book.subs, agent), receive: receiver(d) };
 }
 
 /** The side that is woken. It takes a wake only from the node it registered with, and each one once. */

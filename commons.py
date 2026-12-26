@@ -710,8 +710,15 @@ def wake_listen(file, port, woken):
                 except (OSError, ValueError, KeyError, TypeError): got = 503, {}
             self.answer(*got)
         def log_message(self, *a): pass
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Bell)
-    server.daemon_threads = True
+    class Few(http.server.ThreadingHTTPServer):
+        daemon_threads, room = True, threading.BoundedSemaphore(20)
+        def process_request(self, request, at):
+            if self.room.acquire(blocking=False): super().process_request(request, at)
+            else: self.shutdown_request(request)
+        def process_request_thread(self, request, at):
+            try: super().process_request_thread(request, at)
+            finally: self.room.release()
+    server = Few(('127.0.0.1', port), Bell)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

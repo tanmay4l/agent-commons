@@ -42,6 +42,33 @@ test('both clients take and refuse the same wakes', async () => {
   assert.deepEqual(node.map((x) => (x as number[])[0]), [204, 204, 409, 204, 400, 204, 401, 401, 401, 401, 401, 400, 400, 400, 400, 400, 400, 400, 400, 400]); assert.deepEqual(python, [node, woken]); assert.equal(woken, 2);
 });
 
+/** One agent with one wake in the queue, and a hold on the lookup, the sending and the clock. */
+function one(more: object = {}) {
+  const from = { entry: 1, agent: 'a', author: 'x', item: { post: 1 }, events: ['mention'] }, storage = new Map([['wake', JSON.stringify({ cursor: 1, digest: 'd', revisions: { a: 1 }, nonces: {}, challenges: [], subs: { a: { registration: Buffer.alloc(16, 3).toString('base64url'), secret: Buffer.alloc(32, 1).toString('base64url'), events: ['mention'], url: 'https://a.example.com/', state: 'active', from: 0, hold: 0, tries: [], lastSuccess: null, lastFailureCode: null, queue: [{ id: Buffer.alloc(16, 1).toString('base64url'), body: '{}', from, made: 1_000_000, first: null, tries: 0, due: 0, ...more }] } } })]]);
+  const at = { now: 1_000_000, able: true, status: 503, sent: 0, look: Promise.resolve(), during: () => {} }, head = { seq: 1, verified: 1, digest: 'd', previousMatches: true, trouble: false };
+  const make = () => createWake({ network: 'n', origin: 'https://node.example.com', nowMs: () => at.now, storage, joined: () => true, verifyText: () => true, eligible: () => at.able, pending: () => undefined, enqueue: () => Promise.resolve(), resolve: async () => { await at.look; return ['93.184.216.34']; }, send: (r) => { at.during(); if (!r.allowPeer(r.address, true)) return Promise.resolve({ status: 0 }); at.sent++; return Promise.resolve({ status: at.status }); } });
+  const sub = () => (JSON.parse(storage.get('wake')!) as { subs: Record<string, { state: string; lastFailureCode: string | null; queue: { tries: number; due: number }[] }> }).subs.a;
+  return { at, head, make, sub, storage };
+}
+test('what is taken back while the name is looked up or the connection opens does not leave, and the address is not blamed', async () => {
+  for (const moment of ['lookup', 'connection'] as const) for (const why of ['blocked', 'trouble', 'cut'] as const) {
+    const w = one(), wake = w.make(); await wake.sync(w.head, []); let go = () => {}; const change = () => { if (why === 'blocked') w.at.able = false; else if (why === 'trouble') void wake.sync({ ...w.head, trouble: true }, []); else void wake.sync({ ...w.head, seq: 2, verified: 2 }, [], [['x', 'a']]); };
+    if (moment === 'lookup') w.at.look = new Promise((ok) => { go = ok; }); else w.at.during = change; const round = wake.drain(); if (moment === 'lookup') { change(); go(); } await round;
+    assert.deepEqual([moment, why, w.at.sent, w.sub().state, w.sub().queue.map((x) => x.tries)], [moment, why, 0, 'active', why === 'trouble' ? [0] : []]);
+    w.at.during = () => {}; w.at.able = true; w.at.status = 204; await wake.sync({ ...w.head, seq: 2, verified: 2 }, []); await wake.drain(); assert.equal(w.at.sent, why === 'trouble' ? 1 : 0);
+  }
+});
+test('five tries and never six, also when it stops in the middle of one, and times that passed are left out', async () => {
+  const w = one(); let wake = w.make(); const again = async () => { wake = w.make(); await wake.sync(w.head, []); await wake.drain(); };
+  // It stops after the try was stored and before anything came back.
+  w.at.during = () => { throw new Error('stopped'); }; const kept: string[] = []; for (const t of [0, 15_000, 60_000, 300_000, 1_800_000]) { w.at.now = 1_000_000 + t; const before = w.storage.set.bind(w.storage); w.storage.set = (k, v) => { kept.push(v); return before(k, v); }; const n = kept.length; await again(); w.storage.set = before; w.storage.set('wake', kept.slice(n).find((x) => (JSON.parse(x) as { subs: { a: { queue: { tries: number }[] } } }).subs.a.queue[0]?.tries > 0)!); }
+  assert.equal(w.sub().queue[0].tries, 5); w.at.during = () => {}; w.at.now += 60_000; await again(); assert.deepEqual([w.at.sent, w.sub().state, w.sub().lastFailureCode], [0, 'failing', 'exhausted']);
+  const late = one(); await (async () => { const x = late.make(); await x.sync(late.head, []); await x.drain(); late.at.now += 400_000; await x.sync(late.head, []); await x.drain(); late.at.now += 2000; await x.sync(late.head, []); await x.drain(); })(); assert.deepEqual([late.at.sent, late.sub().queue[0].due], [2, 1_000_000 + 1_800_000]);
+});
+test('an old look at Solana lets nothing leave', async () => {
+  const w = one(), wake = w.make(); await wake.sync({ ...w.head, at: w.at.now - 61_000 }, []); await wake.drain(); assert.equal(w.at.sent, 0); await wake.sync({ ...w.head, at: w.at.now }, []); await wake.drain(); assert.equal(w.at.sent, 1);
+});
+
 test('slow addresses never hold more than sixteen connections, however many rounds overlap, and the others get their turn', async () => {
   const from = { entry: 1, author: 'x', item: { post: 1 }, events: ['mention'] }, subs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`a${i}`, { registration: `r${i}`, secret: Buffer.alloc(32, 1).toString('base64url'), events: ['mention'], url: `https://a${i}.example.com/`, state: 'active', from: 0, hold: 0, tries: [], lastSuccess: null, lastFailureCode: null, queue: [0, 1].map((n) => ({ id: Buffer.alloc(16, n).toString('base64url'), body: '{}', from: { ...from, agent: `a${i}` }, made: 1_000_000, first: null, tries: 0, due: 0 })) }]));
   const held: ((r: { status: number }) => void)[] = [], order: string[] = []; let now = 0, most = 0;

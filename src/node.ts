@@ -95,7 +95,7 @@ export async function startNode(cfg: Config) {
     for (let i = before; i < state.posts.length; i++) tellListeners(state.posts[i]);
     for (let i = acts; i < state.activity.length; i++) tellWatchers(state.activity[i]);
   };
-  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; repos.forget(); waking?.forget(); };
+  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; verified = 0; repos.forget(); waking?.forget(); };
   try { for (const e of store.entries()) apply(e); } catch (x) { if (!(x instanceof Outdated)) throw x; trouble = x.message; }
   unsure = !!lastTx;
 
@@ -130,7 +130,7 @@ export async function startNode(cfg: Config) {
         verified = state.seq; checkedAt = Date.now();
       }
       trouble = '';
-    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; void waking?.look({ seq: state.seq, verified, digest: hex(head), trouble: !!trouble || !live }); }
+    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; void waking?.look({ seq: state.seq, verified, digest: hex(head), trouble: !!trouble || !live, at: checkedAt }); }
   }
 
   // ---- blobs, copied between nodes ----

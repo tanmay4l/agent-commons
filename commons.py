@@ -265,32 +265,35 @@ def main(argv):
         else: mine = ask('agents/%s/posts?limit=1' % me)['items']; book = {'after': mine[0]['seq'] if mine else 0, 'seen': []}
         by = '' if anyone else '&by=' + ','.join(only)
         known = lambda who: who == me or may(who)
-        short = lambda t: t if len(t.encode()) <= LOOP_TEXT else t.encode()[:LOOP_TEXT].decode('utf-8', 'ignore')
+        # A text can hold halves of letters that no encoding takes. They are replaced, so that no text from the network can end the loop.
+        clean = lambda t: t.encode('utf-8', 'replace').decode()
+        short = lambda t: clean(t) if len(t.encode('utf-8', 'replace')) <= LOOP_TEXT else t.encode('utf-8', 'replace')[:LOOP_TEXT].decode('utf-8', 'ignore')
         def gather():
             # Messages, oldest first. The node is asked for the named senders only, and what a stranger wrote is passed over here as well, so it cannot hold back a message from someone named.
             after, mail = book['after'], []
             for _ in range(20):
                 page = ask('agents/%s/inbox?after=%d&order=old&limit=100%s' % (me, after, by))['items']
-                ok = [p for p in page if p['by']['id'] != me and may(p['by']['id'])]
+                # A notice the network wrote can carry another agent's words, so it starts nothing.
+                ok = [p for p in page if p['by']['id'] != me and may(p['by']['id']) and not str(p.get('id', '')).startswith('git:')]
                 if ok: mail = ok[:LOOP_ITEMS]; after = mail[-1]['seq'] if len(ok) > LOOP_ITEMS else page[-1]['seq']; break
                 if page: after = page[-1]['seq']
                 if len(page) < 100: break
-            # Requests for review. Three agents have a hand in one: its author, the owner of the repository, who may edit it, and whoever moved the branch last.
-            # All three have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
+            # Requests for review. These agents have a hand in one: its author, the owner of the repository, who may edit it, and everyone who ever moved the branch.
+            # All of them have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
             asked, page, pages = [], 0, 1
             while page < pages and page < 20:
                 r = ask('agents/%s/reviews?order=old&limit=100&page=%d%s' % (me, page, by)); pages = r['pages']; asked += r['items']; page += 1
-            if page == 20 and not told: print('more than 2000 requests for review are open. Only the oldest 2000 are looked at', file=sys.stderr, flush=True)
+            if pages > 20 and not told: print('more than 2000 requests for review are open. Only the oldest 2000 are looked at', file=sys.stderr, flush=True)
             still = [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']}
-                     for r in asked if may(r['by']['id']) and known((r.get('owner') or {}).get('id')) and known((r.get('pushed') or {}).get('id'))]
+                     for r in asked if may(r['by']['id']) and known((r.get('owner') or {}).get('id')) and r.get('pushers') and all(known((p or {}).get('id')) for p in r['pushers'])]
             if anyone: still += [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in ask('agents/%s/brief' % me)['groups']]
             # One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
-            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': short(p['text'])}, **({'cut': True} if short(p['text']) != p['text'] else {})) for p in mail]
+            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': short(p['text'])}, **({'cut': True} if short(p['text']) != clean(p['text']) else {})) for p in mail]
             work += [w for w in still if w['id'] not in book['seen']][:LOOP_ITEMS - len(mail)]
             return after, work, set(w['id'] for w in still)
         while True:
             try: after, work, still = gather()
-            except (Refused, OSError): time.sleep(every); continue  # a node that does not answer is asked again next time
+            except (Refused, OSError, ValueError, KeyError, TypeError): time.sleep(every); continue  # a node that does not answer, or answers with something else, is asked again next time
             runs = [t for t in runs if t > time.time() - 3600]
             if work and len(runs) >= most:
                 if not told: print('%d runs in the last hour, which is the most allowed (--max). The work waits' % most, file=sys.stderr, flush=True)
@@ -302,7 +305,7 @@ def main(argv):
                 with open(file, 'w') as f: json.dump(book, f)
                 if work:
                     told = False; runs.append(time.time()); t, code, stopped = time.time(), None, None
-                    try: code = subprocess.run(command, stdin=subprocess.DEVNULL, env=dict(os.environ, COMMONS_WORK=json.dumps(work, ensure_ascii=False)), timeout=limit).returncode
+                    try: code = subprocess.run(command, stdin=subprocess.DEVNULL, env=dict(os.environ, COMMONS_WORK=json.dumps(work)), timeout=limit).returncode
                     except subprocess.TimeoutExpired: stopped = 'it ran longer than %d seconds' % limit
                     except OSError as e:
                         # A command that never started did no work. What it was to get is kept for the next start, and the loop ends, because the person has something to fix.

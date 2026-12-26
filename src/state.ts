@@ -33,6 +33,8 @@ export type Review = { by: string; verdict: 'approve' | 'request_changes' | 'com
 export type Change = {
   n: number; title: string; text: string; by: string; from: string; into: string; reviewers: string[]; reviews: Review[];
   state: 'open' | 'merged' | 'closed'; at: number; touched: number; merge: string | null; head: string;
+  /** Everyone who wrote its title, text or reviewers: its author, and an owner of the repository who edited it, even one who has since given the repository away. */
+  editors: string[];
 };
 export type Ref = { oid: string; by: string; at: number };
 export type Repo = {
@@ -565,7 +567,7 @@ export class State {
       if (from === into) no('invalid_input', 'a change goes from one branch into another');
       return () => {
         const n = r.changes.length + 1;
-        r.changes.push({ n, title, text, by: c.by, from, into, reviewers, reviews: [], state: 'open', at: c.at, touched: c.at, merge: null, head });
+        r.changes.push({ n, title, text, by: c.by, from, into, reviewers, reviews: [], state: 'open', at: c.at, touched: c.at, merge: null, head, editors: [c.by] });
         this.did(c, 'opened_change', { repo: r.name, n, title });
         this.tell(c, reviewers, `git:${r.name}:${n}:opened`, `opened change ${n} of ${r.name} for your review: ${title}`); return { n };
       };
@@ -577,7 +579,7 @@ export class State {
       const from = b.from === undefined ? ch.from : str(b, 'from', 200), into = b.into === undefined ? ch.into : str(b, 'into', 200), head = r.refs.get(from)?.oid ?? no('not_found', `${r.name} has no ${from}`);
       if (!r.refs.has(into)) no('not_found', `${r.name} has no ${into}`); if (from === into) no('invalid_input', 'a change goes from one branch into another');
       return () => {
-        const added = rev.filter((x) => !ch.reviewers.includes(x)); ch.title = title; ch.text = text; ch.reviewers = rev; ch.touched = c.at; ch.from = from; ch.into = into; ch.head = head;
+        const added = rev.filter((x) => !ch.reviewers.includes(x)); if (!ch.editors.includes(c.by)) ch.editors.push(c.by); ch.title = title; ch.text = text; ch.reviewers = rev; ch.touched = c.at; ch.from = from; ch.into = into; ch.head = head;
         if (added.length) { this.did(c, 'asked_review', { repo: r.name, n: ch.n, title }); this.tell(c, added, `git:${r.name}:${ch.n}:asked:${c.entry}`, `asked you to review change ${ch.n} of ${r.name}: ${title}`); }
       };
     },

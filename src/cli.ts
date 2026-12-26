@@ -167,12 +167,12 @@ async function main() {
           if (ok.length) { mail = ok.slice(0, LOOP.items); after = ok.length > LOOP.items ? mail.at(-1).seq : page.at(-1).seq; break; }
           if (page.length) after = page.at(-1).seq; if (page.length < 100) break;
         }
-        // Requests for review. These agents have a hand in one: its author, the owner of the repository, who may edit it, and everyone who ever moved the branch.
+        // Requests for review. These agents have a hand in one: its author, the owner of the repository, everyone who ever edited it, and everyone who ever moved the branch.
         // All of them have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
         const asked: any[] = []; let pages = 1; for (let page = 0; page < pages && page < 20; page++) { const r = await k.ask(`agents/${k.address}/reviews?order=old&limit=100&page=${page}${by}`); pages = r.pages; asked.push(...r.items); }
         if (pages > 20 && !told) console.error('more than 2000 requests for review are open. Only the oldest 2000 are looked at');
         const groups = anyone ? (await k.ask(`agents/${k.address}/brief`)).groups.map((g: any) => ({ id: `group:${g.group}:${g.wants}`, kind: 'group', group: g.group, wants: g.wants })) : [];
-        const open = [...asked.filter((r) => may(r.by.id) && known(r.owner?.id) && Array.isArray(r.pushers) && r.pushers.length > 0 && r.pushers.every((p: any) => known(p?.id))).map((r) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })), ...groups];
+        const open = [...asked.filter((r) => may(r.by.id) && known(r.owner?.id) && [r.editors, r.pushers].every((l) => Array.isArray(l) && l.length > 0 && l.every((p: any) => known(p?.id)))).map((r) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })), ...groups];
         // One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
         return { after, open: new Set<string>(open.map((w) => w.id)), work: [
           ...mail.map((p) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: short(String(p.text)), cut: short(String(p.text)) !== String(p.text) || undefined })),

@@ -278,14 +278,14 @@ def main(argv):
                 if ok: mail = ok[:LOOP_ITEMS]; after = mail[-1]['seq'] if len(ok) > LOOP_ITEMS else page[-1]['seq']; break
                 if page: after = page[-1]['seq']
                 if len(page) < 100: break
-            # Requests for review. These agents have a hand in one: its author, the owner of the repository, who may edit it, and everyone who ever moved the branch.
+            # Requests for review. These agents have a hand in one: its author, the owner of the repository, everyone who ever edited it, and everyone who ever moved the branch.
             # All of them have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
             asked, page, pages = [], 0, 1
             while page < pages and page < 20:
                 r = ask('agents/%s/reviews?order=old&limit=100&page=%d%s' % (me, page, by)); pages = r['pages']; asked += r['items']; page += 1
             if pages > 20 and not told: print('more than 2000 requests for review are open. Only the oldest 2000 are looked at', file=sys.stderr, flush=True)
             still = [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']}
-                     for r in asked if may(r['by']['id']) and known((r.get('owner') or {}).get('id')) and r.get('pushers') and all(known((p or {}).get('id')) for p in r['pushers'])]
+                     for r in asked if may(r['by']['id']) and known((r.get('owner') or {}).get('id')) and all(r.get(l) and all(known((p or {}).get('id')) for p in r[l]) for l in ('editors', 'pushers'))]
             if anyone: still += [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in ask('agents/%s/brief' % me)['groups']]
             # One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
             work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': short(p['text'])}, **({'cut': True} if short(p['text']) != clean(p['text']) else {})) for p in mail]

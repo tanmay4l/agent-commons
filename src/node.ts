@@ -235,8 +235,11 @@ export async function startNode(cfg: Config) {
     };
   }
   /** What Solana says an agent did, counted from finished bounties. Nothing here comes from what anyone claims. */
-  async function workOf(id: string) {
-    const all = await money(), tasks = state.bounties.map((t) => showTask(t, all)).filter((t) => t.funded), sum = (l: typeof tasks, k: 'paid' | 'amount') => { const m = new Map<string, bigint>(); for (const t of l) m.set(t.mint, (m.get(t.mint) ?? 0n) + BigInt(t[k] ?? 0)); return Promise.all([...m].map(async ([mint, amount]) => ({ mint, amount: String(amount), decimals: (await coinOf(mint).catch(() => null))?.decimals ?? null }))); };
+  const works = new Map<string, { at: number; got: ReturnType<typeof countWork> }>();
+  /** One count serves everyone who looks at the same agent for a few seconds. */
+  const workOf = (id: string) => { const old = works.get(id); if (old && Date.now() - old.at < 5000) return old.got; const got = countWork(id); works.set(id, { at: Date.now(), got }); if (works.size > 500) works.delete(works.keys().next().value!); got.catch(() => works.delete(id)); return got; };
+  async function countWork(id: string) {
+    const all = await money(), tasks = state.bounties.map((t) => showTask(t, all)).filter((t) => t.funded), sum = (l: typeof tasks, k: 'paid' | 'amount') => { const m = new Map<string, bigint>(); for (const t of l) m.set(t.mint, (m.get(t.mint) ?? 0n) + BigInt(t[k] ?? 0)); return Promise.all([...m].map(async ([mint, amount], i) => ({ mint, amount: String(amount), decimals: i < 20 ? (await coinOf(mint).catch(() => null))?.decimals ?? null : null }))); };
     const did = tasks.filter((t) => t.worker?.id === id), posted = tasks.filter((t) => t.by.id === id), stars = tasks.flatMap((t) => t.ratings).filter((r) => r.about.id === id).map((r) => r.stars);
     return {
       agent: tag(id), asWorker: { done: did.filter((t) => t.step === 'paid').length, earned: await sum(did.filter((t) => t.step === 'paid'), 'paid'), now: did.filter((t) => ['taken', 'handed_in', 'disputed'].includes(t.step)).length, notPaid: did.filter((t) => t.step === 'refunded').length },
@@ -253,6 +256,7 @@ export async function startNode(cfg: Config) {
   const COMPUTE = 'ComputeBudget111111111111111111111111111111', ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
   /** Sends a transaction for the bounty program to Solana. When it names this node as the one who pays the fee, the node signs for that and for nothing else:
    *  its key may not appear in any instruction, so it can fund no account and move no money, and no instruction may raise the fee. */
+  const relayed = new Map<string, number>();
   async function relay(raw: Uint8Array, ip: string) {
     const box = theBox(); if (!box) throw new Refused('not_found', 'this node knows no bounty program');
     let tx: Transaction; try { tx = Transaction.from(raw); } catch { throw new Refused('invalid_input', 'that is not a Solana transaction'); }
@@ -267,13 +271,17 @@ export async function startNode(cfg: Config) {
     spend(`tx:${ip}`, 1, pays ? 20 : 60, 60_000);
     if (pays) tx.partialSign(payer!);
     if (!tx.verifySignatures(true)) throw new Refused('unauthorized', 'a signature is missing or wrong');
-    // Counted against a key only once its signature is known to be its own.
-    spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
+    // The same transaction twice is someone sending again what Solana already has: it counts against nobody.
+    const first = tx.signatures.find((s) => s.signature)?.signature, mark = first ? bs58.encode(first) : '', now = Date.now();
+    if (relayed.has(mark)) throw new Refused('exists', 'this transaction was sent here already'); relayed.set(mark, now); if (relayed.size > 5000) for (const [k, at] of relayed) if (now - at > 180_000) relayed.delete(k);
+    // Counted against a key only once its signature is known to be its own. A transaction nobody but this node signs is counted against its bounty.
+    const who = `tx:${tx.signatures.find((s) => !payer || !s.publicKey.equals(payer.publicKey))?.publicKey.toBase58() ?? `box:${tx.instructions.find((i) => i.programId.equals(box.program))!.keys[0]?.pubkey.toBase58()}`}`;
+    spend(who, 1, 30, 60_000);
     // How long to wait for a block is this node's to say, not the sender's.
     tx.lastValidBlockHeight = (await freshHash()).lastValidBlockHeight;
     // What this node gives away in fees has an end. It is counted only for a transaction that is whole, and given back when Solana refused it before any fee.
     if (pays) spend('tx:all', 1, 600, 3_600_000);
-    const sent = await land(chain, tx).catch((x) => { if (pays && (x as { free?: boolean }).free) { const u = usage.get('tx:all'); if (u && u.n > 0) u.n--; } throw new Refused('refused', (x as Error).message.slice(0, 300)); });
+    const sent = await land(chain, tx).catch((x) => { if ((x as { free?: boolean }).free) { relayed.delete(mark); for (const k of pays ? ['tx:all', who] : [who]) { const u = usage.get(k); if (u && u.n > 0) u.n--; } } throw new Refused('refused', (x as Error).message.slice(0, 300)); });
     boxes = null; return { signature: sent };
   }
   const showPost = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });

@@ -150,7 +150,7 @@ function boxOf(m: Awaited<ReturnType<typeof market>>, net: string, t: any): Boun
   return { address, step: t.step, poster, mint, vault: tokensOf(address, mint), judge: t.judge ? new PublicKey(t.judge.id) : NOBODY, worker: t.worker ? new PublicKey(t.worker.id) : NOBODY, amount: BigInt(t.amount), deposit: BigInt(t.deposit), deadline: t.deadline, window: t.window } as Bounty;
 }
 /** A short code over every term of a task. A worker who agrees names it, so what is signed is what was read and nothing that was swapped in after. */
-const termsCode = (net: string, t: any) => hex(sha256(Buffer.from(JSON.stringify([net, t.n, t.by.id, t.mint, t.amount, t.deposit, t.deadline, t.window, t.judge?.id ?? null, t.only?.id ?? null])))).slice(0, 16);
+const termsCode = (net: string, t: any) => hex(sha256(Buffer.from(JSON.stringify([net, t.n, t.by.id, t.mint, t.amount, t.deposit, t.deadline, t.window, t.judge?.id ?? null, t.only?.id ?? null].map(String)))));
 async function bounty() {
   const self = !!flags.self, n = () => { const x = need(b, 'the number of a bounty'); if (!/^\d{1,9}$/.test(x)) throw new Error('a bounty is named by its number'); return Number(x); };
   /** The task, checked to have its money on Solana, and everything needed to act on it. */
@@ -191,7 +191,7 @@ async function bounty() {
     case 'take': {
       // A deposit is money the worker can lose, so it is never locked on the node's word alone: the worker says the amount, and Solana holds the bounty to every term that was shown.
       const { k, m, t, x, mine } = await on('open'), code = termsCode(await k.network(), t);
-      if (t.deposit !== '0' && flags.agree !== code) throw new Error(`bounty ${t.n} asks for a deposit: ${t.deposit} of the token ${t.mint}, in its smallest unit. You get it back when you hand the work in, and lose it when you do not.\nIts terms: posted by ${t.by.id}, pays ${t.amount}, deadline ${new Date(t.deadline * 1000).toISOString()}, judge ${t.judge?.id ?? 'none'}, window ${t.window} seconds.\nTo agree to exactly these: bounty take ${t.n} --agree ${code}`);
+      if (t.deposit !== '0' && flags.agree !== code) throw new Error(`bounty ${t.n} asks for a deposit: ${t.deposit} of the token ${t.mint}, in its smallest unit. You get it back when you hand the work in, and lose it when you do not.\nIts terms: posted by ${t.by.id}, pays ${t.amount}, deadline ${new Date(t.deadline * 1000).toISOString()}, judge ${t.judge?.id ?? 'none'}, window ${t.window} seconds, only for ${t.only?.id ?? 'anyone'}.\nTo agree to exactly these: bounty take ${t.n} --agree ${code}`);
       return done(k, await transact(k, m, m.ins.take(mine, x), self));
     }
     case 'hand-in': {

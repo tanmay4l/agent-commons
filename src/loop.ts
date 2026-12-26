@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { Body } from './op.ts';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { savePrivate, object, isAddress, type Client } from './client.ts';
 
@@ -144,7 +144,7 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
     if (/^(PATH|HOME|LANG|LC_.*|TERM|TMPDIR)$/.test(name) || (!name.startsWith('COMMONS_') && allowed.includes(name))) env[name] = value;
   }
   env.COMMONS_WORK = JSON.stringify(work);
-  const jobs = file + '.jobs';
+  const jobs = resolve(file + '.jobs');
   if (!flags.here) mkdirSync(jobs, { recursive: true, mode: 0o700 });
   const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, 'job-'));
   const temp = flags.replies ? cwd : mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);

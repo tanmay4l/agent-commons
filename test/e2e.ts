@@ -104,7 +104,13 @@ try {
     const say = (text: string) => ({ t: 'post', text, in: 'lobby' });
     await refused(bounded(3, { sending: 0 }), /invalid node limit sending/);
     const capped = await bounded(3, { feesPerDay: 15000, listenersEach: 1 });
-    for (const text of ['one', 'two', 'three']) await capped.send(say(text));
+    const same = Buffer.from(makeOp(ada.key(), net.toBase58(), say('one')));
+    const submitSame = () => fetch(C + '/v1/op', { method: 'POST', body: same });
+    const copies = await Promise.all([submitSame(), submitSame()]);
+    for (const copy of copies) assert.equal(copy.status, 202);
+    await wait('duplicate submissions drain', async () => !(await capped.ask('status')).sponsor.queue);
+    assert.equal((await capped.ask('status')).sponsor.spentToday, 5000);
+    for (const text of ['two', 'three']) await capped.send(say(text));
     await refused(capped.send(say('four')), /read_only/);
     assert.equal((await capped.ask('status')).sponsor.left, 0);
     const stream = await fetch(C + '/v1/live');

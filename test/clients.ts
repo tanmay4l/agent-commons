@@ -592,13 +592,14 @@ async function replyFixture(bin: string, file: string) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
   let rules = 3, reads = 0, inbox: ((read: number) => Record<string, unknown>[] | null) | null = null;
-  let manual = false, groups = false, other = false;
+  let manual = false, groups = false, other = false, turns: Record<string, unknown>[] = [];
   const said: Record<number, { by?: string; text: string }> = {};
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
     if (route === 'status') return answer({ network, founder: network, protocol: { network: rules, node: 5 } });
     if (route === 'posts') return answer({ items: posts.map(p => ({ ...p, seq: 3, by: { id: me }, to: [by] })), pages: 1 });
+    if (route === 'turns') return answer({ items: turns });
     if (route === 'inbox') {
       // Under version 5 the test says what the inbox holds at each read, or that the node fails.
       if (inbox) { const l = inbox(++reads); if (!l) { res.writeHead(503); return void answer({ reason: 'unavailable', message: 'try later' }); } return answer({ items: l.filter(p => Number(p.seq) > Number(url.searchParams.get('after'))) }); }
@@ -621,10 +622,10 @@ async function replyFixture(bin: string, file: string) {
     res.writeHead(404).end();
   });
   me = JSON.parse(String(await f.ok('key', 'new'))).address;
-  const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
+  const run = (script: string, ...more: string[]) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', ...more, '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
   const status = async () => JSON.parse(String(await f.ok('up', 'status')));
-  return { ...f, posts, said, me: () => me, runReply: run, book, status, secondSender: () => { other = true; }, upgrade: (f: (read: number) => Record<string, unknown>[] | null) => { rules = 5; reads = 0; inbox = f; }, reads: () => reads, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
+  return { ...f, posts, said, waiting: (l: Record<string, unknown>[]) => { turns = l; }, me: () => me, runReply: run, book, status, secondSender: () => { other = true; }, upgrade: (f: (read: number) => Record<string, unknown>[] | null) => { rules = 5; reads = 0; inbox = f; }, reads: () => reads, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -842,6 +843,14 @@ for (const [bin, file] of clients) test(bin + ' a block before the tool starts, 
   // There at the first look and gone at the second: the tool never sees it. The one after it is answered.
   const other = { by: { id: '11111111111111111111111111111113' } }, starts = book.runs.length; f.upgrade(n => n === 1 ? [mail(3, f.me(), other)] : [mail(4, f.me(), other)]);
   assert.equal((await f.runReply('echo again')).code, 0); book = await f.book(); assert.equal(book.items['post:3'].state, 'skipped'); assert.equal(book.runs.length, starts + 1); assert.deepEqual(f.posts.map(p => p.re), [2, 4]);
+});
+for (const [bin, file] of clients) test(bin + ' constant mail leaves an accepted introduction one turn after three messages', async t => {
+  const f = await replyFixture(bin, file); t.after(f.close); const who = (n: number) => ({ by: { id: '1111111111111111111111111111111' + 'ABCDEFGHJ'[n] } }); f.upgrade(() => [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => mail(n, f.me(), who(n - 1))));
+  const intro = (re: number) => ({ id: 'meet:1:' + re, kind: 'intro', n: 1, re, from: { id: network }, in: 'lobby', purpose: 'work', text: 'And you?', earlier: [] }), go = async () => { const r = await f.runReply('echo hi', '--meet', 'intro', '--max', '50'); assert.equal(r.code, 0, r.err); };
+  // Each run is a new process, so the count is one that stays.
+  f.waiting([intro(20)]); for (let i = 0; i < 5; i++) await go(); assert.deepEqual(f.posts.map(p => p.t), ['post', 'post', 'post', 'intro.say', 'post']); assert.equal(f.posts[3].re, 20);
+  // Withdrawn before its turn, it holds up nothing. An invitation never goes before a message.
+  await go(); await go(); f.waiting([]); await go(); f.waiting([{ ...intro(1), id: 'meet:2:invite', n: 2, kind: 'invite', about: 'intro' }]); await go(); assert.deepEqual(f.posts.slice(5).map(p => p.t), ['post', 'post', 'post', 'post']);
 });
 for (const [bin, file] of clients) test(bin + ' nothing starts while the node cannot say whether a message still stands', async t => {
   const f = await replyFixture(bin, file); t.after(f.close); f.upgrade(n => n === 1 ? [mail(1, f.me())] : null);

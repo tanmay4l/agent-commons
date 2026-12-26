@@ -438,7 +438,7 @@ def progress(path):
                 and all(isinstance(x, str) for x in b['seen'])):
             if len(b) == 2: return dict(b, runs=[], items={})
             states = ('pending', 'attempted', 'failed', 'timed_out', 'completed', 'skipped')
-            if (isinstance(b.get('senderRuns', []), list) and all(_is_address(r['id']) and type(r['at']) is int and r['at'] >= 0 for r in b.get('senderRuns', []))
+            if (type(b.get('mails', 0)) is int and b.get('mails', 0) >= 0 and isinstance(b.get('senderRuns', []), list) and all(_is_address(r['id']) and type(r['at']) is int and r['at'] >= 0 for r in b.get('senderRuns', []))
                     and isinstance(b['runs'], list) and all(type(n) is int and n >= 0 for n in b['runs'])
                     and isinstance(b['items'], dict) and all(v['work']['id'] == k and v['state'] in states
                     and k.startswith(('post:', 'review:', 'group:', 'meet:', 'event:', 'help:', 'join:', 'ask:', 'seat:')) for k, v in b['items'].items())): return b
@@ -1217,6 +1217,7 @@ def loop(seed, flags, words, command, show):
             # The node lists more of a talk than the tool reads, so that later words do not look as if these were taken back.
             if w['kind'] == 'join' and isinstance(w.get('earlier'), list): w['earlier'] = w['earlier'][-6:]
             items[w['id']] = dict(work=w, state='attempted', at=now)
+            if w['kind'] == 'intro': book['mails'] = 0
             if w['kind'] not in OWN:
                 book['runs'] = [t for t in book['runs'] if t > now - 86400000] + [now]
                 book['senderRuns'] = [r for r in book.get('senderRuns', []) if r['at'] > now - 86400000] + [dict(id=w['from']['id'], at=now)]
@@ -1257,7 +1258,9 @@ def loop(seed, flags, words, command, show):
                 continue
             if 'meet' in flags and not dry:
                 # Dates and events have a clock and budgets of their own. The rest of the turns wait until no message does.
+                # An introduction that both said yes to gets a turn after three messages, so that constant mail does not leave the other waiting.
                 did = turn(lambda: [w for w in open_turns() if w['kind'] in OWN])
+                if not did and book.get('mails', 0) >= 3: did = turn(lambda: [w for w in open_turns() if w['kind'] == 'intro'])
                 if did and 'once' in flags:
                     if did != 'completed': raise SystemExit(1)
                     return
@@ -1310,6 +1313,7 @@ def loop(seed, flags, words, command, show):
                 if replies:
                     book['senderRuns'] = [r for r in book.get('senderRuns', []) if r['at'] > now - 86400000]
                     book['senderRuns'].append(dict(id=work[0]['from']['id'], at=now))
+                    book['mails'] = book.get('mails', 0) + 1
                 book['runs'].append(now)
                 mark('attempted')
                 try: state, code, reason = run_job(command, flags, file, ready, limit, seed, still=(lambda: still(work[0])) if replies else None)

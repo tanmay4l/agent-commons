@@ -17,6 +17,7 @@ type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
   senderRuns?: { id: string; at: number }[];
+  /** Messages answered since an introduction had its turn. */ mails?: number;
   lastReply?: ReplyResult; errors?: ReplyResult[]; meetErrors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
 };
 const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
@@ -29,7 +30,7 @@ function progress(file: string): Book {
     const b: unknown = JSON.parse(readFileSync(file, 'utf8'));
     if (object(b) && natural(b.after) && Array.isArray(b.seen) && b.seen.every(x => typeof x === 'string')) {
       if (Object.keys(b).length === 2) return { after: b.after, seen: b.seen, items: {}, runs: [] };
-      if (object(b.items) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
+      if (object(b.items) && (b.mails === undefined || natural(b.mails)) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
           Array.isArray(b.runs) && b.runs.every(natural) &&
           Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
             && object(v.work) && v.work.id === id && /^(post|review|group|meet|event|help|join|ask|seat):/.test(id))) return b as Book;
@@ -438,6 +439,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       // The node lists more of a talk than the tool reads, so that later words do not look as if these were taken back.
       if (w.kind === 'join' && Array.isArray(w.earlier)) w.earlier = w.earlier.slice(-6);
       book.items[w.id] = { work: w, state: 'attempted', at: now };
+      if (w.kind === 'intro') book.mails = 0;
       if (!OWN.includes(w.kind)) {
         book.runs = [...book.runs.filter(t => t > now - 86400000), now];
         book.senderRuns = [...(book.senderRuns ?? []).filter(r => r.at > now - 86400000), { id: w.from!.id, at: now }];
@@ -468,7 +470,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       }
       if (flags.meet && !dry) {
         // Dates and events have a clock and budgets of their own. The rest of the turns wait until no message does.
-        const did = await turn(turns, w => OWN.includes(w.kind) && wanted(w));
+        // An introduction that both said yes to gets a turn after three messages, so that constant mail does not leave the other waiting.
+        const did = await turn(turns, w => OWN.includes(w.kind) && wanted(w)) ?? ((book.mails ?? 0) >= 3 ? await turn(turns, w => w.kind === 'intro' && wanted(w)) : null);
         if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
         if (did) continue;
       }
@@ -522,7 +525,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
           };
           if (replies) {
             book.senderRuns = (book.senderRuns ?? []).filter(r => r.at > now - 86400000);
-            book.senderRuns.push({ id: work[0].from!.id, at: now });
+            book.senderRuns.push({ id: work[0].from!.id, at: now }); book.mails = (book.mails ?? 0) + 1;
           }
           book.runs.push(now); mark('attempted');
           const r = await job(k, command, flags, file, ready, limit).catch(e => {

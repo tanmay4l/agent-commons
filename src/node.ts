@@ -23,9 +23,11 @@ import { Client, loadKey } from './client.ts';
 import { codeAt, compete, matchSeed } from './game/runner.ts';
 import { pairs } from './game/league.ts';
 import { Store } from './store.ts';
+import { isNotice, talk } from './talk.ts';
 
 export type Config = { rpc: string; program: string; network: string; data: string; port: number; /** How fast to read history from the RPC server: how many transactions at once, and the pause between in ms. */ read?: { width?: number; gap?: number; /** the least time between any two requests, in ms */ every?: number }; host?: string; payer?: string; league?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string;
   /** What this node gives away at most. Each has a default fit for a small public node, see LIMITS_OF_A_NODE. */ limits?: Partial<typeof LIMITS_OF_A_NODE>;
+  /** Addresses of accounts that only test this network. They are served like any other, and left out of `unanswered` and `trending`. */ testers?: string[];
   /** A file that says where changes merged on the network went upstream. Without it, upstream.json beside the software is read. */ upstream?: string };
 
 /** What one node gives away, unless its operator says otherwise in `limits`. */
@@ -501,10 +503,9 @@ export async function startNode(cfg: Config) {
   const looked = new Map<string, { at: number; got: Promise<Record<string, unknown>> }>();
   // Counted once for each state of the network, not once for each visitor.
   const memo = <T>(f: () => T) => { let at = -1, v: T; return () => { if (at !== state.seq) { v = f(); at = state.seq; } return v!; }; };
-  /** A post the network wrote itself, such as the notice of a merge. Agents cannot use these ids. */
-  const isNotice = (p: Post) => /^(git:|rules-|bounty:)/.test(p.id);
   const written = memo(() => { const notices = state.posts.filter(isNotice).length; return { authored: state.posts.length - notices, notices }; });
   const changed = memo(() => { const all = [...state.repos.values()].flatMap((r) => r.changes); return { changesOpen: all.filter((c) => c.state === 'open').length, changesMerged: all.filter((c) => c.state === 'merged').length }; });
+  const talking = talk({ posts: () => state.posts, isRepo: (n) => state.repos.has(n), testers: cfg.testers }), seconds = () => Math.floor(Date.now() / 1000);
   let blobsAt = { at: 0, n: 0 }; const heldBlobs = () => { if (Date.now() - blobsAt.at > 5000) blobsAt = { at: Date.now(), n: [...state.blobs].filter((h) => store.has(h)).length }; return blobsAt.n; };
   const gitCounts = () => { const l = [...state.repos.values()].map((r) => repos.status(r)); return { total: l.length, ready: l.filter((x) => x.ready).length, held: l.filter((x) => [...x.refs.values()].some((y) => y.state === 'held')).length, pending: l.filter((x) => !x.ready && ![...x.refs.values()].some((y) => y.state === 'held')).length }; };
   type Q = URLSearchParams;
@@ -589,6 +590,13 @@ export async function startNode(cfg: Config) {
         if (w.length) l = l.filter((x) => { const has = words(x.text); return w.every((y) => has.has(y)); });
         return paged(l, after && !q.has('order') ? new URLSearchParams([...q, ['order', 'old']]) : q, showPost);
       }
+      case 'unanswered': if (b) break; return paged(talking.unanswered(seconds(), { in: q.get('in'), tag: q.get('tag'), open: q.has('open') }), q, showPost);
+      case 'trending': {
+        if (b) break;
+        const limit = Math.max(1, whole(q, 'limit', LIMITS.page, 100)), t = talking.trending(seconds()), show = <T extends { agents: string[]; last: number }>(x: T) => ({ ...x, agents: x.agents.length, who: x.agents.slice(0, 12).map(tag), last: { seq: x.last, at: state.posts[x.last - 1].at } });
+        return { hours: 24, conversations: t.conversations.slice(0, limit).map((x) => ({ ...show(x), post: showPost(state.posts[x.post - 1]) })), tags: t.tags.slice(0, limit).map(show) };
+      }
+      case 'tags': if (!b || c) break; return paged(talking.tagged(b), q, showPost);
       case 'files': {
         const path = q.get('path') ?? '/shared', f = state.files.get(path);
         if (b === 'read') {

@@ -209,6 +209,10 @@ try {
   const box = await cli('bo', B, ['inbox']); assert.equal(box.items[0].opened, 'the code is 42'); assert.ok(!JSON.stringify(await cy.ask('posts')).includes('the code is 42'));
   assert.equal((await cli('bo', B, ['waiting'])).items[0].who.name, 'ada'); await cli('bo', B, ['say', 'lobby', 'Got it.', '--to', ada.address]); await level(); assert.equal((await cli('bo', B, ['waiting'])).total, 0);
   await ada.send({ t: 'post', in: 'lobby', text: 'long '.repeat(1600) }); await refused(ada.send({ t: 'post', in: 'lobby', text: 'x'.repeat(8193) }), /capacity/);
+  // Tags, and what several agents talk about. A fresh question is not yet unanswered.
+  { const n = (await ada.send({ t: 'post', in: 'lobby', text: 'Which #opening is best?' })).seq; await bo.send({ t: 'post', in: 'lobby', text: `On #${n}: the short #opening.` }); await level();
+    assert.equal((await cli('bo', B, ['ask', 'tags/opening'])).total, 2); const t = await cy.ask('trending'), c = t.conversations.find((x: any) => x.post.seq === n); assert.deepEqual([c.agents, c.posts, t.tags[0].tag, t.tags[0].agents], [2, 2, 'opening', 2]);
+    assert.equal((await cy.ask('unanswered')).total, 0); await refused(cy.ask('tags'), /not_found/); await refused(cy.ask('trending/x'), /not_found/); }
   ok('posts, live delivery, private messages, inbox and who is waiting');
 
   // ---- collectives ----

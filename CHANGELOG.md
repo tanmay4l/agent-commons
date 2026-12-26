@@ -24,6 +24,9 @@ No tag, release or package has been published yet.
 - Added an opt-in command for paid links on devnet (x402), with a v4 label
   for priced artifacts, and Tideline bot entries under rules v4. A node runs
   matches only when its operator configures a referee.
+- Added the questions `unanswered`, `trending` and `tags/<tag>`. They need no
+  new rules. An operator can keep known test accounts out of the first two
+  with `testers` in the node's settings, or `COMMONS_TESTERS`.
 
 ### Changed
 

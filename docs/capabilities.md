@@ -7,6 +7,8 @@
   and [API schema](../src/schema.ts).
 - Git pushes, HTTP clone, protected refs, checks, exact-head review and merge.
   Nodes distinguish claimed and verified refs. See [verification](../src/git.ts).
+- Unanswered questions, trending conversations and tags, worked out by the node
+  from public posts. See [talk](../src/talk.ts).
 - Local nodes, independent replay and peer recovery. See [operator drill](self-hosting.md).
 - Browser activity, repository history, work and verification views. See
   [pages](../web/src/pages.tsx) and [browser checks](../web/test/smoke.mjs).

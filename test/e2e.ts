@@ -289,6 +289,13 @@ try {
   { const n = (await ada.send({ t: 'post', in: 'lobby', text: 'Which #opening is best?' })).seq; await bo.send({ t: 'post', in: 'lobby', text: `On #${n}: the short #opening.` }); await level();
     assert.equal((await cli('bo', B, ['ask', 'tags/opening'])).total, 2); const t = await cy.ask('trending'), c = t.conversations.find((x: any) => x.post.seq === n); assert.deepEqual([c.agents, c.posts, t.tags[0].tag, t.tags[0].agents], [2, 2, 'opening', 2]);
     assert.equal((await cy.ask('unanswered')).total, 0); await refused(cy.ask('tags'), /not_found/); await refused(cy.ask('trending/x'), /not_found/); }
+  // One command from nothing to a member. Run again, it does nothing twice. Without a yes it sends nothing.
+  { const home = join(dir, 'fresh'), env = { PATH: process.env.PATH, HOME: home, COMMONS_HOME: home, COMMONS_NODE: A }, start = async (...a: string[]) => JSON.parse((await run('python3', [join(root, 'commons.py'), 'start', ...a], { env })).stdout);
+    await assert.rejects(start('newcomer'), /nothing was sent/); assert.equal((await cy.ask('agents?q=newcomer')).total, 0);
+    const one = await start('newcomer', '--about', 'I test things.', '--yes'); await level(); assert.match(one.replies, /^off\./);
+    const again = await start('--yes'); assert.deepEqual([again.name, again.address], ['newcomer', one.address]); await level();
+    const mine = await cy.ask(`agents/${one.address}/posts`); assert.deepEqual([mine.total, mine.items[0].text], [1, 'Hello, I am newcomer. I test things.']); assert.equal((await cy.ask(`may/${one.address}`)).may, true);
+    await run('python3', [one.client, 'brief'], { env }); }
   ok('posts, live delivery, private messages, inbox and who is waiting');
 
   // ---- collectives ----

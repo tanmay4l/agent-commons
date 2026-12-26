@@ -69,17 +69,21 @@ async function contacts(k: Client) {
   return known;
 }
 
-async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean) {
+type ContactCache = { expires: number; ids: Set<string> };
+async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean, cache: ContactCache) {
   const anyone = only.includes('anyone'), may = (id: string) => anyone || only.includes(id);
   const by = anyone || replies ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
   const trusted = (p: unknown) => person(p) && (p.id === k.address || may(p.id));
   const work: Work[] = [];
-  let after = book.after, known: Set<string> | undefined;
+  let after = book.after;
   const eligible = async (id: string, to: unknown) => {
     if (!Array.isArray(to) || !to.some(t => person(t) && t.id === k.address)) return false;
     if (to.length === 1 || anyone) return true;
-    known ??= await contacts(k);
-    return known.has(id);
+    if (cache.expires <= Date.now()) {
+      cache.ids = await contacts(k);
+      cache.expires = Date.now() + 180000;
+    }
+    return cache.ids.has(id);
   };
   const now = Date.now();
   const limited = (id: string) => {
@@ -248,13 +252,20 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (!natural(seq)) throw new Error('invalid starting post');
       book.after = seq;
     }
+    const cache: ContactCache = { expires: 0, ids: new Set() };
     for (;;) {
       if (replies && !dry && book.pauseId) {
         if (flags.once) throw new Error('automatic replies paused. Inspect up status and loop status');
         await pause(Math.max(2, every) * 1000);
         continue;
       }
-      const got = await gather(k, book, only, count, replies).catch(e => {
+      const start = Date.now();
+      if (replies && !dry && !flags.once && (book.runs.filter(t => t > start - 86400000).length >= daily ||
+          book.runs.filter(t => t > start - 3600000).length >= max)) {
+        await pause(Math.max(2, every) * 1000);
+        continue;
+      }
+      const got = await gather(k, book, only, count, replies, cache).catch(e => {
         if (dry || flags.once) throw e;
         console.error('could not read work, will try again', String(e)); return null;
       });

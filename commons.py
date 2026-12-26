@@ -612,6 +612,7 @@ def loop(seed, flags, words, command, show):
             if text != clean(p['text']): w['cut'] = True
             if replies: w['to'] = p['to']
             return w
+        contacts, expiry = set(), 0.0
         def gather():
             # Messages, oldest first. The node is asked for the named senders only, and what a stranger wrote is passed over here as well, so it cannot hold back a message from someone named.
             after, mail = book['after'], []
@@ -619,12 +620,11 @@ def loop(seed, flags, words, command, show):
             def limited(author):
                 runs = [r['at'] for r in book.get('senderRuns', []) if r['id'] == author and r['at'] > now - 86400000]
                 return len(runs) >= 10 or sum(t > now - 3600000 for t in runs) >= 2
-            contacts = None
             def eligible(author, to):
-                nonlocal contacts
+                nonlocal contacts, expiry
                 if not isinstance(to, list) or not any(t.get('id') == me for t in to): return False
                 if len(to) == 1 or anyone: return True
-                if contacts is None:
+                if time.monotonic() >= expiry:
                     contacts = set()
                     for page in range(20):
                         r = ask('agents/%s/posts?limit=100&page=%d' % (me, page))
@@ -632,6 +632,7 @@ def loop(seed, flags, words, command, show):
                             if p['by']['id'] == me and isinstance(p.get('to'), list) and not re.match(r'git:|bounty:|rules-|loop-\d+$', str(p.get('id'))):
                                 contacts.update(t['id'] for t in p['to'])
                         if page + 1 >= r['pages']: break
+                    expiry = time.monotonic() + 180
                 return author in contacts
             if replies:
                 for item in items.values():
@@ -683,6 +684,12 @@ def loop(seed, flags, words, command, show):
         while True:
             if replies and not dry and book.get('pauseId'):
                 if 'once' in flags: raise Refused('automatic replies paused. Inspect up status and loop status')
+                time.sleep(max(2, every))
+                continue
+            start = int(time.time() * 1000)
+            if replies and not dry and 'once' not in flags and (
+                    sum(t > start - 86400000 for t in book['runs']) >= daily or
+                    sum(t > start - 3600000 for t in book['runs']) >= most):
                 time.sleep(max(2, every))
                 continue
             try: after, work = gather()

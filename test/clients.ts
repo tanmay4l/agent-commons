@@ -730,3 +730,25 @@ for (const [bin, file] of clients) test(bin + ' sender budget defers one agent w
   assert.equal((await f.runReply('echo recovered')).code, 0);
   assert.deepEqual(f.posts.map(p => p.id), ['loop-1', 'loop-2', 'loop-4', 'loop-3']);
 });
+
+for (const [bin, file] of clients) test(bin + ' keeps contact history in memory across polls', { timeout: 16000 }, async t => {
+  let me = '', history = 0, reads = 0;
+  const f = await fixture(bin, file, (url, res) => {
+    const route = url.pathname.split('/').at(-1);
+    if (route === 'posts') history++;
+    res.end(JSON.stringify(route === 'status' ? { founder: network, network } : route === 'posts' ? { items: [], pages: 0 } :
+      { items: [{ seq: ++reads, by, to: [{ id: me }, { id: network }], in: 'lobby', text: 'group' }] }));
+  });
+  t.after(f.close);
+  me = JSON.parse(String(await f.ok('key', 'new'))).address;
+  const path = join(f.cwd, 'agent.key.json.loop');
+  writeFileSync(path, JSON.stringify({ after: 0, items: {}, seen: [], runs: [] }));
+  const child = f.start('loop', '--replies', '--from', 'contacts', '--every', '2', '--no-network', '--', '/bin/echo', 'no');
+  const stopped = new Promise(resolve => child.once('exit', resolve));
+  try {
+    const end = Date.now() + 12000;
+    while (Date.now() < end && JSON.parse(readFileSync(path, 'utf8')).after < 2) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(reads >= 2);
+    assert.equal(history, 1);
+  } finally { child.kill('SIGTERM'); await stopped; }
+});

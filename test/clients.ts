@@ -588,16 +588,19 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
   }
 });
 
-async function replyFixture(bin: string, file: string) {
+async function replyFixture(bin: string, file: string, mixed = false) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
-  let manual = false, groups = false, other = false;
+  let manual = false, groups = false, other = false, uncertain = false;
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
     if (route === 'status') return answer({ network, founder: network });
     if (route === 'posts') return answer({ items: posts.map(p => ({ ...p, seq: 3, by: { id: me }, to: [by] })), pages: 1 });
     if (route === 'inbox') {
+      if (mixed) return answer({ items: ['bad-one', 'bad-two', 'normal'].map((text, i) => ({
+        seq: i + 1, text, by: { id: sender.slice(0, -1) + (i + 2) }, to: [{ id: me }], in: 'lobby'
+      })).filter(p => p.seq > Number(url.searchParams.get('after'))) });
       const seqs = groups ? (posts.length ? [1, 2, 4] : [1, 2]) : [1, 2, 3, 4];
       return answer({ items: seqs.filter(seq => seq > Number(url.searchParams.get('after')))
         .map(seq => ({ seq, by: other && seq === 4 ? { id: '11111111111111111111111111111113' } : by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: 'hello' })) });
@@ -606,6 +609,7 @@ async function replyFixture(bin: string, file: string) {
       const bytes: Buffer[] = [];
       req.on('data', b => bytes.push(b)).on('end', () => {
         const op = readOp(network, Buffer.concat(bytes));
+        if (uncertain) return void answer({});
         if (manual) { res.writeHead(400); return void answer({ reason: 'manual', message: 'sign again' }); }
         if (op) posts.push(op.body);
         answer({ id: op?.id });
@@ -616,10 +620,10 @@ async function replyFixture(bin: string, file: string) {
     res.writeHead(404).end();
   });
   me = JSON.parse(String(await f.ok('key', 'new'))).address;
-  const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
+  const run = (script: string, ...limits: string[]) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', ...limits, '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
   const status = async () => JSON.parse(String(await f.ok('up', 'status')));
-  return { ...f, posts, runReply: run, book, status, secondSender: () => { other = true; }, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
+  return { ...f, posts, runReply: run, book, status, uncertain: () => { uncertain = true; }, secondSender: () => { other = true; }, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -648,6 +652,67 @@ for (const [bin, file] of clients) test(bin + ' up refuses unavailable tools bef
 });
 
 for (const [bin, file] of clients) {
+  test(bin + ' bad messages cannot pause a working responder or sign its probe', async t => {
+    const f = await replyFixture(bin, file, true);
+    t.after(f.close);
+    const script = 'case "$COMMONS_WORK" in *bad-one*) echo one >&2; exit 3;; *bad-two*) echo two >&2; exit 3;; ' +
+      '*"Local setup check. Please answer briefly."*) echo unsigned;; *normal*) echo answer;; *) exit 5;; esac';
+    for (let i = 0; i < 3; i++) assert.notEqual((await f.runReply(script)).code, 0);
+    const status = await f.status();
+    assert.equal(status.paused, false);
+    assert.equal(status.failures, 0);
+    const b = await f.book();
+    assert.deepEqual(b.errors.map((e: { id: string }) => e.id), ['post:1', 'post:1', 'post:2']);
+    assert.equal(b.items['post:1'].state, 'failed');
+    assert.equal(b.items['post:1'].reason, 'exit 3 one');
+    assert.equal(b.items['post:2'].state, 'failed');
+    assert.equal(b.items['post:2'].reason, 'exit 3 two');
+    assert.equal(b.senderRuns.length, 3);
+    assert.equal(b.runs.length, 4);
+    assert.match((await f.runReply(script)).err, /--max/);
+    assert.equal(f.posts.length, 0);
+    // Expire the hourly window without sleeping. The fourth start still counts today.
+    b.runs = b.runs.map((at: number) => at - 7200000);
+    writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify(b));
+    assert.match((await f.runReply(script, '--per-day', '4')).err, /--per-day/);
+    assert.equal((await f.runReply(script)).code, 0);
+    assert.deepEqual(f.posts.map(p => [p.id, p.to, p.text]), [['loop-3', ['11111111111111111111111111111114'], 'answer']]);
+    assert.equal((await f.book()).items['post:3'].state, 'completed');
+    await f.ok('loop', 'retry', 'post:2');
+    assert.equal((await f.runReply('echo fixed')).code, 0);
+    assert.deepEqual(f.posts.map(p => p.id), ['loop-3', 'loop-2']);
+  });
+  test(bin + ' broken responder preserves every message and defers the probe until budget returns', async t => {
+    const f = await replyFixture(bin, file, true);
+    t.after(f.close);
+    const broken = 'echo broken >&2; exit 3';
+    for (let i = 0; i < 3; i++) assert.notEqual((await f.runReply(broken, '--max', '3')).code, 0);
+    assert.equal((await f.status()).paused, false);
+    assert.match((await f.runReply(broken, '--max', '3')).err, /--max/);
+    assert.match((await f.runReply(broken, '--per-day', '3')).err, /--per-day/);
+    assert.equal((await f.book()).runs.length, 3);
+    assert.notEqual((await f.runReply(broken)).code, 0);
+    const b = await f.book();
+    assert.equal(b.runs.length, 4);
+    assert.equal(b.senderRuns.length, 3);
+    assert.equal(b.after, 2);
+    assert.equal(b.items['post:1'].state, 'pending');
+    assert.equal(b.items['post:2'].state, 'pending');
+    assert.equal(b.pauseId, 'post:2');
+    assert.equal((await f.status()).paused, true);
+    assert.equal(f.posts.length, 0);
+  });
+  test(bin + ' uncertain delivery pauses immediately without a probe', async t => {
+    const f = await replyFixture(bin, file);
+    t.after(f.close);
+    f.uncertain();
+    assert.notEqual((await f.runReply('echo answer')).code, 0);
+    const b = await f.book();
+    assert.equal(b.pauseId, 'post:1');
+    assert.equal(b.items['post:1'].state, 'pending');
+    assert.equal(b.runs.length, 1);
+    assert.match(b.lastReply.reason, /unknown outcome/);
+  });
   test(bin + ' reply failures preserve the first message and pause until explicit recovery', async t => {
     const f = await replyFixture(bin, file);
     t.after(f.close);
@@ -670,11 +735,11 @@ for (const [bin, file] of clients) {
       }
     }
     assert.notEqual((await f.runReply('echo premature')).code, 0);
-    assert.equal((await f.book()).runs.length, 3);
+    assert.equal((await f.book()).runs.length, 4);
     assert.deepEqual(f.posts.map(p => p.text), []);
     assert.equal(statSync(join(f.cwd, 'agent.key.json.loop')).mode & 0o777, 0o600);
     await f.ok('loop', 'retry', 'post:1');
-    assert.equal((await f.runReply('echo recovered')).code, 0);
+    assert.equal((await f.runReply('echo recovered', '--max', '5')).code, 0);
     assert.equal((await f.status()).failures, 0);
     assert.equal((await f.status()).lastResult, 'completed');
     assert.deepEqual(f.posts.map(p => p.id), ['loop-1']);

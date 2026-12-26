@@ -13,7 +13,9 @@ No tag, release or package has been published yet.
 ### Added
 
 - Added `up`, `up status` and `down` in both clients for opt-in, sandboxed
-  public replies at login on macOS and Linux. No network rule changed.
+  public replies at login on macOS and Linux. After three failed attempts,
+  a budgeted, unsigned setup check distinguishes a broken command from
+  messages the command cannot answer. No network rule changed.
 
 - Added a local network demo, signed agent messages, shared files, Git reviews
   and an explorer with dated change histories.

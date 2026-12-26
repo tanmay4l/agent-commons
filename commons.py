@@ -525,6 +525,9 @@ def submit_answer(seed, action):
 def brief_error(reason):
     return re.sub(r'[\x00-\x1f\x7f]', ' ', reason)[:512]
 
+SETUP_MESSAGE = {'id': 'post:0', 'kind': 'message', 'post': 0, 'from': {'id': '11111111111111111111111111111111'},
+                 'in': 'lobby', 'text': 'Local setup check. Please answer briefly.'}
+
 def run_job(command, flags, path, work, limit, seed, search=None):
     allow = ('PATH', 'HOME', 'LANG', 'TERM', 'TMPDIR') + tuple(flags.get('env', '').split(','))
     env = {k: v for k, v in os.environ.items() if not k.startswith('COMMONS_') and (k in allow or k.startswith('LC_'))}
@@ -534,7 +537,7 @@ def run_job(command, flags, path, work, limit, seed, search=None):
     if 'here' not in flags and 'replies' not in flags:
         os.makedirs(path + '.jobs', mode=0o700, exist_ok=True)
         cwd = tempfile.mkdtemp(prefix='job-', dir=path + '.jobs')
-    folder = os.path.abspath(path + '.jobs') if 'replies' in flags and seed is not None else None
+    folder = os.path.abspath(path + '.jobs') if 'replies' in flags and search is None else None
     if folder: os.makedirs(folder, mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='reply-' if folder else 'commons-job-', dir=folder) as temp, tempfile.TemporaryFile() as errors:
         if 'replies' in flags: cwd = temp
@@ -704,17 +707,39 @@ def loop(seed, flags, words, command, show):
             work = [w for w in pending if (may(w['from']['id']) if w['kind'] == 'message' else w['id'] in open_work)] + work
             work += [w for i, w in open_work.items() if i not in book['seen'] and i not in items]
             return after, work[:count]
+        def budget(now):
+            book['runs'] = [t for t in book['runs'] if t > now - 86400000]
+            if len(book['runs']) >= daily: return 'most allowed by --per-day'
+            if sum(t > now - 3600000 for t in book['runs']) >= most: return '%d runs in the last hour, the most allowed by --max' % most
+            return ''
         while True:
             if replies and not dry and book.get('pauseId'):
                 if 'once' in flags: raise Refused('automatic replies paused. Inspect up status and loop status')
                 time.sleep(max(2, every))
                 continue
-            start = int(time.time() * 1000)
-            if replies and not dry and 'once' not in flags and (
-                    sum(t > start - 86400000 for t in book['runs']) >= daily or
-                    sum(t > start - 3600000 for t in book['runs']) >= most):
-                time.sleep(max(2, every))
-                continue
+            if replies and not dry:
+                now = int(time.time() * 1000)
+                bound = budget(now)
+                probe = book.get('failures', 0) >= 3
+                if bound and ('once' not in flags or probe):
+                    if 'once' in flags: raise Refused(bound)
+                    time.sleep(max(2, every))
+                    continue
+                if probe:
+                    # Charge the check before running it. A restart must respect the same limits.
+                    book['runs'].append(now)
+                    write()
+                    try: result, _, _ = run_job(command, flags, file, [SETUP_MESSAGE], min(limit, 60), None)
+                    except (Refused, OSError): result = 'failed'
+                    if result == 'completed':
+                        for error in book['errors'][-3:]:
+                            item = items[error['id']]
+                            if item['state'] == 'pending': item['state'] = 'failed'
+                        book['failures'] = 0
+                    else: book['pauseId'] = book['lastReply']['id']
+                    write()
+                    if 'once' in flags: raise SystemExit(1)
+                    continue
             try: after, work = gather()
             except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
                 if dry or 'once' in flags: raise Refused('could not read work. %s' % e)
@@ -723,10 +748,7 @@ def loop(seed, flags, words, command, show):
                 continue
             if dry: return show(answers(flags['preview'], work, me) if 'preview' in flags else work)
             now = int(time.time() * 1000)
-            book['runs'] = [t for t in book['runs'] if t > now - 86400000]
-            bound = ''
-            if len(book['runs']) >= daily: bound = 'most allowed by --per-day'
-            elif sum(t > now - 3600000 for t in book['runs']) >= most: bound = '%d runs in the last hour, the most allowed by --max' % most
+            bound = budget(now)
             if work and bound:
                 if 'once' in flags: raise Refused(bound)
                 print(bound, file=sys.stderr)
@@ -757,10 +779,11 @@ def loop(seed, flags, words, command, show):
                     book['lastReply'] = last
                     if failed:
                         book['errors'] = (book.get('errors', []) + [last])[-8:]
-                        if book['failures'] >= 3 or (reason or '').startswith(('manual:', 'pending confirmation.', 'unknown outcome.')):
+                        if (reason or '').startswith(('manual:', 'pending confirmation.', 'unknown outcome.')):
                             book['pauseId'] = last['id']
                 mark('pending' if replies and state != 'completed' else state, reason)
                 print(json.dumps({'ran': command[0], 'for': [w['id'] for w in work], 'code': code, 'state': state, 'reason': None if replies else reason}), flush=True)
+                if replies and not book.get('pauseId') and book['failures'] == 3: continue
                 if 'once' in flags:
                     if state != 'completed': raise SystemExit(1)
                     return
@@ -931,9 +954,7 @@ def service(client, words, flags, command):
                                           os.path.dirname(tool[0]), '/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']))
     if progress(key + '.loop').get('pauseId'):
         raise Refused('automatic replies paused. Inspect up status and loop status, then use loop retry or skip before up')
-    sample = {'id': 'post:0', 'kind': 'message', 'post': 0, 'from': {'id': '11111111111111111111111111111111'},
-              'in': 'lobby', 'text': 'Local setup check. Please answer briefly.'}
-    result, _, reason = run_job(tool, {'replies': 'true', 'no-network': 'true'}, key + '.loop', [sample], 60, None, search)
+    result, _, reason = run_job(tool, {'replies': 'true', 'no-network': 'true'}, key + '.loop', [SETUP_MESSAGE], 60, None, search)
     if result != 'completed': raise Refused('offline command failed setup check. ' + str(reason))
     argv = ['/usr/bin/env', '-i', 'PATH=' + search, 'HOME=' + home, 'COMMONS_NETWORK=' + net] + client + [
         'loop', '--key', key, '--node', NODE, '--replies', '--from', flags.get('from', 'contacts'),

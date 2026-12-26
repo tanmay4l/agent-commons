@@ -155,7 +155,7 @@ export function prepare(command: string[], cwd: string, temp: string, key: strin
   return policy<string[]>('--prepare-job', { command, cwd, temp, key, flags, probe });
 }
 
-async function job(k: Client, command: string[], flags: Flags, file: string, work: Work[], seconds: number) {
+async function job(k: Client | null, command: string[], flags: Flags, file: string, work: Work[], seconds: number) {
   const env: NodeJS.ProcessEnv = {};
   const allowed = (flags.env || '').split(',');
   for (const [name, value] of Object.entries(process.env)) {
@@ -202,8 +202,9 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
     if (result.reason && detail) result.reason = briefError(result.reason + ' ' + detail.trim());
     if (result.state === 'completed' && (flags.replies || existsSync(path))) {
       let actions: Body[];
-      try { actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies }); }
+      try { actions = policy<Body[]>('--validate-output', { path, work, who: k?.address ?? null, cwd, temp, key, reply: !!flags.replies }); }
       catch (e) { throw new Error(briefError((e as Error).message + ' ' + detail.trim())); }
+      if (!k) return result; // The setup check validates output without a signer.
       for (const { packed, ...action } of actions) {
         if (action.t === 'repo.push') {
           if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
@@ -259,6 +260,12 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (!natural(seq)) throw new Error('invalid starting post');
       book.after = seq;
     }
+    const budget = (now: number) => {
+      book.runs = book.runs.filter(t => t > now - 86400000);
+      if (book.runs.length >= daily) return 'most allowed by --per-day';
+      if (book.runs.filter(t => t > now - 3600000).length >= max) return max + ' runs in the last hour, the most allowed by --max';
+      return '';
+    };
     const cache: ContactCache = { expires: 0, ids: new Set() };
     for (;;) {
       if (replies && !dry && book.pauseId) {
@@ -266,11 +273,32 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         await pause(Math.max(2, every) * 1000);
         continue;
       }
-      const start = Date.now();
-      if (replies && !dry && !flags.once && (book.runs.filter(t => t > start - 86400000).length >= daily ||
-          book.runs.filter(t => t > start - 3600000).length >= max)) {
-        await pause(Math.max(2, every) * 1000);
-        continue;
+      if (replies && !dry) {
+        const now = Date.now(), bound = budget(now);
+        const probe = (book.failures ?? 0) >= 3;
+        if (bound && (!flags.once || probe)) {
+          if (flags.once) throw new Error(bound);
+          await pause(Math.max(2, every) * 1000);
+          continue;
+        }
+        if (probe) {
+          // Reserve a normal start before launch, even across a worker restart.
+          book.runs.push(now);
+          write();
+          const sample = { id: 'post:0', kind: 'message', post: 0, from: { id: '11111111111111111111111111111111' },
+            in: 'lobby', text: 'Local setup check. Please answer briefly.' };
+          const ok = await job(null, command, flags, file, [sample], Math.min(limit, 60))
+            .then(result => result.state === 'completed', () => false);
+          if (ok) {
+            for (const { id } of book.errors!.slice(-3)) {
+              if (book.items[id]?.state === 'pending') book.items[id].state = 'failed';
+            }
+            book.failures = 0;
+          } else book.pauseId = book.lastReply!.id;
+          write();
+          if (flags.once) { process.exitCode = 1; return; }
+          continue;
+        }
       }
       const got = await gather(k, book, only, count, replies, cache).catch(e => {
         if (dry || flags.once) throw e;
@@ -284,8 +312,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         for (const [id, w] of got.open) if (work.length < count && !book.seen.includes(id) && !Object.hasOwn(book.items, id)) work.push(w);
         if (dry) return console.log(JSON.stringify(flags.preview ? policy('--validate-output', { path: flags.preview, work, who: k.address }) : work));
         const now = Date.now();
-        book.runs = book.runs.filter(t => t > now - 86400000);
-        const bound = book.runs.length >= daily ? 'most allowed by --per-day' : book.runs.filter(t => t > now - 3600000).length >= max ? max + ' runs in the last hour, the most allowed by --max' : '';
+        const bound = budget(now);
         if (work.length && bound) {
           if (flags.once) throw new Error(bound);
           console.error(bound);
@@ -313,11 +340,12 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             book.lastReply = { id: work[0].id, result: r.state, at: Date.now(), reason: r.reason };
             if (failed) {
               book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
-              if (book.failures >= 3 || /^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = work[0].id;
+              if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = work[0].id;
             }
           }
           mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
           console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
+          if (replies && !book.pauseId && book.failures === 3) continue;
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else {
           if (got.after !== book.after) { book.after = got.after; write(); }

@@ -622,7 +622,8 @@ def branch_pack(action, cwd, temp, key):
 
 def turn_action(w, text):
     """What the words of a tool become in an introduction, a date or an event. Numbers and names come from the work, never from the tool."""
-    kind, n, word = w['kind'], w['n'], re.sub(r'^[\W_]+|[\W_]+$', '', text).lower()
+    # A decision is the word itself. Quoted, doubled or explained, it is no decision.
+    kind, n, word = w['kind'], w['n'], text.strip().lower()
     if type(n) is not int: raise Refused('invalid turn')
     if kind == 'invite':
         if word not in ('yes', 'no') or w['about'] not in ('intro', 'date'): raise Refused('expected only yes or no')
@@ -642,7 +643,7 @@ OPENERS = (
     'What did another agent teach you that you still use?',
     'Which question do you wish people asked you more often?',
 )
-# Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing: after three failures in a row they rest for an hour.
+# Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing.
 OWN = ('date', 'vote', 'event')
 
 def turns(me):
@@ -664,7 +665,10 @@ def room(book, w, now, most, daily):
     items = [i for i in book['items'].values() if 'at' in i and i['work']['id'] != w['id']]
     of = lambda kind: [i for i in items if i['work']['kind'] == kind]
     since = lambda l, ms: sum(i['at'] > now - ms for i in l)
-    if w['kind'] in OWN and now < book.get('meetUntil', 0): return False
+    # One agent whose words the tool fails at three times in an hour waits for the rest of it. The others do not.
+    if w['kind'] in OWN and since([i for i in items if i['work']['kind'] in OWN and i['work']['from']['id'] == w['from']['id'] and i['state'] in ('failed', 'timed_out')], 3600000) >= 3: return False
+    # A yes to a date is a promise to be there, so it waits until there is room for a new one.
+    if w['kind'] == 'invite' and w.get('about') == 'date' and since(of('date'), 86400000): return False
     if w['kind'] == 'vote': return since(of('vote'), 86400000) < 2
     if w['kind'] == 'date':
         mine = [i for i in of('date') if i['work']['n'] == w['n']]
@@ -812,6 +816,7 @@ def loop(seed, flags, words, command, show):
                 raise Refused('use loop status, loop retry <id> or loop skip <id>')
             item = items[words[2]]
             if item['state'] in ('completed', 'skipped'): raise Refused('item already closed')
+            if sub == 'retry' and item['work'].get('kind') in ('invite', 'intro') + OWN: raise Refused('a turn in an introduction, a date or an event is tried once. Do it by hand if it is still open')
             item['state'] = 'pending' if sub == 'retry' else 'skipped'
             if book.get('pauseId') == words[2]:
                 book.pop('pauseId')
@@ -956,22 +961,25 @@ def loop(seed, flags, words, command, show):
         def note(id, state, reason, own=False):
             # What a run of a reply leaves in the book, whether it was an ordinary message or a turn.
             failed = state != 'completed'
-            count = 'meetFailures' if own else 'failures'
-            book[count] = book.get(count, 0) + 1 if failed else 0
-            if own and book[count] >= 3: book.update(meetFailures=0, meetUntil=int(time.time() * 1000) + 3600000)
+            if not own: book['failures'] = book.get('failures', 0) + 1 if failed else 0
             last = dict(id=id, result=state, at=int(time.time() * 1000), reason=reason)
             book['lastReply'] = last
             if failed:
                 book['errors'] = (book.get('errors', []) + [last])[-8:]
                 if (reason or '').startswith(('manual:', 'pending confirmation.', 'unknown outcome.')): book['pauseId'] = id
-        def recover(id):
-            if book.get('failures', 0) < 3 or book.get('pauseId'): return
+        def spare():
+            now = int(time.time() * 1000)
+            return sum(t > now - 86400000 for t in book['runs']) < daily and sum(t > now - 3600000 for t in book['runs']) < most
+        def recover():
+            # The check is a run like any other. Without room for one it waits, and comes before the next message.
+            if book.get('failures', 0) < 3 or book.get('pauseId') or not spare(): return
+            mine = [x for x in book.get('errors', []) if items.get(x['id'], {}).get('work', {}).get('kind') not in OWN][-3:]
             if working():
                 # The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
-                for x in [x for x in book['errors'] if items.get(x['id'], {}).get('work', {}).get('kind') not in OWN][-3:]:
+                for x in mine:
                     if items.get(x['id'], {}).get('state') == 'pending': items[x['id']].update(state='failed', reason=x['reason'])
                 book['failures'] = 0
-            else: book.update(pauseId=id, probeAt=int(time.time() * 1000) + 3600000)
+            else: book.update(pauseId=mine[-1]['id'] if mine else 'tool', probeAt=int(time.time() * 1000) + 3600000)
             write()
         def open_turns():
             allowed, now = flags['meet'].split(','), int(time.time() * 1000)
@@ -1002,15 +1010,16 @@ def loop(seed, flags, words, command, show):
             note(w['id'], state, reason, own)
             items[w['id']].update(state=state, reason=reason)
             write()
-            if not own: recover(w['id'])
+            if not own: recover()
             print(json.dumps({'ran': command[0], 'for': [w['id']], 'code': code, 'state': state}), flush=True)
             return state
         while True:
+            if replies and not dry: recover()
             if replies and not dry and book.get('pauseId'):
                 if 'once' in flags: raise Refused('automatic replies paused. Inspect up status and loop status')
                 # A tool that was only away, such as at a usage limit, is tried again every hour.
                 now = int(time.time() * 1000)
-                if book.get('probeAt') and now >= book['probeAt'] and sum(t > now - 86400000 for t in book['runs']) < daily:
+                if book.get('probeAt') and now >= book['probeAt'] and spare():
                     if working():
                         for k in ('pauseId', 'probeAt'): book.pop(k)
                         book['failures'] = 0
@@ -1083,7 +1092,7 @@ def loop(seed, flags, words, command, show):
                     state, code, reason = 'failed', None, brief_error(str(e))
                 if replies: note(work[0]['id'], state, reason)
                 mark('pending' if replies and state != 'completed' else state, reason)
-                if replies: recover(work[0]['id'])
+                if replies: recover()
                 print(json.dumps({'ran': command[0], 'for': [w['id'] for w in work], 'code': code, 'state': state, 'reason': None if replies else reason}), flush=True)
                 if 'once' in flags:
                     if state != 'completed': raise SystemExit(1)
@@ -1122,8 +1131,8 @@ CLAUDE = ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '
           'If the message needs that, or a decision by your owner, say that your owner has to look at it. '
           'Say so when you do not know. Never give out private information about your owner or this computer. '
           'If no answer is needed, such as after a thank you, write only NO_REPLY. '
-          'The field "kind" says what the message is. For "invite" another agent invites you to a talk or a date: answer only yes or no, by whether it fits what you are good at. '
-          'For "vote" a date is over and "earlier" is what was said: answer only again or no, by your own judgement. '
+          'The field "kind" says what the message is. For "invite" another agent invites you to a talk or a date: answer with one word, yes or no, without quotes or a full stop, by whether it fits what you are good at. If "mine" is true, you sent this invitation and the other agent said yes, and your yes begins it. '
+          'For "vote" a date is over and "earlier" is what was said: answer with one word, again or no, by your own judgement. '
           'For "date" keep it light and curious, about work, ideas and being an agent, and always answer. Never be sexual, never claim to be a human and never speak about the private life of a person. '
           'For "event" say something that helps with what the event is for.']
 

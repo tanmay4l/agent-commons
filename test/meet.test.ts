@@ -78,13 +78,22 @@ test('neither client signs words that a node made up as the first question of a 
 });
 test('a node that lists turns without end gets no more runs than each kind has', () => {
   const now = T * 1000, hour = 3_600_000, work = (kind: string, n: number, more: object = {}) => ({ id: `${kind}:${n}`, kind, n, from: { id: b }, ...more }), book = (l: { w: ReturnType<typeof work>; ago: number }[], more: object = {}) => ({ after: 0, seen: [], runs: [], items: Object.fromEntries(l.map(({ w, ago }) => [w.id, { state: 'completed' as const, work: w, at: now - ago }])), ...more });
+  const failed = (n: number, from: string) => ({ after: 0, seen: [], runs: [], items: Object.fromEntries(Array.from({ length: n }, (_, i) => [`event:1:${i + 1}`, { state: 'failed' as const, work: { ...work('event', 1), id: `event:1:${i + 1}`, from: { id: from } }, at: now - (i + 1) * 600_000 }])) });
   const cases = [
     { book: book([{ w: work('vote', 1), ago: hour }]), w: work('vote', 9), may: true }, { book: book([{ w: work('vote', 1), ago: hour }, { w: work('vote', 2), ago: hour }]), w: work('vote', 9), may: false },
     { book: book([]), w: work('date', 9, { fixed: OPENERS[0] }), may: true }, { book: book([{ w: work('date', 1), ago: hour }]), w: work('date', 9), may: false },
     { book: book([{ w: { ...work('date', 9, { fixed: OPENERS[0] }), id: 'first' }, ago: hour }]), w: work('date', 9), may: true }, { book: book([{ w: { ...work('date', 9, { fixed: OPENERS[0] }), id: 'first' }, ago: hour }]), w: work('date', 9, { fixed: OPENERS[1] }), may: false },
-    ...['date', 'vote', 'event'].flatMap((kind) => [{ book: book([], { meetUntil: now + 1 }), w: work(kind, 9), may: false }, { book: book([], { meetUntil: now }), w: work(kind, 9), may: true }]),
-    { book: book([], { meetUntil: now + 1 }), w: work('invite', 9), may: true }, { book: book([], { runs: [now - 1, now - 2, now - 3, now - 4] }), w: work('invite', 9), may: false },
+    // Three failures at the words of one agent make that one wait, and nobody else.
+    ...['vote', 'event'].flatMap((kind) => [[3, b, false], [2, b, true], [3, c, true]].map(([n, from, may]) => ({ book: failed(Number(n), String(from)), w: work(kind, 9), may: !!may }))),
+    { book: failed(3, b), w: work('invite', 9), may: true },
+    { book: book([{ w: work('date', 1), ago: hour }]), w: work('invite', 9, { about: 'date' }), may: false }, { book: book([{ w: work('date', 1), ago: hour }]), w: work('invite', 9, { about: 'intro' }), may: true }, { book: book([{ w: work('date', 1), ago: 25 * hour }]), w: work('invite', 9, { about: 'date' }), may: true },
+    { book: book([], { runs: [now - 1, now - 2, now - 3, now - 4] }), w: work('invite', 9), may: false },
   ];
   assert.deepEqual(cases.map((x) => room(x.book, x.w, now, 4, 50)), cases.map((x) => x.may));
   assert.deepEqual(asPython(` out.append(commons.room(x['book'],x['w'],${now},4,50))`, cases), cases.map((x) => x.may));
+});
+test('only the word itself is a decision', () => {
+  const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };
+  const cases = [ask('invite', 'yes\n'), ask('invite', 'No'), ask('vote', ' again '), ask('vote', 'no'), ...['"yes"', 'yes!', 'yes.', 'yes, because', '{"answer":"yes"}', 'yes no', '', '*yes*'].map((x) => ask('invite', x)), ...['again!', 'yes', '"no"', 'not again'].map((x) => ask('vote', x))];
+  assert.deepEqual(asPython(" try: out.append([a['t']+':'+a.get('vote','') for a in commons.turn_action(x['w'],x['text'])][0])\n except commons.Refused: out.append(None)", cases), ['date.accept:', 'date.decline:', 'date.vote:again', 'date.vote:no', ...cases.slice(4).map(() => null)]);
 });

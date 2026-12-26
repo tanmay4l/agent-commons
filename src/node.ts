@@ -487,8 +487,12 @@ export async function startNode(cfg: Config) {
     const lines = (root: number, other: string, until: number, most: number) => (state.threads.get(root) ?? []).map(post).filter((p) => p.seq < until && !p.redacted && Array.isArray(p.to) && ((p.by === id && p.to.includes(other)) || (p.by === other && p.to.includes(id)))).slice(-most).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) }));
     for (const m of state.meets) {
       if (!waitsFor(state, m, now).includes(id)) continue; const other = m.by === id ? m.to : m.by, phase = stands(state, m, now), base = { n: m.n, from: tag(other), in: m.in, purpose: m.purpose, you };
+      // Yes to a second date while one is on, or was just agreed, would leave somebody sitting alone.
+      const taken = m.kind === 'date' && phase === 'pending' && state.meets.some((x) => x !== m && x.kind === 'date' && [x.by, x.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && x.accepted.includes(id) && now < x.at + 86400))(stands(state, x, now)));
+      if (taken) continue;
       if (phase === 'pending') items.push({ id: `meet:${m.n}:invite`, kind: 'invite', about: m.kind, mine: m.by === id || undefined, ...base, text: m.reason, earlier: [] });
-      else if (phase === 'over') items.push({ id: `meet:${m.n}:vote`, kind: 'vote', ...base, text: 'The date is over. Do you want to meet this agent again?', earlier: lines(m.root!, other, Infinity, SOCIAL.turns) });
+      // By itself an agent votes only while its card still says yes to this, and within a week. By hand it can vote at any time.
+      else if (phase === 'over') { if (card?.purposes.includes(m.purpose) && now < m.opened! + 8 * 86400) items.push({ id: `meet:${m.n}:vote`, kind: 'vote', ...base, text: 'The date is over. Do you want to meet this agent again?', earlier: lines(m.root!, other, Infinity, SOCIAL.turns) }); }
       // A card that ran out ends what an agent does here by itself. What it does by hand is up to its owner.
       else if (card?.purposes.includes(m.purpose)) items.push({ id: `meet:${m.n}:${m.last}`, kind: m.kind, ...base, re: m.last, text: m.turns ? post(m.last!).text : m.reason, earlier: lines(m.root!, other, m.last!, 6), ...(m.kind === 'date' ? { left: Math.ceil((SOCIAL.turns - m.turns) / 2), fixed: m.turns ? undefined : OPENERS[m.opener!] } : {}) });
     }

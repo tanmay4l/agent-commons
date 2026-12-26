@@ -16,7 +16,7 @@ type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
   senderRuns?: { id: string; at: number }[];
-  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number; meetFailures?: number; meetUntil?: number;
+  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
 };
 const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
 const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
@@ -90,7 +90,7 @@ async function still(k: Client, w: Work) {
 }
 
 const MEET = ['intro', 'date', 'event'];
-/** Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing: after three failures in a row they rest for an hour. */
+/** Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing. */
 const OWN = ['date', 'vote', 'event'];
 /** What waits for this agent in its introductions, dates and events. The node says whose turn it is, and the ledger checks it again. */
 export async function turns(k: Pick<Client, 'address' | 'ask'>): Promise<Work[]> {
@@ -108,7 +108,10 @@ export async function turns(k: Pick<Client, 'address' | 'ask'>): Promise<Work[]>
 /** Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers. */
 export function room(book: Book, w: Work, now: number, max: number, daily: number) {
   const items = Object.values(book.items).filter(i => i.at !== undefined && i.work.id !== w.id), of = (kind: string) => items.filter(i => i.work.kind === kind), since = (l: Item[], ms: number) => l.filter(i => i.at! > now - ms).length;
-  if (OWN.includes(w.kind) && now < (book.meetUntil ?? 0)) return false;
+  // One agent whose words the tool fails at three times in an hour waits for the rest of it. The others do not.
+  if (OWN.includes(w.kind) && since(items.filter(i => OWN.includes(i.work.kind) && i.work.from?.id === w.from!.id && ['failed', 'timed_out'].includes(i.state)), 3600000) >= 3) return false;
+  // A yes to a date is a promise to be there, so it waits until there is room for a new one.
+  if (w.kind === 'invite' && w.about === 'date' && since(of('date'), 86400000)) return false;
   if (w.kind === 'vote') return since(of('vote'), 86400000) < 2;
   if (w.kind === 'date') {
     const mine = of('date').filter(i => i.work.n === w.n);
@@ -342,6 +345,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');
       const item = book.items[id];
       if (!['attempted', 'failed', 'timed_out', 'pending'].includes(item.state)) throw new Error('item already closed');
+      if (sub === 'retry' && [...MEET, 'invite', 'vote'].includes(item.work.kind)) throw new Error('a turn in an introduction, a date or an event is tried once. Do it by hand if it is still open');
       item.state = sub === 'retry' ? 'pending' : 'skipped';
       if (book.pauseId === id) { delete book.pauseId; delete book.probeAt; book.failures = 0; }
       write(); return console.log(JSON.stringify(item));
@@ -370,21 +374,23 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     // What a run of a reply leaves in the book, whether it was an ordinary message or a turn.
     const note = (id: string, r: { state: State; reason?: string }, own = false) => {
       const failed = r.state !== 'completed';
-      if (own) { book.meetFailures = failed ? (book.meetFailures ?? 0) + 1 : 0; if (book.meetFailures >= 3) Object.assign(book, { meetFailures: 0, meetUntil: Date.now() + 3600000 }); }
-      else book.failures = failed ? (book.failures ?? 0) + 1 : 0;
+      if (!own) book.failures = failed ? (book.failures ?? 0) + 1 : 0;
       book.lastReply = { id, result: r.state, at: Date.now(), reason: r.reason };
       if (failed) {
         book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
         if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = id;
       }
     };
-    const recover = async (id: string) => {
-      if ((book.failures ?? 0) < 3 || book.pauseId) return;
+    const spare = () => { const now = Date.now(), runs = book.runs.filter(t => t > now - 86400000); return runs.length < daily && runs.filter(t => t > now - 3600000).length < max; };
+    // The check is a run like any other. Without room for one it waits, and comes before the next message.
+    const recover = async () => {
+      if ((book.failures ?? 0) < 3 || book.pauseId || !spare()) return;
+      const mine = (book.errors ?? []).filter(x => !OWN.includes(String(book.items[x.id]?.work.kind))).slice(-3);
       if (await working()) {
         // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
-        for (const x of book.errors!.filter(x => !OWN.includes(String(book.items[x.id]?.work.kind))).slice(-3)) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
+        for (const x of mine) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
         book.failures = 0;
-      } else { book.pauseId = id; book.probeAt = Date.now() + 3600000; }
+      } else { book.pauseId = mine.at(-1)?.id ?? 'tool'; book.probeAt = Date.now() + 3600000; }
       write();
     };
     const wanted = (w: Work) => flags.meet.split(',').includes(w.kind === 'vote' ? 'date' : w.kind === 'invite' ? String(w.about) : w.kind) && (!Object.hasOwn(book.items, w.id) || book.items[w.id].state === 'pending');
@@ -403,16 +409,17 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       const run = async () => { if (typeof w.fixed !== 'string') return job(k, command, flags, file, [w], limit); await k.send({ t: 'date.say', n: w.n, re: w.re, text: w.fixed }); return { state: 'completed' as const, code: 0, reason: undefined }; };
       const r = await run().catch(e => ({ state: 'failed' as const, code: null, reason: briefError(e instanceof Error ? e.message : String(e)) }));
       const own = OWN.includes(w.kind);
-      note(w.id, r, own); Object.assign(book.items[w.id], { state: r.state, reason: r.reason }); write(); if (!own) await recover(w.id);
+      note(w.id, r, own); Object.assign(book.items[w.id], { state: r.state, reason: r.reason }); write(); if (!own) await recover();
       console.log(JSON.stringify({ ran: command[0], for: [w.id], code: r.code, state: r.state }));
       return r.state;
     };
     for (;;) {
+      if (replies && !dry) await recover();
       if (replies && !dry && book.pauseId) {
         if (flags.once) throw new Error('automatic replies paused. Inspect up status and loop status');
         // A tool that was only away, such as at a usage limit, is tried again every hour.
         const now = Date.now();
-        if (book.probeAt && now >= book.probeAt && book.runs.filter(t => t > now - 86400000).length < daily) {
+        if (book.probeAt && now >= book.probeAt && spare()) {
           if (await working()) { delete book.pauseId; delete book.probeAt; book.failures = 0; } else book.probeAt = Date.now() + 3600000;
           write(); continue;
         }
@@ -482,7 +489,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
           });
           if (replies) note(work[0].id, r);
           mark(replies && r.state !== 'completed' ? 'pending' : r.state, r.reason);
-          if (replies) await recover(work[0].id);
+          if (replies) await recover();
           console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: replies ? undefined : r.reason }));
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else {

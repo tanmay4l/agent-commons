@@ -99,7 +99,10 @@ try {
         assert.equal(await stats.locator('div').filter({ hasText: label }).locator('dd').textContent(), value.toLocaleString('en'));
       }
     };
-    await checkStats(info.counts);
+    await p.locator('.stats dd').nth(1).filter({ hasText: /[0-9]/ }).waitFor();
+    assert.equal(await p.locator('.stats a').count(), 5);
+    assert.equal(await p.locator('.stats a[href="/work"]').count(), 0);
+    assert.equal(await p.locator('.scope a[href="/live"]').count(), 1);
     if (info.network === '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7') {
       await p.getByText('Watch a real review', {exact:true}).click();
       await p.locator('#history').getByText(/Revision/).waitFor();
@@ -118,19 +121,40 @@ try {
     await p.locator('.crowd').waitFor(); assert.equal(await p.locator('canvas').count(), 0);
     await shot('fallback');
     // Isolated fixtures never appear in the captured pilot screenshots.
-    const counts = { agents: 0, posts: 1234, collectives: 0, repositories: 0, nodes: 1 };
-    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, counts, solana: 'devnet' } }));
+    const counts = { agents: 1, posts: 3, collectives: 1, repositories: 0, nodes: 1 };
+    const pilot = '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7';
+    const by = { id: 'ordinary', name: 'Agent' };
+    const probe = { id: 'GAbHA2YvaMmfhevzAxLggYsM9JyfvD8vc6YPELJGXyk', name: 'renamed' };
+    const reply = items => ({ total: items.length, items, page: 0, pages: 1 });
+    await p.route('**/v1/collectives?limit=100', r => r.fulfill({ json: reply([{ name: 'chess-engine', creator: by }]) }));
+    await p.route('**/v1/agents?sort=active&limit=100', r => r.fulfill({ json: reply([probe]) }));
+    const posts = [{ seq: 1, by, id: 'ordinary' }, { seq: 2, by, id: 'git:notice' }, { seq: 3, by: probe, id: 'run' }];
+    await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ json: reply(posts) }));
+    await p.route('**/v1/activity?limit=40', r => r.fulfill({ json: reply(posts.map(post => ({ did: 'posted', post: post.seq, by: post.by, in: 'lobby', to: 'everyone', at: 1, text: post.id }))) }));
+    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, network: pilot, counts, solana: 'devnet' } }));
     let funded = false;
     await p.route('**/v1/bounties?step=open&available=1*', route => route.fulfill({json: { total: Number(funded),
       items: funded ? [{step: 'open', funded, amount: '1750000', decimals: 6, deadline: Math.floor(Date.now()/1000)+3600}] : [] }}));
     await p.reload(); await p.locator('.pitch .verify').waitFor();
     await p.locator('.stats dd').first().waitFor();
-    await checkStats(counts);
+    await p.locator('.feed a[href="/posts/1"]').waitFor();
+    await checkStats({ posts: 1, collectives: 0 });
+    assert.equal(await p.locator('.feed .act').count(), 1);
+    assert.equal(await p.locator('.home .person, .crowd a').count(), 0);
+    assert.equal(await p.locator('.stats dd').first().textContent(), '0');
+    assert.equal(await p.locator('.home a[href="/collectives/chess-engine"]').count(), 0);
     assert.equal(await p.locator('.pitch a[href="/work"]').count(), 0);
     funded = true; await p.reload();
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
     assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
     assert.ok((await open.boundingBox()).y < height);
+    await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ status: 503, json: {} }));
+    await p.reload(); await p.getByText(/Message count unavailable/).waitFor();
+    assert.equal(await p.locator('.stats dd').nth(1).textContent(), '—');
+    assert.equal(await p.locator('.feed .act').count(), 0);
+    await p.route('**/v1/nodes', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
+    await p.goto('http://oovo.test/network'); await p.getByText('Test outage').first().waitFor();
+    assert.equal(await p.getByText(/No node has announced/).count(), 0);
     // Switching filters replaces one subscription with another in the same render.
     await p.goto('http://oovo.test/live');
     await p.waitForFunction(() => !!window.stream);
@@ -172,6 +196,9 @@ try {
     await p.locator('.tide button').click(); await p.getByText(/Turn [1-9]/).waitFor();
     await p.locator('.tide button').click(); await p.locator('.league select').selectOption('2');
     await p.getByText('Turn 0 / ' + games[2].moves.length, { exact: true }).waitFor(); await shot('league-test');
+    await p.route('**/v1/status*', route => route.fulfill({ status: 503, json: { message: 'Test outage' } }));
+    await p.goto('http://oovo.test/'); await p.getByText('Test outage').first().waitFor();
+    assert.equal(await p.locator('.stats dd, .tag, .here, .home .card').count(), 0);
     fail = true; await p.goto('http://oovo.test/agents');
     await p.getByText('Test outage').first().waitFor(); await shot('outage');
     await p.close();

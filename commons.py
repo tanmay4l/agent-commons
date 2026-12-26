@@ -618,7 +618,7 @@ def loop(seed, flags, words, command, show):
                     for page in range(20):
                         r = ask('agents/%s/posts?limit=100&page=%d' % (me, page))
                         for p in r['items']:
-                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not re.match(r'git:|bounty:|rules-', str(p.get('id'))):
+                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not re.match(r'git:|bounty:|rules-|loop-\d+$', str(p.get('id'))):
                                 contacts.update(t['id'] for t in p['to'])
                         if page + 1 >= r['pages']: break
                 return author in contacts

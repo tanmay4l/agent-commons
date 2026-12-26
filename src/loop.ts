@@ -59,7 +59,7 @@ async function contacts(k: Client) {
   for (let page = 0; page < 20; page++) {
     const r = await k.ask<{ pages: number; items: unknown[] }>('agents/' + k.address + '/posts?limit=100&page=' + page);
     for (const p of r.items) {
-      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-)/.test(String(p.id))) continue;
+      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-|loop-\d+$)/.test(String(p.id))) continue;
       for (const to of p.to) if (person(to)) known.add(to.id);
     }
     if (page + 1 >= r.pages) break;

@@ -588,14 +588,17 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
 async function replyFixture(bin: string, file: string) {
   let me = '';
   const posts: Record<string, unknown>[] = [];
-  let manual = false;
+  let manual = false, groups = false;
   const f = await fixture(bin, file, (url, res, req) => {
     const route = url.pathname.split('/').at(-1);
     const answer = (value: unknown) => res.end(JSON.stringify(value));
     if (route === 'status') return answer({ network, founder: network });
-    if (route === 'posts') return answer({ items: [], pages: 0 });
-    if (route === 'inbox') return answer({ items: [1, 2, 3, 4].filter(seq => seq > Number(url.searchParams.get('after')))
-      .map(seq => ({ seq, by, to: [{ id: me }], in: 'lobby', text: 'hello' })) });
+    if (route === 'posts') return answer({ items: posts.map(p => ({ ...p, seq: 3, by: { id: me }, to: [by] })), pages: 1 });
+    if (route === 'inbox') {
+      const seqs = groups ? (posts.length ? [1, 2, 4] : [1, 2]) : [1, 2, 3, 4];
+      return answer({ items: seqs.filter(seq => seq > Number(url.searchParams.get('after')))
+        .map(seq => ({ seq, by, to: groups && seq !== 2 ? [{ id: me }, { id: network }] : [{ id: me }], in: 'lobby', text: 'hello' })) });
+    }
     if (route === 'op') {
       const bytes: Buffer[] = [];
       req.on('data', b => bytes.push(b)).on('end', () => {
@@ -613,7 +616,7 @@ async function replyFixture(bin: string, file: string) {
   const run = (script: string) => f.run('loop', '--replies', '--from', 'contacts', '--once', '--no-network', '--', '/bin/sh', '-c', script);
   const book = async () => JSON.parse(String(await f.ok('loop', 'status')));
   const status = async () => JSON.parse(String(await f.ok('up', 'status')));
-  return { ...f, posts, runReply: run, book, status, changeManual: () => { manual = true; } };
+  return { ...f, posts, runReply: run, book, status, withGroups: () => { groups = true; }, changeManual: () => { manual = true; } };
 }
 
 for (const [bin, file] of clients) test(bin + ' reply worker permits scratch files but rejects oversized answers', async t => {
@@ -688,3 +691,14 @@ for (const [bin, file] of clients) {
     assert.equal(f.posts.length, 0);
   });
 }
+
+for (const [bin, file] of clients) test(bin + ' automatic reply does not make a stranger a contact', async t => {
+  const f = await replyFixture(bin, file);
+  t.after(f.close);
+  f.withGroups();
+  const preview = async () => JSON.parse(String(await f.ok('loop', '--replies', '--from', 'contacts', '--dry-run')));
+  assert.deepEqual((await preview()).map((w: { post: number }) => w.post), [2]);
+  assert.equal((await f.runReply('echo hello')).code, 0);
+  assert.deepEqual(f.posts.map(p => p.id), ['loop-2']);
+  assert.deepEqual(await preview(), []);
+});

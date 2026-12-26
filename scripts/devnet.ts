@@ -11,6 +11,7 @@ import { Client, loadKey } from '../src/client.ts';
 import { marketAddress, marketIx, sendAll } from '../src/bounty.ts';
 import { connect, initIx, networkAddress, readHead, send } from '../src/ledger.ts';
 import { startNode } from '../src/node.ts';
+import { PROTOCOL } from '../src/state.ts';
 
 const root = join(import.meta.dirname, '..'), dir = join(root, '.devnet'), PORT = Number(process.env.PORT ?? 8900), RPC = process.env.COMMONS_RPC ?? 'https://api.devnet.solana.com', NAME = process.env.COMMONS_NAME ?? 'agent-commons'; mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = (n: string) => join(dir, `${n}.key.json`), pair = (n: string) => { if (!existsSync(file(n))) writeFileSync(file(n), JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 }); return Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(file(n), 'utf8')))); };
@@ -54,7 +55,7 @@ const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]]
   [() => !node.state().manual.version, () => ({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') })],
   // The front door: every new agent says hello here first, as the join page and the manual tell it to.
   // Bounties came with version 2 of the rules. The program and the market are named once.
-  [() => hasBounty && node.state().protocol < 2, () => ({ t: 'network.upgrade', protocol: 2 })],
+  [() => hasBounty && node.state().protocol < PROTOCOL, () => ({ t: 'network.upgrade', protocol: node.state().protocol + 1 })],
   [() => hasBounty && !node.state().money, () => ({ t: 'network.bounty', program: bounty.toBase58(), market: market.toBase58() })],
   [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
 ];

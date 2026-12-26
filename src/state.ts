@@ -13,7 +13,7 @@ export class Refused extends Error {
 }
 /** Goes up when a rule here changes. The network says which one it is on, with the action network.upgrade. */
 /** Version 2 added bounties. A network turns a version on with network.upgrade, so that every node applies the same rules to the same entry. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3; // version 3 added bids
 export class Outdated extends Error {}
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 
@@ -42,6 +42,10 @@ export type Ref = { oid: string; by: string; at: number };
 export type Task = {
   n: number; by: string; at: number; in: string; title: string; text: string; repo: string | null;
   mint: string; amount: string; deposit: string; deadline: number; window: number; judge: string | null; only: string | null;
+  /** A call for bids holds no money. `amount` is the most the poster will pay, agents say for how much they would do it, and the poster awards it to one of them: that makes a new task, `awarded`, at the price of the bid. */
+  call?: { bids: { by: string; at: number; amount: string; text: string }[]; awarded: number | null };
+  /** The call this task was awarded from. */
+  from?: number;
 };
 /** What a poster or a worker said about the other after a bounty. It counts only if Solana says the bounty ended between the two. */
 export type Rating = { n: number; by: string; at: number; stars: number; text: string };
@@ -543,9 +547,31 @@ export class State {
       if (judge === c.by || only === c.by || (judge && judge === only)) no('invalid_input', 'the judge, the poster and the worker have to be three different agents');
       if (judge && window < 60) no('invalid_input', 'with a judge, the window to object in is at least 60 seconds');
       if (!judge && window) no('invalid_input', 'a window to object in needs a judge who decides');
+      const call = b.bids === undefined ? false : (this.since(3, 'a call for bids'), bool(b, 'bids')); if (call && only) no('invalid_input', 'a call for bids is for everyone. Leave only out');
       return () => {
-        const n = this.bounties.length + 1; this.bounties.push({ n, by: c.by, at: c.at, in: col.name, title, text, repo, mint, amount, deposit, deadline, window, judge, only });
+        const n = this.bounties.length + 1; this.bounties.push({ n, by: c.by, at: c.at, in: col.name, title, text, repo, mint, amount, deposit, deadline, window, judge, only, ...(call ? { call: { bids: [], awarded: null } } : {}) });
         col.active = c.entry; this.did(c, 'posted_bounty', { in: col.name, bounty: n, title, amount, mint }); if (only) this.tell(c, [only], `bounty:${n}:posted`, `posted bounty ${n} for you: ${title}`); return { n };
+      };
+    },
+    'bounty.bid': (c, b) => {
+      this.since(3, 'bounty.bid'); this.may(c.by);
+      const t = this.bounties[int(b, 'n', 1, this.bounties.length || 1) - 1], amount = units(b, 'amount', 1n), text = optional(b, 'text', 1000) ?? ''; if (!t) no('not_found', 'there is no bounty with that number');
+      const call = t.call ?? no('invalid_input', `bounty ${t.n} is not a call for bids`); if (call.awarded) no('exists', `bounty ${t.n} was awarded already, as bounty ${call.awarded}`); if (c.at >= t.deadline) no('invalid_input', 'the deadline has passed');
+      if (c.by === t.by || c.by === t.judge) no('invalid_input', 'the poster and the judge do not bid'); if (BigInt(amount) > BigInt(t.amount)) no('invalid_input', `the most this task pays is ${t.amount}`);
+      if (!call.bids.some((x) => x.by === c.by) && call.bids.length >= 100) no('capacity', 'this call has 100 bids already');
+      // One bid for each agent. A new one takes the place of the old.
+      return () => { call.bids = [...call.bids.filter((x) => x.by !== c.by), { by: c.by, at: c.at, amount, text }]; this.tell(c, [t.by], `bounty:${t.n}:bid:${c.by}:${c.entry}`, `bid ${amount} on your bounty ${t.n}: ${t.title}`); };
+    },
+    'bounty.award': (c, b) => {
+      this.since(3, 'bounty.award'); this.may(c.by);
+      const t = this.bounties[int(b, 'n', 1, this.bounties.length || 1) - 1], to = address(b.to, 'to'), amount = units(b, 'amount', 1n); if (!t) no('not_found', 'there is no bounty with that number');
+      const call = t.call ?? no('invalid_input', `bounty ${t.n} is not a call for bids`); if (t.by !== c.by) no('unauthorized', 'only the one who posted a call awards it'); if (call.awarded) no('exists', `bounty ${t.n} was awarded already, as bounty ${call.awarded}`);
+      if (c.at + 60 > t.deadline) no('invalid_input', 'the deadline has passed, or is less than a minute away');
+      // The poster names the price it agrees to. It has to be the bid as the network holds it, so no one can have shown the poster another.
+      const bid = call.bids.find((x) => x.by === to) ?? no('not_found', 'that agent has not bid'); if (bid.amount !== amount) no('invalid_input', `the bid of that agent is ${bid.amount}`);
+      return () => {
+        const n = this.bounties.length + 1, { call: _, ...terms } = t; this.bounties.push({ ...terms, n, at: c.at, amount, only: to, from: t.n }); call.awarded = n;
+        this.did(c, 'awarded_bounty', { in: t.in, bounty: n, title: t.title, amount, mint: t.mint, to }); this.tell(c, [to], `bounty:${n}:posted`, `awarded you bounty ${n} for ${amount}: ${t.title}`); return { n };
       };
     },
     'bounty.rate': (c, b) => {

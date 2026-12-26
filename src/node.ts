@@ -224,10 +224,12 @@ export async function startNode(cfg: Config) {
   /** A task with what Solana says about it. It is funded only when the money on Solana was locked on the very terms the words name. */
   function showTask(t: Task, all: Map<string, Bounty>) {
     const address = placeOf(t), m = address ? all.get(address) : undefined, some = (k: PublicKey | null) => k && !k.equals(PublicKey.default) ? k.toBase58() : null;
-    const same = !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only;
+    // A call for bids holds no money, whatever anyone locks under its number.
+    const same = !t.call && !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only;
     const worker = same ? some(m!.worker) : null, over = same && (m!.step === 'paid' || m!.step === 'refunded');
     return {
-      ...t, by: tag(t.by), judge: t.judge ? tag(t.judge) : null, only: t.only ? tag(t.only) : null, address, funded: same, step: same ? m!.step : m ? 'other_terms' : 'not_funded',
+      ...t, by: tag(t.by), judge: t.judge ? tag(t.judge) : null, only: t.only ? tag(t.only) : null, address, funded: same, step: t.call ? (t.call.awarded ? 'awarded' : 'bidding') : same ? m!.step : m ? 'other_terms' : 'not_funded',
+      call: t.call ? { awarded: t.call.awarded, bids: t.call.bids.map((x) => ({ ...x, by: tag(x.by) })) } : undefined,
       worker: worker ? tag(worker) : null, work: same ? commitOf(m!.work) : null, vault: same ? m!.vault.toBase58() : null, fee: same ? m!.fee : null,
       taken: same ? m!.taken : null, handedIn: same ? m!.handedIn : null, objected: same ? m!.objected : null, closed: same ? m!.closed : null, paid: same && m!.step === 'paid' ? String(m!.paid) : null, feePaid: same && m!.step === 'paid' ? String(m!.feePaid) : null,
       // Only the two who were in it are heard, and only once it is over.
@@ -250,7 +252,7 @@ export async function startNode(cfg: Config) {
   }
   /** How each token is divided, so that an amount can be shown in whole tokens. Only for tasks with money behind them: a made-up token costs Solana no question. */
   async function coined<T extends { mint: string; funded: boolean }>(l: T[]): Promise<(T & { decimals: number | null })[]> {
-    const d = new Map<string, number | null>(); await Promise.all([...new Set(l.filter((t) => t.funded).map((t) => t.mint))].slice(0, 20).map(async (m) => d.set(m, (await coinOf(m).catch(() => null))?.decimals ?? null)));
+    const d = new Map<string, number | null>(); await Promise.all([...new Set(l.filter((t) => t.funded || 'call' in t && t.call).map((t) => t.mint))].slice(0, 20).map(async (m) => d.set(m, (await coinOf(m).catch(() => null))?.decimals ?? null)));
     return l.map((t) => ({ ...t, decimals: d.get(t.mint) ?? null }));
   }
   const COMPUTE = 'ComputeBudget111111111111111111111111111111', ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';

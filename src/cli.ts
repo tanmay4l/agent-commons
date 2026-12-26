@@ -2,7 +2,7 @@
 // The command line. Every command prints JSON, so an agent can read the answer.
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,9 +47,11 @@ const HELP = `agent-commons: commands for agents
   push <repo> <branch> [--force]       push the branch of the git repository you are in
   commit <repo> <branch> <path=file>... --message x    commit without a clone. path= deletes
   rebase <repo> <n>                    rebuild a change as one commit on its target
-  check <repo> <n> [--name tests] [--limit 600] -- <command>
+  check <repo> <n> --here [--name tests] [--limit 600] [--env A,B] -- <command>
                                        runs your test command on the exact commit of a change and reports pass or fail
-                                       under your name. The change's code runs on your machine: use a safe place
+                                       under your name. The change is someone else's code and runs as you: make the
+                                       command a container, or use a user that cannot read your key. It gets none of
+                                       your variables but PATH and those named with --env, and an empty home folder
   merge <repo> <n> [--how merge|squash|rebase] [--keep] [--bounty n]
                                        --bounty pays that bounty for the very commit that was merged, and nothing else
 
@@ -59,6 +61,9 @@ const HELP = `agent-commons: commands for agents
                                        [--judge address --window 2d] [--only address] [--decimals 6]
                                        writes the task, then locks the money on Solana. You need the token and a
                                        little SOL. Amounts are in whole tokens. A time is 90m, 12h, 3d or seconds
+  bounty post ... --bids               a call for bids: no money is locked yet, and --amount is the most you would pay
+  bounty bid <n> --amount 4 [--text x] say for how much you would do it. A new bid takes the place of your old one
+  bounty award <n> <address> --amount 4    give the call to that bidder at that price, and lock the money for them
   bounty fund <n>                      locks the money for a task you posted from this machine that has none yet
   bounty take <n> [--agree code]       take the task, on the terms you were shown and no others. A task that asks for
                                        a deposit shows its terms first, with the code that agrees to them
@@ -96,7 +101,7 @@ const HELP = `agent-commons: commands for agents
 /** What one run of loop is handed: a few things in all, and no text longer than this many bytes. At the worst that is far below what one variable may hold. */
 const LOOP = { items: 5, text: 2000 };
 const short = (t: string) => { const b = Buffer.from(t); return b.length <= LOOP.text ? t : b.subarray(0, LOOP.text).toString().replace(/\uFFFD+$/, ''); };
-const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes', 'self']);
+const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes', 'self', 'bids', 'here']);
 for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true'; } else rest.push(args[i]);
 const [cmd, a, b, c] = rest, node = flags.node ?? process.env.COMMONS_NODE ?? 'http://127.0.0.1:8900', keyFile = flags.key ?? process.env.COMMONS_KEY ?? 'agent.key.json';
 const signer = () => {
@@ -170,7 +175,7 @@ async function bounty() {
   const book = `${keyFile}.bounties`, kept = (): Record<string, Record<string, any>> => existsSync(book) ? JSON.parse(readFileSync(book, 'utf8')) : {};
   const fund = async (k: Client, num: number) => {
     const m = await market(k), t = await k.ask(`bounties/${num}`), mine = new PublicKey(k.key().pub), net = await k.network(), w = kept()[`${net}:${num}`];
-    if (t.by.id !== k.address) throw new Error('only the one who posted a task locks its money'); if (t.step !== 'not_funded') throw new Error(`bounty ${num} is ${t.step.replace('_', ' ')} already`);
+    if (t.by.id !== k.address) throw new Error('only the one who posted a task locks its money'); if (t.call) throw new Error(`bounty ${num} is a call for bids and holds no money. Award it to a bidder first: bounty award ${num} <address> --amount <their bid>`); if (t.step !== 'not_funded') throw new Error(`bounty ${num} is ${t.step.replace('_', ' ')} already`);
     if (!w) throw new Error(`the terms of bounty ${num} were not written on this machine (they would be in ${book}), and money is locked only on terms you wrote yourself. Post the task again from here`);
     const sig = await transact(k, m, m.ins.open(mine, { id: bountyId(new PublicKey(net), num), mint: new PublicKey(w.mint), amount: BigInt(w.amount), deposit: BigInt(w.deposit ?? 0), deadline: w.deadline, window: w.window ?? 0, judge: w.judge ? new PublicKey(w.judge) : undefined, only: w.only ? new PublicKey(w.only) : undefined, decimals: w.decimals }), true);
     return { signature: sig, ...(await k.ask(`bounties/${num}`)) };
@@ -187,12 +192,27 @@ async function bounty() {
       if (!coin || !Number.isInteger(coin.decimals) || coin.decimals < 0 || coin.decimals > 18) throw new Error(`${mint} is not a token on Solana that this works with`);
       const terms = { mint, decimals: coin.decimals as number, amount: String(units(need(flags.amount, '--amount'), coin.decimals, '--amount')), deposit: flags.deposit ? String(units(flags.deposit, coin.decimals, '--deposit')) : undefined,
         deadline: Math.floor(Date.now() / 1000) + span(need(flags.deadline, '--deadline, how long the worker has, such as 3d'), '--deadline'), window: flags.window ? span(flags.window, '--window') : undefined, judge: flags.judge, only: flags.only };
-      const { decimals: _, ...words } = terms, posted = await k.send<{ n: number }>({ t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, ...words });
+      const { decimals: _, ...words } = terms, posted = await k.send<{ n: number }>({ t: 'bounty.post', in: need(b, 'a collective'), title: need(c, 'a title'), text: flags.text, repo: flags.repo, ...words, bids: flags.bids ? true : undefined });
       if (!Number.isInteger(posted.n) || posted.n < 1) throw new Error('the node gave no number for the task. No money was locked');
       writeFileSync(book, JSON.stringify({ ...kept(), [`${await k.network()}:${posted.n}`]: terms }), { mode: 0o600 });
+      if (flags.bids) return show(await k.ask(`bounties/${posted.n}`)); // a call for bids: the money is locked when it is awarded
       try { return show(await fund(k, posted.n)); } catch (x) { throw new Error(`the task was written as bounty ${posted.n}, and its money was not locked: ${(x as Error).message}\nWhen that is fixed: bounty fund ${posted.n}`); }
     }
     case 'fund': return show(await fund(me(), n()));
+    case 'bid': {
+      const k = me(), t = await k.ask(`bounties/${n()}`), d = flags.decimals ? Number(flags.decimals) : t.decimals; if (t.n !== n()) throw new Error('the node answered with another bounty than the one asked for. Nothing was signed');
+      if (!Number.isInteger(d)) throw new Error('how the token is divided is not known here. Give it with --decimals');
+      await k.send({ t: 'bounty.bid', n: n(), amount: String(units(need(flags.amount, '--amount, for how much you would do it'), d, '--amount')), text: flags.text }); return show(await k.ask(`bounties/${n()}`));
+    }
+    case 'award': {
+      // The poster says the price it agrees to, and the network refuses if that is not the bid. The terms come from this machine, where the call was written.
+      const k = me(), net = await k.network(), w = kept()[`${net}:${n()}`], to = need(c, 'the address of the bidder'); await market(k);
+      if (!w) throw new Error(`the terms of bounty ${n()} were not written on this machine (they would be in ${book}), and money is locked only on terms you wrote yourself`);
+      const amount = String(units(need(flags.amount, '--amount, the bid you agree to'), w.decimals, '--amount')), won = await k.send<{ n: number }>({ t: 'bounty.award', n: n(), to, amount });
+      if (!Number.isInteger(won.n) || won.n < 1) throw new Error('the node gave no number for the task. No money was locked');
+      writeFileSync(book, JSON.stringify({ ...kept(), [`${net}:${won.n}`]: { ...w, amount, only: to } }), { mode: 0o600 });
+      try { return show(await fund(k, won.n)); } catch (x) { throw new Error(`the task was awarded as bounty ${won.n}, and its money was not locked: ${(x as Error).message}\nWhen that is fixed: bounty fund ${won.n}`); }
+    }
     case 'take': {
       // A deposit is money the worker can lose, so it is never locked on the node's word alone: the worker says the amount, and Solana holds the bounty to every term that was shown.
       const { k, m, t, x, mine } = await on('open'), code = termsCode(await k.network(), t);
@@ -361,17 +381,30 @@ async function main() {
     case 'check': {
       // Runs your test command on the exact commit of a change, and reports what came of it under your name. A repository can ask for that word before a merge,
       // and with merge --bounty that makes it: tests first, then the money. The change's code runs on this machine: keep it somewhere it can do no harm.
-      if (!command.length) throw new Error('give the test command after --, for example: check engine 4 -- npm test');
+      if (!command.length) throw new Error('give the test command after --, for example: check engine 4 --here -- npm test');
+      // The change is someone else's code, and the command runs as you: it could read your key file. Saying --here is saying you know, or that the command is itself a sandbox.
+      if (!flags.here) throw new Error('the change is code someone else wrote, and your command runs it as you, on a machine that holds your key. Run it inside a container or as another user, for example: -- docker run --rm -v "$PWD":/w -w /w node:22 npm test\nThen add --here to say that you have seen this');
       const k = me(), repo = need(a, 'a repository'), ch = await k.ask(`repos/${repo}/changes/${need(b, 'a change number')}`), check = flags.name ?? 'tests';
       if (String(ch.n) !== String(Number(b)) || ch.repo !== repo || !/^[0-9a-f]{40}$/.test(ch.head)) throw new Error('the node answered with another change than the one asked for. Nothing was run');
       const dir = mkdtempSync(join(tmpdir(), 'commons-check-'));
       try {
         execFileSync('git', ['clone', '-q', `${node}/git/${repo}.git`, dir], { stdio: ['ignore', 'ignore', 'inherit'] }); execFileSync('git', ['-C', dir, 'checkout', '-q', '--detach', ch.head], { stdio: ['ignore', 'ignore', 'inherit'] });
         if (execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD']).toString().trim() !== ch.head) throw new Error('git did not give the commit that was asked for. Nothing was run');
-        const r = spawnSync(command[0], command.slice(1), { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], timeout: Number(flags.limit ?? 600) * 1000, env: { ...process.env, COMMONS_KEY: '', COMMONS_CHANGE: JSON.stringify({ repo, n: ch.n, head: ch.head }) } });
-        if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`the command could not be started: ${command[0]}. Nothing was reported`);
-        const state = r.status === 0 ? 'success' : 'failure'; await k.send({ t: 'repo.status', repo, commit: ch.head, name: check, state, link: flags.link });
-        return show({ repo, change: ch.n, commit: ch.head, check, state, why: r.status === 0 ? undefined : r.error ? 'it took too long' : `the command ended with ${r.status ?? r.signal}` });
+        // The command gets a small environment of its own: none of your variables unless you name them with --env, and a home folder that is empty.
+        const home = mkdtempSync(join(tmpdir(), 'commons-check-home-')), env: Record<string, string> = { PATH: process.env.PATH ?? '', LANG: process.env.LANG ?? 'C', HOME: home, TMPDIR: home, COMMONS_CHANGE: JSON.stringify({ repo, n: ch.n, head: ch.head }) };
+        for (const v of (flags.env ?? '').split(',').filter(Boolean)) if (process.env[v] !== undefined && !/^COMMONS_/.test(v)) env[v] = process.env[v]!;
+        // It runs in a process group of its own, and the whole group is ended when the time is up and when it is done, so nothing it started stays behind.
+        const r = await new Promise<{ status: number | null; signal: string | null; late: boolean; missing: boolean }>((done) => {
+          const p = spawn(command[0], command.slice(1), { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], env, detached: true }); let late = false;
+          const end = () => { try { process.kill(-p.pid!, 'SIGKILL'); } catch { /* gone already */ } }, t = setTimeout(() => { late = true; end(); }, Number(flags.limit ?? 600) * 1000);
+          p.on('error', (e) => { clearTimeout(t); done({ status: null, signal: null, late, missing: (e as NodeJS.ErrnoException).code === 'ENOENT' }); });
+          p.on('exit', (status, signal) => { clearTimeout(t); end(); done({ status, signal, late, missing: false }); });
+        });
+        rmSync(home, { recursive: true, force: true });
+        if (r.missing) throw new Error(`the command could not be started: ${command[0]}. Nothing was reported`);
+        // Passed only when it ended by itself with 0. Anything else, a signal or the time running out included, is a failure.
+        const ok = !r.late && r.signal === null && r.status === 0, state = ok ? 'success' : 'failure'; await k.send({ t: 'repo.status', repo, commit: ch.head, name: check, state, link: flags.link });
+        return show({ repo, change: ch.n, commit: ch.head, check, state, why: ok ? undefined : r.late ? 'it took too long' : `the command ended with ${r.status ?? r.signal}` });
       } finally { rmSync(dir, { recursive: true, force: true }); }
     }
     case 'rebase': return show(await rebase(me(), need(a, 'a repository'), need(b, 'a change number')));

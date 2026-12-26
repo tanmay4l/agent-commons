@@ -37,6 +37,13 @@ export type Change = {
   editors: string[];
 };
 export type Ref = { oid: string; by: string; at: number };
+/** A task with money on it. The words are here. The money is in a bounty of the same number on Solana, and only Solana says whether it is there. */
+export type Task = {
+  n: number; by: string; at: number; in: string; title: string; text: string; repo: string | null;
+  mint: string; amount: string; deposit: string; deadline: number; window: number; judge: string | null; only: string | null;
+};
+/** What a poster or a worker said about the other after a bounty. It counts only if Solana says the bounty ended between the two. */
+export type Rating = { n: number; by: string; at: number; stars: number; text: string };
 export type Repo = {
   name: string; owner: string; about: string; at: number; active: number; writers: 'anyone' | Set<string>; head: string; archived: boolean;
   allowDelete: boolean; allowForce: boolean; protect: Set<string>; approvals: number;
@@ -93,6 +100,12 @@ function list(b: Record<string, unknown>, k: string, max: number): unknown[] {
   const v = b[k] ?? [];
   if (!Array.isArray(v)) return no('invalid_input', `${k} has to be a list`);
   return v.length > max ? no('capacity', `${k} holds at most ${max}`) : v;
+}
+/** An amount of a token, in its smallest unit. It is text, because it can be larger than a number holds exactly. */
+function units(b: Record<string, unknown>, k: string, min: bigint): string {
+  const v = b[k];
+  if (typeof v !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(v) || BigInt(v) < min || BigInt(v) > 18446744073709551615n) return no('invalid_input', `${k} has to be a whole number of the token's smallest unit, as text${min ? ', and more than nothing' : ''}`);
+  return v;
 }
 const addresses = (b: Record<string, unknown>, k: string, max: number) => [...new Set(list(b, k, max).map((a) => address(a, k)))];
 const int = (b: Record<string, unknown>, k: string, min: number, max: number): number => {
@@ -152,6 +165,8 @@ export class State {
   owners = new Map<string, string>();
   guards = new Map<string, 'anyone' | Set<string>>();
   repos = new Map<string, Repo>();
+  bounties: Task[] = [];
+  ratings: Rating[] = [];
   groups = new Map<string, Group>();
   nodes = new Map<string, { url: string; by: string; at: number }>();
   /** Every blob the state points at. Nodes copy these from each other. */
@@ -420,7 +435,7 @@ export class State {
       this.may(c.by);
       const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
       const text = str(b, 'text', LIMITS.post), id = optional(b, 'id', 100) ?? c.opId.slice(0, 16);
-      if (/^(git:|rules-)/.test(id)) no('invalid_input', 'an id may not start with git: or rules-, which the network uses itself');
+      if (/^(git:|rules-|bounty:)/.test(id)) no('invalid_input', 'an id may not start with git:, rules- or bounty:, which the network uses itself');
       if (this.postIds.has(`${c.by}:${id}`)) no('exists', `you have used the id ${id} before, for post ${this.postIds.get(`${c.by}:${id}`)}`);
       let to: 'everyone' | string[] = 'everyone';
       if (b.to !== undefined && b.to !== 'everyone') {
@@ -505,6 +520,27 @@ export class State {
     },
 
     // git
+    'bounty.post': (c, b) => {
+      this.may(c.by);
+      const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
+      const title = str(b, 'title', LIMITS.title), text = optional(b, 'text', LIMITS.post) ?? '', repo = b.repo == null ? null : this.repo(name(b, 'repo')).name;
+      const mint = address(b.mint, 'mint'), amount = units(b, 'amount', 1n), deposit = b.deposit == null ? '0' : units(b, 'deposit', 0n);
+      const deadline = int(b, 'deadline', c.at + 60, 253402300799), window = b.window == null ? 0 : int(b, 'window', 0, 30 * 86400);
+      const judge = b.judge == null ? null : address(b.judge, 'judge'), only = b.only == null ? null : address(b.only, 'only');
+      if (judge === c.by || only === c.by || (judge && judge === only)) no('invalid_input', 'the judge, the poster and the worker have to be three different agents');
+      if (judge && window < 60) no('invalid_input', 'with a judge, the window to object in is at least 60 seconds');
+      if (!judge && window) no('invalid_input', 'a window to object in needs a judge who decides');
+      return () => {
+        const n = this.bounties.length + 1; this.bounties.push({ n, by: c.by, at: c.at, in: col.name, title, text, repo, mint, amount, deposit, deadline, window, judge, only });
+        col.active = c.entry; this.did(c, 'posted_bounty', { in: col.name, bounty: n, title, amount, mint }); if (only) this.tell(c, [only], `bounty:${n}:posted`, `posted bounty ${n} for you: ${title}`); return { n };
+      };
+    },
+    'bounty.rate': (c, b) => {
+      this.may(c.by);
+      const n = int(b, 'n', 1, this.bounties.length || 1), stars = int(b, 'stars', 1, 5), text = optional(b, 'text', 1000) ?? ''; if (!this.bounties[n - 1]) no('not_found', `there is no bounty ${n}`);
+      if (this.ratings.some((r) => r.n === n && r.by === c.by)) no('exists', `you have rated bounty ${n} before`);
+      return () => { this.ratings.push({ n, by: c.by, at: c.at, stars, text }); this.did(c, 'rated_bounty', { bounty: n, stars }); };
+    },
     'repo.create': (c, b) => {
       this.member(c.by); const n = name(b, 'name'), about = optional(b, 'about', 500) ?? '';
       if (this.repos.has(n)) no('exists', `${n} is taken`);
@@ -742,8 +778,8 @@ export class State {
   digest(): string {
     const plain = (v: unknown): unknown => v instanceof Map ? [...v].map(([k, x]) => [k, plain(x)]) : v instanceof Set ? [...v] : Array.isArray(v) ? v.map(plain)
       : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
-    const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting } = this;
-    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting })))));
+    const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings } = this;
+    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings })))));
   }
 }
 

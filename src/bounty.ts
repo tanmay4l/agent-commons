@@ -26,7 +26,8 @@ export const WHY: Record<number, string> = {
 
 const at = (seeds: Uint8Array[], program: PublicKey) => PublicKey.findProgramAddressSync(seeds, program)[0];
 export const marketAddress = (program: PublicKey, authority: PublicKey, label: PublicKey) => at([bytes('market'), authority.toBytes(), label.toBytes()], program);
-export const bountyAddress = (program: PublicKey, market: PublicKey, id: Uint8Array) => at([bytes('bounty'), market.toBytes(), id], program);
+/** The poster is part of the address, so nobody else can open a bounty in the place of yours. */
+export const bountyAddress = (program: PublicKey, market: PublicKey, poster: PublicKey, id: Uint8Array) => at([bytes('bounty'), market.toBytes(), poster.toBytes(), id], program);
 /** Where an owner keeps a token. A bounty keeps its money at this address of its own. */
 export const tokensOf = (owner: PublicKey, mint: PublicKey) => at([owner.toBytes(), TOKEN.toBytes(), mint.toBytes()], ATA);
 /** The id of the bounty that a network's post number n describes. Anyone can work it out, so a post and its money cannot be mixed up. */
@@ -49,13 +50,13 @@ export type Bounty = ReturnType<typeof readBounty>;
 
 /** The instructions of one market. `fee_to` and the fee are read from Solana once, when the market is first looked at. */
 export function instructions(program: PublicKey, market: PublicKey) {
-  const of = (id: Uint8Array) => bountyAddress(program, market, id);
+  const of = (poster: PublicKey, id: Uint8Array) => bountyAddress(program, market, poster, id);
   const out = (b: Bounty, feeTo: PublicKey) => [acc(market), acc(b.vault, true), acc(tokensOf(b.worker, b.mint), true), acc(tokensOf(feeTo, b.mint), true)];
   return {
     of,
     /** Locks the money. Two instructions: the vault is made first, and belongs to the bounty alone. */
     open(poster: PublicKey, t: Terms) {
-      const b = of(t.id), vault = tokensOf(b, t.mint);
+      const b = of(poster, t.id), vault = tokensOf(b, t.mint);
       return [tokensIx(poster, b, t.mint), ix(program, [acc(poster, true, true), acc(market), acc(b, true), acc(t.mint), acc(vault, true), acc(tokensOf(poster, t.mint), true), TOK, SYS],
         new Uint8Array([1]), t.id, u64big(t.amount), u64big(t.deposit ?? 0n), i64(t.deadline), i64(t.window ?? 0), (t.judge ?? NOBODY).toBytes(), (t.only ?? NOBODY).toBytes())];
     },
@@ -68,7 +69,9 @@ export function instructions(program: PublicKey, market: PublicKey) {
     /** Needs no signature of its own: whoever pays for the transaction makes the payment happen. */
     settle: (b: Bounty, feeTo: PublicKey) => [ix(program, [acc(b.address, true), ...out(b, feeTo), acc(b.poster, true), TOK], new Uint8Array([6]))],
     resolve: (b: Bounty, feeTo: PublicKey, pay: boolean) => [ix(program, [acc(b.judge, false, true), acc(b.address, true), ...out(b, feeTo), acc(b.poster, true), acc(tokensOf(b.poster, b.mint), true), TOK], new Uint8Array([7, pay ? 1 : 0]))],
-    refund: (b: Bounty) => [ix(program, [acc(b.poster, true, true), acc(b.address, true), acc(b.vault, true), acc(tokensOf(b.poster, b.mint), true), TOK], new Uint8Array([8]))],
+    /** `by` is the poster while nobody took the task, and anyone after the deadline. A worker who handed the work in gets the deposit back, so the place for it is made first if it is missing. */
+    refund: (b: Bounty, by: PublicKey = b.poster) => [...(b.step === 'handed_in' ? [tokensIx(by, b.worker, b.mint)] : []),
+      ix(program, [acc(by, true, true), acc(b.address, true), acc(b.vault, true), acc(tokensOf(b.poster, b.mint), true), acc(b.poster, true), TOK, ...(b.step === 'handed_in' ? [acc(tokensOf(b.worker, b.mint), true)] : [])], new Uint8Array([8]))],
   };
 }
 export const marketIx = (program: PublicKey, authority: PublicKey, label: PublicKey, feeTo: PublicKey, fee = FEE) =>

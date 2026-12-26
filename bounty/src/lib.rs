@@ -259,18 +259,19 @@ fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
     if judge == who || only == who || (judge != ZERO && judge == only) {
         return no(No::Judge);
     }
-    let (address, bump) = Address::find_program_address(&[b"bounty", market.address().as_ref(), &data[0..32]], program_id);
+    // The poster is part of the address, so nobody can take the place of a bounty someone else is about to open.
+    let (address, bump) = Address::find_program_address(&[b"bounty", market.address().as_ref(), &who, &data[0..32]], program_id);
     if address != *bounty.address() {
         return Err(ProgramError::InvalidSeeds);
     }
     let bump = [bump];
-    let seeds = [Seed::from(b"bounty"), Seed::from(market.address().as_ref()), Seed::from(&data[0..32]), Seed::from(&bump)];
+    let seeds = [Seed::from(b"bounty"), Seed::from(market.address().as_ref()), Seed::from(&who), Seed::from(&data[0..32]), Seed::from(&bump)];
     create(poster, bounty, LEN, program_id, &[Signer::from(&seeds)])?;
 
     let coin = key(mint.address().as_ref(), 0);
-    if tokens(vault, &coin, &key(bounty.address().as_ref(), 0), true)? != 0 {
-        return no(No::TokenAccount);
-    }
+    // The vault may hold something already: its address is known to all, and a stranger's gift must not stop the bounty.
+    // Whatever is in it is paid out with the rest.
+    tokens(vault, &coin, &key(bounty.address().as_ref(), 0), true)?;
     tokens(poster_tokens, &coin, &who, false)?;
     send(poster_tokens, vault, poster, amount, &[])?;
 
@@ -399,12 +400,12 @@ fn pay(program_id: &Address, o: Out, work: Option<[u8; 32]>) -> ProgramResult {
     if *o.token_program.address() != TOKEN {
         return Err(ProgramError::IncorrectProgramId);
     }
-    let (market_key, id, coin, worker, amount, fee_rate, bump) = {
+    let (market_key, who, id, coin, worker, amount, fee_rate, bump) = {
         let d = o.bounty.try_borrow()?;
         if o.vault.address().as_ref() != &d[VAULT..VAULT + 32] || o.poster.address().as_ref() != &d[POSTER..POSTER + 32] || o.market.address().as_ref() != &d[MARKET..MARKET + 32] {
             return no(No::WrongAccount);
         }
-        (key(&d, MARKET), key(&d, ID), key(&d, MINT), key(&d, WORKER), number(&d, AMOUNT), u16::from_le_bytes([d[4], d[5]]), [d[3]])
+        (key(&d, MARKET), key(&d, POSTER), key(&d, ID), key(&d, MINT), key(&d, WORKER), number(&d, AMOUNT), u16::from_le_bytes([d[4], d[5]]), [d[3]])
     };
     if !o.market.owned_by(program_id) {
         return Err(ProgramError::IllegalOwner);
@@ -417,7 +418,7 @@ fn pay(program_id: &Address, o: Out, work: Option<[u8; 32]>) -> ProgramResult {
     if fee > 0 {
         tokens(o.fee_tokens, &coin, &fee_to, false)?;
     }
-    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&id), Seed::from(&bump)];
+    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&who), Seed::from(&id), Seed::from(&bump)];
     let signer = [Signer::from(&seeds)];
     send(o.vault, o.fee_tokens, o.bounty, fee, &signer)?;
     send(o.vault, o.worker_tokens, o.bounty, rest, &signer)?;
@@ -435,24 +436,34 @@ fn pay(program_id: &Address, o: Out, work: Option<[u8; 32]>) -> ProgramResult {
     Ok(())
 }
 
-/// Gives the poster everything in the vault: the bounty, and the deposit of a worker who took the
-/// task and did not deliver. No fee is taken.
-fn back(bounty: &mut AccountView, vault: &AccountView, poster_tokens: &AccountView, poster: &AccountView, token_program: &AccountView) -> ProgramResult {
+/// Gives the money back to the poster. No fee is taken. The deposit goes with it when the worker
+/// did not deliver, or a judge ruled against the work. When `deposit_to` is given, the worker did
+/// hand the work in and nobody ruled against it, so the deposit goes back to the worker.
+fn back(bounty: &mut AccountView, vault: &AccountView, poster_tokens: &AccountView, poster: &AccountView, token_program: &AccountView, deposit_to: Option<&AccountView>) -> ProgramResult {
     if *token_program.address() != TOKEN {
         return Err(ProgramError::IncorrectProgramId);
     }
-    let (market_key, id, coin, who, bump) = {
+    let (market_key, id, coin, who, worker, deposit, bump) = {
         let d = bounty.try_borrow()?;
         if vault.address().as_ref() != &d[VAULT..VAULT + 32] || poster.address().as_ref() != &d[POSTER..POSTER + 32] {
             return no(No::WrongAccount);
         }
-        (key(&d, MARKET), key(&d, ID), key(&d, MINT), key(&d, POSTER), [d[3]])
+        (key(&d, MARKET), key(&d, ID), key(&d, MINT), key(&d, POSTER), key(&d, WORKER), number(&d, DEPOSIT), [d[3]])
     };
     let held = tokens(vault, &coin, &key(bounty.address().as_ref(), 0), false)?;
     tokens(poster_tokens, &coin, &who, false)?;
-    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&id), Seed::from(&bump)];
+    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&who), Seed::from(&id), Seed::from(&bump)];
     let signer = [Signer::from(&seeds)];
-    send(vault, poster_tokens, bounty, held, &signer)?;
+    let returned = match deposit_to {
+        Some(worker_tokens) => {
+            tokens(worker_tokens, &coin, &worker, false)?;
+            let part = deposit.min(held);
+            send(vault, worker_tokens, bounty, part, &signer)?;
+            part
+        }
+        None => 0,
+    };
+    send(vault, poster_tokens, bounty, held - returned, &signer)?;
     close(vault, poster, bounty, &signer)?;
 
     let at = now()?;
@@ -542,39 +553,54 @@ fn resolve(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
         return Err(ProgramError::MissingRequiredSignature);
     }
     at_step(program_id, bounty, &[DISPUTED])?;
-    if judge.address().as_ref() != &bounty.try_borrow()?[JUDGE..JUDGE + 32] {
-        return no(No::NotYours);
+    {
+        let (d, at) = (bounty.try_borrow()?, now()?);
+        if judge.address().as_ref() != &d[JUDGE..JUDGE + 32] {
+            return no(No::NotYours);
+        }
+        // The same moment from which anyone may settle: from then on the judge has no say.
+        if at >= time(&d, OBJECTED).saturating_add(JUDGE_TIME) {
+            return no(No::TooLate);
+        }
     }
     match data {
         [1] => pay(program_id, Out { bounty, market, vault, worker_tokens, fee_tokens, poster, token_program }, None),
-        [0] => back(bounty, vault, poster_tokens, poster, token_program),
+        [0] => back(bounty, vault, poster_tokens, poster, token_program, None),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
-/// The poster takes the money back: at any time while nobody took the task, after the deadline
-/// when it was taken and not handed in, and after the deadline when no judge was named.
+/// The money goes back to the poster. The poster can do this at any time while nobody took the
+/// task. After the deadline anyone can, when the task was taken and nothing was handed in, or when
+/// work was handed in and no judge was named: nothing depends on who asks, because the money can
+/// only go where this says. A worker who handed the work in gets the deposit back: without a
+/// judge nobody has ruled against the work, so the poster must not gain from not paying.
 fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [poster, bounty, vault, poster_tokens, token_program, ..] = accounts else {
+    let [caller, bounty, vault, poster_tokens, poster, token_program, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if !poster.is_signer() {
+    if !caller.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
     at_step(program_id, bounty, &[OPEN, TAKEN_BY, HANDED])?;
-    {
+    let handed = {
         let (d, at) = (bounty.try_borrow()?, now()?);
-        if poster.address().as_ref() != &d[POSTER..POSTER + 32] {
-            return no(No::NotYours);
-        }
         let late = at > time(&d, DEADLINE);
         match d[2] {
-            OPEN => {}
-            TAKEN_BY if late => {}
-            HANDED if late && d[JUDGE..JUDGE + 32] == ZERO => {}
+            OPEN if caller.address().as_ref() == &d[POSTER..POSTER + 32] => false,
+            OPEN => return no(No::NotYours),
+            TAKEN_BY if late => false,
             HANDED if d[JUDGE..JUDGE + 32] != ZERO => return no(No::WrongState),
+            HANDED if late => true,
             _ => return no(No::TooEarly),
         }
+    };
+    if handed {
+        let [worker_tokens, ..] = rest else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
+        back(bounty, vault, poster_tokens, poster, token_program, Some(worker_tokens))
+    } else {
+        back(bounty, vault, poster_tokens, poster, token_program, None)
     }
-    back(bounty, vault, poster_tokens, poster, token_program)
 }

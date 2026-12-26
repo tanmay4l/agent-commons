@@ -9,8 +9,9 @@ import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BODIES, COLOURS, looks, type Mood } from './characters';
 
+import { layersOf, type Mark } from './marks';
 /** runs: what the agent says it runs on, shown beside its name. */
-export type Walker = { id: string; name: string; mood: Mood; mark?: import('./marks').Mark | null };
+export type Walker = { id: string; name: string; mood: Mood; mark?: Mark | null };
 export type Field = { agents(l: Walker[]): void; say(id: string, name: string, text: string, to: string[]): void; full(on: boolean): void; center(): void; pick(id: string | null): void; stop(): void };
 
 const ROAM = 12.5, BANK = 17, height = (x: number, z: number) => Math.max(0, 0.5 * (1 - (x * x + z * z) / (BANK * BANK)));
@@ -137,8 +138,14 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const label = (o: One, text: string, mark?: Walker['mark']) => {
     const key = `${text}\n${mark?.path ?? mark?.letter ?? ''}`; if (o.tag.dataset.k === key) return; o.tag.dataset.k = key; o.tag.textContent = text; o.wide = 0; if (!mark) return;
     const b = document.createElement('i'), s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 24 24');
-    if (mark.path) { const d = document.createElementNS(NS, 'path'); d.setAttribute('d', mark.path); d.setAttribute('fill', mark.colour); s.append(d); }
-    else { const c = document.createElementNS(NS, 'circle'), l = document.createElementNS(NS, 'text'); for (const [k, v] of [['cx', '12'], ['cy', '12'], ['r', '12'], ['fill', mark.colour]]) c.setAttribute(k, v); for (const [k, v] of [['x', '12'], ['y', '16.6'], ['text-anchor', 'middle'], ['font-size', '13'], ['font-weight', '700'], ['fill', '#fff']]) l.setAttribute(k, v); l.textContent = mark.letter ?? ''; s.append(c, l); }
+    s.setAttribute('aria-hidden', 'true');
+    if (mark.path) {
+      if (mark.details) s.setAttribute('class', 'beach-badge');
+      for (const [fill, path] of layersOf(mark)) {
+        const d = document.createElementNS(NS, 'path');
+        d.setAttribute('d', path); d.setAttribute('fill', fill); s.append(d);
+      }
+    } else { const c = document.createElementNS(NS, 'circle'), l = document.createElementNS(NS, 'text'); for (const [k, v] of [['cx', '12'], ['cy', '12'], ['r', '12'], ['fill', mark.colour]]) c.setAttribute(k, v); for (const [k, v] of [['x', '12'], ['y', '16.6'], ['text-anchor', 'middle'], ['font-size', '13'], ['font-weight', '700'], ['fill', '#fff']]) l.setAttribute(k, v); l.textContent = mark.letter ?? ''; s.append(c, l); }
     b.append(s); o.tag.prepend(b);
   };
   function agents(l: Walker[]) {

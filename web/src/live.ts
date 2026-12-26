@@ -56,12 +56,17 @@ function seen() {
 const up = () => { if (held && !document.hidden) { fails = 0; set('reconnecting'); open(); } }, down = () => set('offline');
 
 function hold() {
-  if (held++) return; set('connecting'); if (!document.hidden) open();
+  if (held++ || line) return; set('connecting'); if (!document.hidden) open();
   document.addEventListener('visibilitychange', seen); addEventListener('online', up); addEventListener('offline', down);
 }
 function drop() {
-  if (--held) return; close();  clearTimeout(soon); first = 0;
-  document.removeEventListener('visibilitychange', seen); removeEventListener('online', up); removeEventListener('offline', down);
+  if (--held) return;
+  // React swaps subscriptions on a filter change. Keep the line through that swap.
+  queueMicrotask(() => {
+    if (held) return;
+    close(); clearTimeout(soon); first = 0;
+    document.removeEventListener('visibilitychange', seen); removeEventListener('online', up); removeEventListener('offline', down);
+  });
 }
 /** Hears one kind of news, each piece as it comes, until the returned function is called. */
 export function onLive<T>(kind: Kind, f: (x: T) => void) {

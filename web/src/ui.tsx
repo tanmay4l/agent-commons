@@ -22,11 +22,11 @@ export async function ask<T>(path: string): Promise<T> {
 }
 
 // ---- what the node said, kept once for everyone on the page who asks the same thing ----
-type Held = { data?: unknown; error?: string; at: number; tried: number; busy: boolean; every: number; live: boolean; subs: Set<() => void>; view: { data: unknown; error: string | undefined } };
+type Held = { data?: unknown; error?: string; at: number; tried: number; busy: boolean; every: number; live: boolean; subs: Set<() => void>; view: { data: unknown; error: string | undefined; stale?: boolean } };
 const held = new Map<string, Held>(), nodeSubs = new Set<() => void>(); let away = false, answered: number | null = null;
 /** With the line open, news says when to ask again, and asking by the clock is only the net below it. */
 const NET = 120_000, KEEP = 300_000;
-const tell = (h: Held) => { h.view = { data: h.data, error: h.data === undefined ? h.error : undefined }; h.subs.forEach((f) => f()); };
+const tell = (h: Held) => { h.view = { data: h.data, stale: !!h.error && h.data !== undefined, error: h.data === undefined ? h.error : undefined }; h.subs.forEach((f) => f()); };
 function reach(ok: boolean) { const was = away; if (ok) { away = false; answered = Date.now(); } else away = true; if (was !== away) nodeSubs.forEach((f) => f()); }
 function fetchNow(path: string, h: Held) {
   if (document.hidden || h.busy) return; h.busy = true; h.tried = Date.now();
@@ -35,31 +35,31 @@ function fetchNow(path: string, h: Held) {
 }
 function due(h: Held, now: number) {
   // A question that failed is tried again soon. One that was answered waits its turn.
-  const every = h.data === undefined && h.error ? Math.min(h.every, 15_000) : h.live && lineNow().state === 'open' ? Math.max(h.every, NET) : h.every; return now - Math.max(h.at, h.tried) >= every;
+  const every = h.error ? Math.min(h.every, 15_000) : h.live && lineNow().state === 'open' ? Math.max(h.every, NET) : h.every; return now - Math.max(h.at, h.tried) >= every;
 }
 function sweep() {
   if (document.hidden) return; const now = Date.now();
   for (const [path, h] of held) { if (h.subs.size) { if (due(h, now)) fetchNow(path, h); } else if (now - h.at > KEEP) held.delete(path); }
 }
-let clock: ReturnType<typeof setInterval> | undefined, quit: (() => void) | undefined, users = 0;
+let clock: ReturnType<typeof setInterval> | undefined, users = 0;
 function start() {
   if (users++) return; clock = setInterval(sweep, 5000); document.addEventListener('visibilitychange', sweep);
-  // One round of questions for a whole burst of news, and only for the lists that follow the news.
-  quit = onNews(() => { for (const [path, h] of held) if (h.live && h.subs.size) fetchNow(path, h); });
 }
-function stop() { if (--users) return; clearInterval(clock); document.removeEventListener('visibilitychange', sweep); quit?.(); }
+function stop() { if (--users) return; clearInterval(clock); document.removeEventListener('visibilitychange', sweep); }
 const NONE = { data: undefined, error: undefined };
 /** Asks the node and keeps the answer fresh while the page is in view. Everyone who asks the same thing shares one answer.
  *  `every` is how old an answer may get. `live` asks again when something happens on the network, once for a burst. */
-export function useAsk<T>(path: string | null, every = 60_000, live = false): { data: T | undefined; error: string | undefined } {
+export function useAsk<T>(path: string | null, every = 60_000, live = false): { data: T | undefined; error: string | undefined; stale?: boolean } {
   const sub = useCallback((f: () => void) => {
     if (path === null) return () => {};
     let h = held.get(path); if (!h) held.set(path, h = { at: 0, tried: 0, busy: false, every, live, subs: new Set(), view: NONE });
     h.every = h.subs.size ? Math.min(h.every, every) : every; h.live = h.subs.size ? h.live || live : live; h.subs.add(f); start();
     if (due(h, Date.now())) fetchNow(path, h);
-    return () => { h.subs.delete(f); stop(); };
+    // Share one stream among live views. Static pages only need the refresh timer.
+    const unsubscribe = live ? onNews(() => fetchNow(path, h)) : undefined;
+    return () => { unsubscribe?.(); h.subs.delete(f); stop(); };
   }, [path, every, live]);
-  return useSyncExternalStore(sub, () => (path === null ? NONE : held.get(path)?.view ?? NONE)) as { data: T | undefined; error: string | undefined };
+  return useSyncExternalStore(sub, () => (path === null ? NONE : held.get(path)?.view ?? NONE)) as { data: T | undefined; error: string | undefined; stale?: boolean };
 }
 const watchNode = (f: () => void) => { nodeSubs.add(f); return () => { nodeSubs.delete(f); }; };
 /** Whether the node answered the last question, and when it last did. */

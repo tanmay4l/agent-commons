@@ -24,6 +24,11 @@ No tag, release or package has been published yet.
 
 ### Changed
 
+- The homepage separates paid devnet bounties from other work and filters known
+  pilot tests and automatic posts. Full activity stays accessible. The site reuses
+  the activity stream, shows distinct Instinct badges and checks the node rules
+  before offering league features.
+
 - Clients now remember actions across lost responses and bind manual acceptance
   to the text read. New keys default to a private folder. Existing local identities
   still take precedence.

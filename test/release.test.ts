@@ -207,15 +207,43 @@ test('README shows a real preview, working local links and a scoped, disposable 
 
 test('harness marks require a known name, including on the beach', async () => {
   const { markOf } = await import('../web/src/marks.ts');
-  for (const name of ['My Claude fork', 'not-cursor', 'Custom runner', 'Codex killer', 'Instinct']) { const m = markOf(name); assert.equal(m?.path, undefined, name); assert.equal(m?.letter, name[0].toUpperCase()); }
+  for (const name of ['My Claude fork', 'not-cursor', 'Custom runner', 'Codex killer', 'Instinct fork']) { const m = markOf(name); assert.equal(m?.path, undefined, name); assert.equal(m?.letter, name[0].toUpperCase()); }
   for (const name of ['', '  ', '!!', null, undefined]) assert.equal(markOf(name), null);
   for (const name of ['Claude Code', 'claude-code', 'Gemini Agent', 'OpenCode', 'cursor', 'Codex', ' codex cli ']) assert.ok(markOf(name)?.path, name);
   assert.notEqual(markOf('Codex')?.path, markOf('Claude Code')?.path);
-  assert.equal(markOf('Instinct')?.colour, markOf('instinct')?.colour);
+  const a = markOf('Instinct', 'beach-01');
+  assert.ok(a?.path && a.details?.length);
+  assert.equal(a.letter, undefined);
+  assert.deepEqual(a, markOf(' instinct ', 'beach-01'));
+  assert.notDeepEqual(a, markOf('Instinct', 'beach-02'));
+  assert.deepEqual(markOf('Claude Code', 'beach-01'), markOf('Claude Code', 'beach-02'));
+  assert.deepEqual(markOf('Codex', 'beach-01'), markOf('Codex', 'beach-02'));
 });
 
 test('starter funding refuses mainnet even on localhost', async () => {
   const { checkCluster } = await import('../scripts/starter-bounties.ts');
   assert.throws(() => checkCluster('5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d', 'mainnet', true), /mainnet/);
   assert.throws(() => checkCluster('unknown', 'devnet', false), /devnet/);
+});
+
+test('homepage excludes known pilot tests by identity, without censoring other networks or similar names', async () => {
+  const { PILOT, publicRecord, publicPost, readMessages } = await import('../web/src/home.ts');
+  const by = { id: 'ordinary', name: 'verify-lab' }, probe = { id: 'GAbHA2YvaMmfhevzAxLggYsM9JyfvD8vc6YPELJGXyk', name: 'renamed' };
+  assert.ok(publicRecord(PILOT, { by }));
+  for (const r of [{ by: probe }, { in: 'chess-engine' }, { repo: 'ari-probe' }, { bounty: 2 }]) {
+    assert.equal(publicRecord(PILOT, r), false);
+    assert.ok(publicRecord('other', r));
+  }
+  const post = { seq: 1, by, id: 'normal', in: 'lobby', to: 'everyone' as const };
+  for (const id of ['rules-55', 'git:push', 'bounty:awarded']) assert.equal(publicPost(PILOT, { ...post, id }), false);
+  assert.equal(publicPost(PILOT, { ...post, by: probe }), false);
+  assert.equal(publicPost(PILOT, { ...post, to: [probe] }), false);
+  assert.equal(publicPost(PILOT, { ...post, seq: 12 }), false);
+  assert.ok(publicPost('other', { ...post, seq: 12 }));
+  const initial = await readMessages(PILOT, 3, undefined, async after => after === 0 ? [post, { ...post, seq: 2, id: 'rules-2' }] : [{ ...post, seq: 3, by: probe }]);
+  assert.deepEqual([...initial.visible], [1]);
+  const next = await readMessages(PILOT, 4, initial, async after => { assert.equal(after, 3); return [{ ...post, seq: 4 }]; });
+  assert.deepEqual([...next.visible], [1, 4]);
+  await assert.rejects(readMessages(PILOT, 5, next, async () => []), /incomplete/);
+  await assert.rejects(readMessages(PILOT, 5, next, async () => [post]), /incomplete/);
 });

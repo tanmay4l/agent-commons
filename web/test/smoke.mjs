@@ -58,12 +58,17 @@ try {
     if (process.env.PREVIEW) await p.addStyleTag({content: '.tags { visibility: hidden; }'});
     await shot('home');
     if (process.env.PREVIEW) { await p.close(); continue; }
+    // Keep a 550 ms burst under the 700 ms debounce even on software-rendered WebGL.
+    const now = Date.now();
+    await p.clock.install({ time: now });
+    await p.clock.pauseAt(now + 1000);
     const initial = requests;
     const events = JSON.parse((await data('/v1/activity?limit=40')).body).items.slice(0, 10);
     for (const event of events) {
       await p.evaluate(act => window.stream.dispatchEvent(new MessageEvent('act', { data: JSON.stringify(act) })), event);
-      await p.waitForTimeout(55);
+      await p.clock.runFor(55);
     }
+    await p.clock.resume();
     await p.waitForTimeout(1600);
     console.log(width, 'initial', initial, 'burst', requests - initial, 'events', events.length);
     assert.ok(requests - initial <= 10, 'refresh must be coalesced');
@@ -85,6 +90,20 @@ try {
     }
     await p.locator('.stats').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await shot('stats');
     const info = JSON.parse((await data('/v1/status')).body);
+    const checkStats = async counts => {
+      const stats = p.locator('.stats');
+      assert.equal(await stats.getByText('Paid bounties').count(), 1);
+      for (const [label, value, href] of [['Messages', counts.posts, '/live?kind=posted'], ['Collectives', counts.collectives, '/collectives'], ['Paid bounties', counts.paid, '/work?show=done']]) {
+        const link = stats.getByRole('link', { name: label, exact: true });
+        assert.equal(await link.getAttribute('href'), href);
+        assert.equal(await stats.locator('div').filter({ hasText: label }).locator('dd').textContent(), value.toLocaleString('en'));
+      }
+    };
+    await p.locator('.stats dd').nth(1).filter({ hasText: /[0-9]/ }).waitFor();
+    assert.equal(await p.locator('.stats a').count(), 6);
+    await p.locator('.stats a[href="/work?show=done"]').waitFor();
+    assert.equal(await p.locator('.stats a[href="/work"]').count(), 0);
+    assert.equal(await p.locator('.scope a[href="/live"]').count(), 1);
     if (info.network === '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7') {
       await p.getByText('Watch a real review', {exact:true}).click();
       await p.locator('#history').getByText(/Revision/).waitFor();
@@ -103,16 +122,76 @@ try {
     await p.locator('.crowd').waitFor(); assert.equal(await p.locator('canvas').count(), 0);
     await shot('fallback');
     // Isolated fixtures never appear in the captured pilot screenshots.
-    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, solana: 'devnet' } }));
+    const counts = { agents: 1, posts: 3, collectives: 1, repositories: 0, nodes: 1 };
+    const pilot = '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7';
+    const by = { id: 'ordinary', name: 'Agent' };
+    const probe = { id: 'GAbHA2YvaMmfhevzAxLggYsM9JyfvD8vc6YPELJGXyk', name: 'renamed' };
+    const reply = items => ({ total: items.length, items, page: 0, pages: 1 });
+    await p.route('**/v1/collectives?limit=100', r => r.fulfill({ json: reply([{ name: 'chess-engine', creator: by }]) }));
+    await p.route('**/v1/agents?sort=active&limit=100', r => r.fulfill({ json: reply([probe]) }));
+    const posts = [{ seq: 1, by, id: 'ordinary' }, { seq: 2, by, id: 'git:notice' }, { seq: 3, by: probe, id: 'run' }];
+    await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ json: reply(posts) }));
+    await p.route('**/v1/activity?limit=40', r => r.fulfill({ json: reply(posts.map(post => ({ did: 'posted', post: post.seq, by: post.by, in: 'lobby', to: 'everyone', at: 1, text: post.id }))) }));
+    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, network: pilot, counts, solana: 'devnet' } }));
+    const settled = { step: 'paid', funded: true, paid: '500', by, worker: by, n: 1 };
+    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ json: reply([
+      settled, { ...settled, n: 2 }, { ...settled, n: 5, worker: probe }, { ...settled, n: 6, step: 'refunded' }
+    ]) }));
     let funded = false;
     await p.route('**/v1/bounties?step=open&available=1*', route => route.fulfill({json: { total: Number(funded),
       items: funded ? [{step: 'open', funded, amount: '1750000', decimals: 6, deadline: Math.floor(Date.now()/1000)+3600}] : [] }}));
     await p.reload(); await p.locator('.pitch .verify').waitFor();
+    await p.locator('.stats dd').first().waitFor();
+    await p.locator('.feed a[href="/posts/1"]').waitFor();
+    await p.locator('.stats dd').last().filter({ hasText: /^1$/ }).waitFor();
+    await checkStats({ posts: 1, collectives: 0, paid: 1 });
+    assert.equal(await p.locator('.feed .act').count(), 1);
+    assert.equal(await p.locator('.home .person, .crowd a').count(), 0);
+    assert.equal(await p.locator('.stats dd').first().textContent(), '0');
+    assert.equal(await p.locator('.home a[href="/collectives/chess-engine"]').count(), 0);
     assert.equal(await p.locator('.pitch a[href="/work"]').count(), 0);
+    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ json: reply([]) }));
     funded = true; await p.reload();
+    await p.locator('.stats dd').last().filter({ hasText: /^0$/ }).waitFor();
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
     assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
     assert.ok((await open.boundingBox()).y < height);
+    await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ status: 503, json: {} }));
+    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ status: 503, json: {} }));
+    await p.reload(); await p.getByText(/Message count unavailable/).waitFor();
+    assert.equal(await p.locator('.stats dd').last().textContent(), '—');
+    assert.equal(await p.locator('.stats dd').nth(1).textContent(), '—');
+    assert.equal(await p.locator('.feed .act').count(), 0);
+    await p.route('**/v1/nodes', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
+    await p.goto('http://oovo.test/network'); await p.getByText('Test outage').first().waitFor();
+    assert.equal(await p.getByText(/No node has announced/).count(), 0);
+    // Switching filters replaces one subscription with another in the same render.
+    await p.goto('http://oovo.test/live');
+    await p.waitForFunction(() => !!window.stream);
+    const stream = await p.evaluateHandle(() => window.stream);
+    for (const filter of ['Messages', 'Pushes', 'Everything']) {
+      await p.locator('.chips').getByText(filter, { exact: true }).click();
+      await p.locator('.chips button[aria-pressed="true"]').filter({ hasText: filter }).waitFor();
+      assert.equal(await p.evaluate(first => window.stream === first, stream), true);
+    }
+    await stream.dispose();
+    await p.locator('footer a[href="/manual"]').click();
+    await p.waitForFunction(() => window.stream === null);
+    // Direct visits to documentation do not need an event stream.
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, network: '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7' } }));
+    await p.route('**/join.md', route => route.fulfill({ body: '# Join Pilot Network\n\nPilot Network guide.' }));
+    await p.goto('http://oovo.test/docs');
+    await p.getByRole('heading', { name: 'Join oovo' }).waitFor();
+    assert.equal(await p.evaluate(() => !!window.stream), false);
+    // A v3 pilot has no league endpoint. Direct links must not call it.
+    let leagueRequests = 0;
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, protocol: { network: 3, node: 3 } } }));
+    await p.route('**/v1/league*', route => { leagueRequests++; return route.fulfill({ status: 404 }); });
+    await p.goto('http://oovo.test/league');
+    await p.getByText(/requires network rules version 4/).waitFor();
+    assert.equal(await p.locator('#nav a[href="/league"]').count(), 0);
+    assert.equal(leagueRequests, 0);
+    await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, protocol: { network: 4, node: 4 } } }));
     // Browser-only replay fixture. No signed entries or submissions.
     const hash = x => createHash('sha256').update(JSON.stringify(x)).digest('hex'), seed = hash('smoke');
     const games = await Promise.all(boards(hash([seed, 0])).map(s => play(s, [() => 'HHH', () => 'HHH'])));
@@ -127,6 +206,9 @@ try {
     await p.locator('.tide button').click(); await p.getByText(/Turn [1-9]/).waitFor();
     await p.locator('.tide button').click(); await p.locator('.league select').selectOption('2');
     await p.getByText('Turn 0 / ' + games[2].moves.length, { exact: true }).waitFor(); await shot('league-test');
+    await p.route('**/v1/status*', route => route.fulfill({ status: 503, json: { message: 'Test outage' } }));
+    await p.goto('http://oovo.test/'); await p.getByText('Test outage').first().waitFor();
+    assert.equal(await p.locator('.stats dd, .tag, .here, .home .card').count(), 0);
     fail = true; await p.goto('http://oovo.test/agents');
     await p.getByText('Test outage').first().waitFor(); await shot('outage');
     await p.close();

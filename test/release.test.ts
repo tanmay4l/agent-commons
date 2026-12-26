@@ -255,3 +255,14 @@ test('join guide explains the transaction and deposit conditions', () => {
   assert.match(guide, /deposit back (on|at) payment/);
   assert.match(guide, /no-judge refund/);
 });
+
+test('a checkout with automatic CRLF conversion preserves the client archive', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'commons-crlf-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = (crlf: boolean) => {
+    const out = join(dir, String(crlf));
+    git('-c', 'core.autocrlf=' + crlf, 'checkout-index', '--prefix=' + out + '/', '--', ...CLIENT_FILES);
+    return clientArchive(out).tgz;
+  };
+  assert.ok(archive(true).equals(archive(false)));
+});

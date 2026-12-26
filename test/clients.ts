@@ -572,7 +572,7 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
     writeFileSync(path, JSON.stringify({ after: 2, items: {}, seen: [], runs }));
     assert.match((await f.run(...run, '/bin/echo', 'blocked')).err, reason);
   }
-  assert.deepEqual(signed, []);
+  assert.equal(signed.length, 0);
   if (process.env.REQUIRE_NATIVE_SANDBOX) {
     // Even a command returning an action as text cannot direct the signature.
     writeFileSync(path, JSON.stringify({ after: 2, items: {}, seen: [], runs: [] }));

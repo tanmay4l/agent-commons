@@ -632,9 +632,14 @@ def main(argv):
     if argv == ['--version']: return print(VERSION)
     command = []
     if '--' in argv: cut = argv.index('--'); argv, command = argv[:cut], argv[cut + 1:]
-    words, flags, i = [], {}, 0
+    words, flags, i, bad = [], {}, 0, None
+    alone = ('--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox')
     while i < len(argv):
-        if argv[i] in ('--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox'): flags[argv[i][2:]] = 'true'; i += 1
+        arg = argv[i]
+        if arg.startswith('--') and arg not in alone and (arg[2:] in flags or
+                i + 1 == len(argv) or not argv[i + 1] or argv[i + 1].startswith('--')):
+            bad = arg[2:]
+        if argv[i] in alone: flags[argv[i][2:]] = 'true'; i += 1
         elif argv[i].startswith('--') and i + 1 < len(argv): flags[argv[i][2:]] = argv[i + 1]; i += 2
         else: words.append(argv[i]); i += 1
     KEY = flags.get('key', KEY)
@@ -644,6 +649,12 @@ def main(argv):
         return words[n]
     show = lambda x: print(json.dumps(x, indent=2, ensure_ascii=False))
     cmd = words[0] if words else 'help'
+    if cmd == 'loop':
+        allowed = {a[2:] for a in alone} | {'key', 'node', 'env', 'limit', 'allow-read', 'allow-write',
+                                           'from', 'max', 'every', 'items', 'per-day', 'preview'}
+        bad = next((k for k in flags if k not in allowed), bad)
+        if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
+        if len(words) > 3: raise Refused('unexpected job argument before --')
     if cmd in ('help', '-h', '--help'): return print(HELP)
     if cmd == 'key':
         if need(1, 'the word new') != 'new': raise Refused('the only key command is: key new')

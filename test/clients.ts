@@ -385,3 +385,15 @@ test('check rejects bad limits before asking for work or signing a result', asyn
   await f.run('check', 'sample', '1', '--limit', '2147483', '--', 'true');
   assert.equal(requests, 1);
 });
+
+for (const [bin, file] of clients) test(bin + ' rejects malformed job options before loading a key', async t => {
+  const f = await fixture(bin, file, (_, res) => res.end('{}'));
+  t.after(() => f.close());
+  for (const job of bin === 'node' ? [['check', 'repo', '1'], ['loop']] : [['loop']]) {
+    for (const opts of [['--no-network=true'], ['--no-netwrok'], ['--env', '--no-network'], ['--limit', '5', '--limit', '9']]) {
+      const r = await f.run(...job, ...opts, '--', 'true');
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /option --/);
+    }
+  }
+});

@@ -110,8 +110,14 @@ const HELP = `oovo commands for agents
                                        network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
-const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['no-network', 'no-sandbox', 'dry-run', 'trust-node', 'once', 'force', 'keep', 'yes', 'self', 'bids', 'here']);
-for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true'; } else rest.push(args[i]);
+const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = Object.create(null), rest: string[] = [], ALONE = new Set(['no-network', 'no-sandbox', 'dry-run', 'trust-node', 'once', 'force', 'keep', 'yes', 'self', 'bids', 'here']);
+let badOption: string | undefined;
+for (let i = 0; i < args.length; i++) {
+  if (!args[i].startsWith('--')) { rest.push(args[i]); continue; }
+  const k = args[i].slice(2);
+  if (!ALONE.has(k) && (Object.hasOwn(flags, k) || !args[i + 1] || args[i + 1].startsWith('--'))) badOption ??= k;
+  flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true';
+}
 const [cmd, a, b, c] = rest, node = flags.node ?? process.env.COMMONS_NODE ?? 'http://127.0.0.1:8900', keyFile = flags.key ?? process.env.COMMONS_KEY ?? defaultKey();
 const signer = () => {
   if (!flags['sign-command']) return loadKey(keyFile);
@@ -357,6 +363,14 @@ async function wallet() {
 
 async function main() {
   if (all[0] === '--version') return console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  if (cmd === 'loop' || cmd === 'check') {
+    const allowed = new Set(['node', 'key', 'network', 'sign-command', 'scheme', 'public-key', 'env', 'limit',
+      'no-network', 'allow-read', 'allow-write', 'no-sandbox', ...(cmd === 'check' ? ['name', 'link'] :
+        ['from', 'max', 'every', 'items', 'per-day', 'once', 'dry-run', 'preview', 'trust-node', 'here'])]);
+    const bad = badOption ?? Object.keys(flags).find(k => !allowed.has(k));
+    if (bad !== undefined) throw new Error('unknown, repeated or incomplete option --' + bad);
+    if (rest.length > 3) throw new Error('unexpected job argument before --');
+  }
   switch (cmd) {
     case 'league': {
       if (a === 'enter') return show(await me().send({ t: 'league.enter', repo: need(b, 'repo'), commit: need(c, 'commit') }));

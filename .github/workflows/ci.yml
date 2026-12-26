@@ -122,3 +122,7 @@ jobs:
           done
           grep -q 'The network is ready' "$RUNNER_TEMP/demo.log"
           npm run test:browser
+          kill -TERM "$demo"
+          wait "$demo"
+          trap - EXIT
+          grep -q 'Local node stopped' "$RUNNER_TEMP/demo.log"

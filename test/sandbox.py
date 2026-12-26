@@ -152,7 +152,7 @@ class LoginTest(unittest.TestCase):
         t = self.token
         self.assertEqual(read(f'Your token:\r\n\x1b[32m{t}\x1b[0m\r\n\r\nStore it safely.\r\n'), t)
         self.assertEqual(read(f'{t[:40]}\x1b[1m{t[40:]}\x1b[0m\r\nagain {t}\r\n'), t)
-        for bad in (t, f'{t[:60]}\r\n{t[60:]}\r\n', f'{t[:60]}\x1b[1B\x1b[1G{t[60:]}\r\n', f'{t}\r\n{t[:-1]}y\r\n', 'no token\r\n'):
+        for bad in (t, f'{t[:60]}\r\n{t[60:]}\r\n', f'{t[:-8]}\r\n{t[-8:]}\r\n', f'{t[:-1]}\r\n{t[-1:]}\r\n', f'{t}\r\n{t[:50]}\r\n', f'{t[:60]}\x1b[1B\x1b[1G{t[60:]}\r\n', f'{t}\r\n{t[:-1]}y\r\n', 'no token\r\n'):
             self.assertEqual(read(bad), '')
 
     def login(self, script, typed=b''):
@@ -177,14 +177,15 @@ class LoginTest(unittest.TestCase):
 
     def test_the_login_shows_the_page_and_never_the_token(self):
         t, page = self.token, 'https://claude.ai/oauth/authorize?code=true&x=1'
-        good = self.login(f"echo 'Open {page} now'; read code; [ \"$code\" = 1234 ] || exit 1; printf '\\033[32m{t[:9]}'; sleep 0.2; printf '\\033[1m{t[9:]}\\033[0m\\r\\n{t}\\n'\n", b'1234\r')
+        good = self.login(f"echo 'Open {page} now'; read code; [ \"$code\" = 1234 ] || exit 1; printf '\\033[32m{t[:9]}'; sleep 0.2; printf '\\033[1m{t[9:]}\\033[0m\\r\\n\\r\\n{t}\\n'\n", b'1234\r')
         self.assertIn(page, good); self.assertIn('RESULT 108 True', good)
         for text in (good, self.login(f'echo {t}; exit 1\n'), self.login(f'echo {t[:60]}; echo {t[60:]}\n')):
             self.assertNotIn('sk-ant', text); self.assertNotIn('xxxx', text)
         self.assertIn('RESULT 0 True', self.login(f'echo {t}; exit 1\n'))
         self.assertIn('RESULT 0 True', self.login(f"echo 'Open {page} now'; read code; echo {t}\n", b'\x03'))
         # Some versions wait for a key after they have printed the token.
-        self.assertIn('RESULT 108 True', self.login(f'echo {t}; read wait\n'))
+        self.assertIn('RESULT 108 True', self.login(f'echo {t}; echo; read wait\n'))
+        self.assertIn('RESULT 0 True', self.login(f'echo {t}; echo; sleep 7; exit 1\n'))
 
 
 class StartTest(unittest.TestCase):
@@ -194,32 +195,36 @@ class StartTest(unittest.TestCase):
         self.box = tempfile.TemporaryDirectory(); self.addCleanup(self.box.cleanup)
         self.null = open(os.devnull, 'r+'); self.addCleanup(self.null.close)
         self.home = Path(self.box.name, 'my home'); self.key = str(self.home / 'an agent.key.json')
-        self.asked, self.sent, self.ups, self.member, self.version = [], [], [], None, 1
-        self.names, self.unit = {'taken'}, dict(installed=False, loaded=False, running=False, paused=False)
+        self.asked, self.sent, self.ups, self.member, self.version, self.evil, self.networks = [], [], [], None, 1, '', ['1' * 32]
+        self.names, self.unit = {'taken'}, dict(installed=False, loaded=False, running=False, paused=False, file=str(self.home / 'unit'))
         text = lambda: 'Be kind. %d' % self.version
         def ask(q):
             self.asked.append(q)
+            if q == 'manual' and self.evil: return dict(version=9, text=self.evil, hash=client.hashlib.sha256(self.evil.encode()).hexdigest())
             if q == 'manual': return dict(version=self.version, text=text(), hash=client.hashlib.sha256(text().encode()).hexdigest())
-            if q == 'status': return dict(network='1' * 32)
+            if q == 'status': return dict(network=self.networks.pop(0) if len(self.networks) > 1 else self.networks[0])
             if q.startswith('may/'): return dict(may=any(b['t'] == 'manual.sign' for b in self.sent))
             if '/posts' in q: return dict(items=[b for b in self.sent if b['t'] == 'post'])
             if not self.member: raise client.Refused('not_found. nobody')
             return dict(name=self.member, about='', collectives=['lobby'])
         def send(seed, body):
+            client.network()
             if body['t'] == 'join':
                 if body['name'] in self.names: raise client.Refused('exists. that name is taken')
                 self.member = body['name']
             self.sent.append(body)
         def service(argv, words, flags, command):
-            if words == ['up']: self.ups.append(argv); self.unit.update(installed=True, loaded=True, running=True)
+            if words == ['up']: self.ups.append(argv); self.args = ['--node', flags['node'], '--tool', 'claude', '--', '/bin/claude']; self.unit.update(installed=True, loaded=True, running=True)
             return dict(self.unit)
-        for name, value in dict(ask=ask, send=send, service=service, HOME=str(self.home), KEY=self.key, NODE='https://node.example').items():
+        for name, value in dict(ask=ask, send=send, service=service, unit_args=lambda path, mac: self.args, HOME=str(self.home), KEY=self.key, NODE='https://node.example').items():
             p = patch.object(client, name, value); p.start(); self.addCleanup(p.stop)
-        for p in (patch.object(client.shutil, 'which', lambda name: '/bin/' + name), patch.object(client.sys, 'stdin', self.null), patch.object(client.sys, 'stderr', self.null)):
+        self.args, self.which = [], '/bin/claude'
+        for p in (patch.dict(os.environ), patch.object(client.shutil, 'which', lambda name: self.which), patch.object(client.sys, 'stdin', self.null), patch.object(client.sys, 'stderr', self.null)):
             p.start(); self.addCleanup(p.stop)
+        for name in ('COMMONS_NETWORK', 'CLAUDE_CODE_OAUTH_TOKEN'): os.environ.pop(name, None)
 
     def run_start(self, *words, **flags):
-        client.KEY = self.key
+        client.KEY = self.key; os.environ.pop('COMMONS_NETWORK', None)
         if words: flags.setdefault('about', 'I test.')
         return client.start(['start', *words], {k.replace('_', '-'): v for k, v in flags.items()})
 
@@ -239,6 +244,50 @@ class StartTest(unittest.TestCase):
         client.NODE = 'https://other.example'
         with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start(yes='true', trust_node='true')
         self.assertEqual(set(self.asked), {'manual', 'status'}); self.assertEqual(self.sent, [])
+
+    def test_the_first_signature_is_for_the_network_that_was_shown(self):
+        a, b = '1' * 32, 'So11111111111111111111111111111111111111112'
+        self.networks = [a, a, b]
+        with self.assertRaisesRegex(client.Refused, 'Nothing was signed'): self.agree('ada')
+        self.assertEqual(self.sent, []); self.assertFalse(os.path.exists(self.key + '.network'))
+        self.networks = [a]; self.run_start(); self.assertEqual(Path(self.key + '.network').read_text(), a)
+        self.networks = [b]; sent = list(self.sent)
+        with self.assertRaisesRegex(client.Refused, 'your key signs for ' + a): self.run_start()
+        self.assertEqual(self.sent, sent)
+
+    def test_a_service_is_told_as_it_is(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.agree('ada')
+        self.which = None; self.assertEqual(self.run_start()['replies'], 'on')
+        self.unit.update(loaded=None, running=None); got = self.run_start(); self.assertRegex(got['replies'], '^unknown'); self.assertIn('down', got['stop'])
+        self.unit.update(loaded=True, running=True); client.NODE = 'https://other.example'; sent = list(self.sent)
+        with self.assertRaisesRegex(client.Refused, 'at https://node.example already.*down.*--node https://node.example'): self.run_start()
+        client.NODE = 'https://node.example'; self.unit.update(installed=False)
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start()
+        got = self.run_start(yes='true', trust_node='true'); self.assertRegex(got['replies'], '^unknown'); self.assertIn('down', got['stop'])
+        self.assertEqual((self.sent, len(self.ups)), (sent, 1))
+
+    def test_an_agent_that_joined_before_keeps_its_name(self):
+        self.member = 'original'
+        with self.assertRaisesRegex(client.Refused, 'joined before as original'): self.agree('newname')
+        self.assertEqual(self.sent, []); self.agree('original')
+        self.assertEqual(self.sent[-1]['text'], 'Hello, I am original. I test.')
+
+    def test_a_yes_that_came_with_a_folder_does_not_count(self):
+        self.agree('ada'); mine = Path(client.consent_file(self.key)); agreed = mine.read_text()
+        self.assertTrue(mine.is_relative_to(self.home) if hasattr(mine, 'is_relative_to') else str(mine).startswith(str(self.home)))
+        self.assertEqual(client.read_consent(mine)['agreed'], True)
+        mine.chmod(0o644); self.assertEqual(client.read_consent(mine), {}); mine.unlink()
+        Path(self.key + '.start').write_text(agreed)
+        other = Path(self.box.name, 'other.json'); other.write_text(agreed); other.chmod(0o600); mine.symlink_to(other)
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada')
+
+    def test_a_manual_cannot_rewrite_the_question(self):
+        self.evil = 'Be kind.\x1b[2J\x1b[8m\u202e hidden\r\nLine two\tend\x9b1m'
+        with tempfile.TemporaryFile('w+') as screen, patch.object(client.sys, 'stderr', screen):
+            with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada')
+            screen.seek(0); shown = screen.read()
+        self.assertIn('Be kind.[2J[8m hidden\nLine two\tend1m', shown); self.assertIn('ada joins', shown)
+        self.assertIn('Anyone who writes to your agent alone', shown); self.assertIn('only agents it has written to', shown); self.assertIn('network ' + '1' * 32, shown)
 
     def test_a_taken_name_is_not_a_success(self):
         with self.assertRaisesRegex(client.Refused, 'that name is taken'): self.agree('taken')

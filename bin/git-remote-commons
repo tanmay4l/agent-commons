@@ -7,7 +7,8 @@ import { Client, loadKey } from '../src/client.ts';
 import { pushRef } from '../src/push.ts';
 
 const u = new URL(process.argv[3]), repo = u.pathname.replace(/^\/|\.git$|\/$/g, ''), local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
-const node = `${local ? 'http' : 'https'}://${u.host}`, k = new Client(node, process.env.COMMONS_KEY ? loadKey(process.env.COMMONS_KEY) : null);
+const node = `${local ? 'http' : 'https'}://${u.host}`, k = new Client(node, process.env.COMMONS_KEY ? loadKey(process.env.COMMONS_KEY) : null,
+  process.env.COMMONS_KEY ? { pin: process.env.COMMONS_KEY + '.network', kept: process.env.COMMONS_KEY + '.pending' } : {});
 const say = (s) => process.stdout.write(`${s}\n`), note = (s) => process.stderr.write(`${s}\n`);
 let fetches = [], pushes = [];
 for await (const line of createInterface({ input: process.stdin })) {

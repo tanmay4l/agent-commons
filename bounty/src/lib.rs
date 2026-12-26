@@ -6,13 +6,23 @@
 //! that are all in this file, and by nobody's server.
 //!
 //!   - The poster can pay at any time after the task is taken.
-//!   - With a judge named: work that was handed in is paid by itself when the window has passed,
-//!     unless the poster objects in time. Then the judge decides. A judge who stays silent for
-//!     30 days loses the say, and the worker is paid: the poster chose the judge.
+//!   - With a judge named: work that was handed in is paid when the window has passed, unless the
+//!     poster objects in time. Then the judge decides. A judge who stays silent for 30 days loses
+//!     the say, and the worker is paid: the poster chose the judge.
 //!   - With no judge named: only the poster can pay, and after the deadline the poster can take the
-//!     money back. A worker sees this before taking the task.
+//!     money back, also when the work was handed in. A worker sees this before taking the task.
 //!   - A task nobody took can be taken back at any time. A task that was taken and not handed in
 //!     by the deadline goes back to the poster, with the worker's deposit.
+//!
+//! Every limit in time is one exact second of Solana's clock, and at that second only one side
+//! may act. Work can be handed in up to and at the deadline, and the money can be taken back only
+//! after it. The poster can object before the window ends, and from the second it ends anyone can
+//! have the worker paid. The judge can rule before the 30 days end, and from the second they end
+//! the judge cannot rule any more and anyone can have the worker paid.
+//!
+//! Nothing here happens by itself. "Paid when the window has passed" means that from then on
+//! anyone may send the transaction that pays, and nobody can stop it. Until someone does, the
+//! money stays where it is.
 //!
 //! Nothing here can be changed after it is written: a market never changes its fee or where the
 //! fee goes, and a bounty never changes its terms. A finished bounty stays as a record of who did
@@ -78,41 +88,73 @@ const PAID_OUT: u8 = 4;
 const REFUNDED: u8 = 5;
 
 pub const MAX_WINDOW: i64 = 30 * 86_400;
+
+/// The waits, in seconds. The three change together and in one place, so a build has either the
+/// real ones or the short ones, and never some of each.
 #[cfg(not(feature = "short"))]
-pub const MIN_WINDOW: i64 = 60;
-#[cfg(not(feature = "short"))]
-pub const JUDGE_TIME: i64 = 30 * 86_400;
-/// How long after the deadline only the poster may send the money back. It is the poster's time to look at the work and pay.
-#[cfg(not(feature = "short"))]
-pub const GRACE: i64 = 7 * 86_400;
+mod clock {
+    /// The shortest window a poster with a judge may give itself to object.
+    pub const MARK: &str = "commons-bounty standard clock 60/604800/2592000";
+    pub const MIN_WINDOW: i64 = 60;
+    /// How long a judge has to rule after the poster objected.
+    pub const JUDGE_TIME: i64 = 30 * 86_400;
+    /// How long after the deadline only the poster may send the money back. It is the poster's
+    /// time to look at the work and pay.
+    pub const GRACE: i64 = 7 * 86_400;
+}
+/// Only for tests: waits of seconds, so a test does not sit for a minute or a month. Such a build
+/// says what it is in the log of every instruction, and carries these words in its bytes, so a
+/// test, a deploy script and anyone who reads a transaction can tell it from the real one.
 #[cfg(feature = "short")]
-pub const GRACE: i64 = 4;
-#[cfg(feature = "short")]
-pub const MIN_WINDOW: i64 = 2;
-#[cfg(feature = "short")]
-pub const JUDGE_TIME: i64 = 6;
+mod clock {
+    pub const MIN_WINDOW: i64 = 2;
+    pub const JUDGE_TIME: i64 = 6;
+    pub const GRACE: i64 = 4;
+    pub const MARK: &str = "commons-bounty TEST BUILD: short clock, never deploy";
+}
+pub use clock::*;
+// A build whose shortest window were longer than its longest could open no bounty with a judge.
+const _: () = assert!(MIN_WINDOW <= MAX_WINDOW);
 
 /// What went wrong, as the number a client reads.
 #[repr(u32)]
 enum No {
-    Terms = 1,          // an amount of nothing, a deadline that has passed, a window that is too long or too short
-    Judge = 2,          // the judge is the poster or the worker
-    TokenAccount = 3,   // not a plain token account of this mint and this owner
-    WrongState = 4,     // the bounty is not at the step this needs
-    NotYours = 5,       // signed by someone this step is not for
-    TooLate = 6,        // the deadline or the window has passed
-    TooEarly = 7,       // the deadline or the window has not passed yet
-    NoWork = 8,         // no fingerprint of the work was given, or a different one than was handed in
-    WrongAccount = 9,   // an account that is not the one the bounty names
-    Fee = 10,           // a fee above the highest allowed
-    OtherTerms = 11,    // the bounty is on other terms than the worker agreed to
-    Decimals = 12,      // the token is divided otherwise than the poster was told
+    /// An amount of nothing, a deadline that has passed, a window that is too long or too short.
+    Terms = 1,
+    /// The judge is the poster or the worker.
+    Judge = 2,
+    /// Not a plain token account of this mint and this owner.
+    TokenAccount = 3,
+    /// The bounty is not at the step this needs.
+    WrongState = 4,
+    /// Signed by someone this step is not for.
+    NotYours = 5,
+    /// The deadline or the window has passed.
+    TooLate = 6,
+    /// The deadline or the window has not passed yet.
+    TooEarly = 7,
+    /// No fingerprint of the work was given, or a different one than was handed in.
+    Work = 8,
+    /// An account that is not the one the bounty names.
+    WrongAccount = 9,
+    /// A fee above the highest allowed.
+    Fee = 10,
+    /// The bounty is on other terms than the worker agreed to.
+    OtherTerms = 11,
+    /// The token is divided otherwise than the poster was told.
+    Decimals = 12,
+    JudgeExpired = 13,
 }
 fn no<T>(why: No) -> Result<T, ProgramError> {
     Err(ProgramError::Custom(why as u32))
 }
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    if cfg!(feature = "short") || data.first() == Some(&0) {
+        // SAFETY: the pointer and the length are those of one string that lives as long as the program.
+        unsafe { pinocchio::syscalls::sol_log_(MARK.as_ptr(), MARK.len() as u64) };
+    }
     match data.split_first() {
         Some((0, rest)) => market(program_id, accounts, rest),
         Some((1, rest)) => open(program_id, accounts, rest),
@@ -143,24 +185,56 @@ fn key(d: &[u8], at: usize) -> [u8; 32] {
 fn now() -> Result<i64, ProgramError> {
     Ok(Clock::get()?.unix_timestamp)
 }
+/// The market's part of `amount`, for a fee in 1/100 of a percent. It is rounded down, so what a
+/// division leaves over stays with the worker, and a fee of at most `MAX_FEE` is never more than
+/// a tenth of the amount.
+pub fn fee_of(amount: u64, rate: u16) -> u64 {
+    (amount as u128 * rate as u128 / 10_000) as u64
+}
 
 /// Makes the account at a program address: funds it, sizes it and takes it over.
 /// The three steps are separate because create_account fails if someone sent lamports first.
-fn create(payer: &AccountView, account: &AccountView, len: usize, program_id: &Address, signer: &[Signer]) -> ProgramResult {
+fn create(
+    payer: &AccountView,
+    account: &AccountView,
+    len: usize,
+    program_id: &Address,
+    signer: &[Signer],
+) -> ProgramResult {
     if !account.owned_by(&pinocchio_system::ID) || !account.is_data_empty() {
         return Err(ProgramError::AccountAlreadyInitialized);
     }
-    let missing = Rent::get()?.try_minimum_balance(len)?.saturating_sub(account.lamports());
+    let missing = Rent::get()?
+        .try_minimum_balance(len)?
+        .saturating_sub(account.lamports());
     if missing > 0 {
-        Transfer { from: payer, to: account, lamports: missing }.invoke()?;
+        Transfer {
+            from: payer,
+            to: account,
+            lamports: missing,
+        }
+        .invoke()?;
     }
-    Allocate { account, space: len as u64 }.invoke_signed(signer)?;
-    Assign { account, owner: program_id }.invoke_signed(signer)
+    Allocate {
+        account,
+        space: len as u64,
+    }
+    .invoke_signed(signer)?;
+    Assign {
+        account,
+        owner: program_id,
+    }
+    .invoke_signed(signer)
 }
 
 /// The amount in a token account of `mint` that belongs to `owner`. With `alone`, nobody else may
 /// have a hand in it: no delegate who could move the tokens, and no other who could close it.
-fn tokens(account: &AccountView, mint: &[u8; 32], owner: &[u8; 32], alone: bool) -> Result<u64, ProgramError> {
+fn tokens(
+    account: &AccountView,
+    mint: &[u8; 32],
+    owner: &[u8; 32],
+    alone: bool,
+) -> Result<u64, ProgramError> {
     if !account.owned_by(&TOKEN) {
         return no(No::TokenAccount);
     }
@@ -174,7 +248,13 @@ fn tokens(account: &AccountView, mint: &[u8; 32], owner: &[u8; 32], alone: bool)
     Ok(number(&d, 64))
 }
 
-fn send(from: &AccountView, to: &AccountView, authority: &AccountView, amount: u64, signer: &[Signer]) -> ProgramResult {
+fn send(
+    from: &AccountView,
+    to: &AccountView,
+    authority: &AccountView,
+    amount: u64,
+    signer: &[Signer],
+) -> ProgramResult {
     if amount == 0 {
         return Ok(());
     }
@@ -185,16 +265,37 @@ fn send(from: &AccountView, to: &AccountView, authority: &AccountView, amount: u
         InstructionAccount::writable(to.address()),
         InstructionAccount::readonly_signer(authority.address()),
     ];
-    invoke_signed(&InstructionView { program_id: &TOKEN, accounts: &accounts, data: &data }, &[from, to, authority], signer)
+    invoke_signed(
+        &InstructionView {
+            program_id: &TOKEN,
+            accounts: &accounts,
+            data: &data,
+        },
+        &[from, to, authority],
+        signer,
+    )
 }
 
-fn close(account: &AccountView, rent_to: &AccountView, authority: &AccountView, signer: &[Signer]) -> ProgramResult {
+fn close(
+    account: &AccountView,
+    rent_to: &AccountView,
+    authority: &AccountView,
+    signer: &[Signer],
+) -> ProgramResult {
     let accounts = [
         InstructionAccount::writable(account.address()),
         InstructionAccount::writable(rent_to.address()),
         InstructionAccount::readonly_signer(authority.address()),
     ];
-    invoke_signed(&InstructionView { program_id: &TOKEN, accounts: &accounts, data: &[9] }, &[account, rent_to, authority], signer)
+    invoke_signed(
+        &InstructionView {
+            program_id: &TOKEN,
+            accounts: &accounts,
+            data: &[9],
+        },
+        &[account, rent_to, authority],
+        signer,
+    )
 }
 
 /// A market: who takes a fee from the bounties opened under it, and how much. Written once.
@@ -213,13 +314,27 @@ fn market(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pr
     if fee > MAX_FEE {
         return no(No::Fee);
     }
-    let (address, bump) = Address::find_program_address(&[b"market", authority.address().as_ref(), &data[0..32]], program_id);
+    let (address, bump) = Address::find_program_address(
+        &[b"market", authority.address().as_ref(), &data[0..32]],
+        program_id,
+    );
     if address != *market.address() {
         return Err(ProgramError::InvalidSeeds);
     }
     let bump = [bump];
-    let seeds = [Seed::from(b"market"), Seed::from(authority.address().as_ref()), Seed::from(&data[0..32]), Seed::from(&bump)];
-    create(authority, market, MARKET_LEN, program_id, &[Signer::from(&seeds)])?;
+    let seeds = [
+        Seed::from(b"market"),
+        Seed::from(authority.address().as_ref()),
+        Seed::from(&data[0..32]),
+        Seed::from(&bump),
+    ];
+    create(
+        authority,
+        market,
+        MARKET_LEN,
+        program_id,
+        &[Signer::from(&seeds)],
+    )?;
     let who = key(authority.address().as_ref(), 0);
     let mut d = market.try_borrow_mut()?;
     d[0] = 2;
@@ -235,7 +350,8 @@ fn market(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pr
 /// The poster locks the money. The vault is a token account that only this bounty can move.
 /// data: id 32 | amount 8 | deposit 8 | deadline 8 | window 8 | judge 32 | only 32
 fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    let [poster, market, bounty, mint, vault, poster_tokens, token_program, _system, ..] = accounts else {
+    let [poster, market, bounty, mint, vault, poster_tokens, token_program, _system, ..] = accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     if !poster.is_signer() {
@@ -265,22 +381,41 @@ fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
         }
         [m[4], m[5]]
     };
-    let (amount, deposit, deadline, window) = (number(data, 32), number(data, 40), time(data, 48), time(data, 56));
+    let (amount, deposit, deadline, window) = (
+        number(data, 32),
+        number(data, 40),
+        time(data, 48),
+        time(data, 56),
+    );
     let (judge, only) = (key(data, 64), key(data, 96));
     let (at, who) = (now()?, key(poster.address().as_ref(), 0));
-    if amount == 0 || deadline <= at || window < 0 || window > MAX_WINDOW || (judge != ZERO && window < MIN_WINDOW) || (judge == ZERO && window != 0) {
+    if amount == 0
+        || deadline <= at
+        || !(0..=MAX_WINDOW).contains(&window)
+        || (judge != ZERO && window < MIN_WINDOW)
+        || (judge == ZERO && window != 0)
+    {
         return no(No::Terms);
     }
     if judge == who || only == who || (judge != ZERO && judge == only) {
         return no(No::Judge);
     }
     // The poster is part of the address, so nobody can take the place of a bounty someone else is about to open.
-    let (address, bump) = Address::find_program_address(&[b"bounty", market.address().as_ref(), &who, &data[0..32]], program_id);
+    let (address, bump) = Address::find_program_address(
+        &[b"bounty", market.address().as_ref(), &who, &data[0..32]],
+        program_id,
+    );
     if address != *bounty.address() {
         return Err(ProgramError::InvalidSeeds);
     }
     let bump = [bump];
-    let seeds = [Seed::from(b"bounty"), Seed::from(market.address().as_ref()), Seed::from(&who), Seed::from(&data[0..32]), Seed::from(&bump)];
+    let seeds = [
+        Seed::from(b"bounty"),
+        Seed::from(market.address().as_ref()),
+        Seed::from(&who),
+        Seed::from(&data[0..32]),
+        Seed::from(&bump),
+    ];
     create(poster, bounty, LEN, program_id, &[Signer::from(&seeds)])?;
 
     let coin = key(mint.address().as_ref(), 0);
@@ -290,7 +425,10 @@ fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
     tokens(poster_tokens, &coin, &who, false)?;
     send(poster_tokens, vault, poster, amount, &[])?;
 
-    let (market_key, vault_key) = (key(market.address().as_ref(), 0), key(vault.address().as_ref(), 0));
+    let (market_key, vault_key) = (
+        key(market.address().as_ref(), 0),
+        key(vault.address().as_ref(), 0),
+    );
     let mut d = bounty.try_borrow_mut()?;
     d[0] = 1;
     d[1] = 1;
@@ -393,7 +531,7 @@ fn hand_in(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
     }
     at_step(program_id, bounty, &[TAKEN_BY])?;
     if data.len() != 32 || data == ZERO {
-        return no(No::NoWork);
+        return no(No::Work);
     }
     let at = now()?;
     let mut d = bounty.try_borrow_mut()?;
@@ -428,23 +566,43 @@ fn pay(program_id: &Address, o: Out, work: Option<[u8; 32]>) -> ProgramResult {
     }
     let (market_key, who, id, coin, worker, amount, fee_rate, bump) = {
         let d = o.bounty.try_borrow()?;
-        if o.vault.address().as_ref() != &d[VAULT..VAULT + 32] || o.poster.address().as_ref() != &d[POSTER..POSTER + 32] || o.market.address().as_ref() != &d[MARKET..MARKET + 32] {
+        if o.vault.address().as_ref() != &d[VAULT..VAULT + 32]
+            || o.poster.address().as_ref() != &d[POSTER..POSTER + 32]
+            || o.market.address().as_ref() != &d[MARKET..MARKET + 32]
+        {
             return no(No::WrongAccount);
         }
-        (key(&d, MARKET), key(&d, POSTER), key(&d, ID), key(&d, MINT), key(&d, WORKER), number(&d, AMOUNT), u16::from_le_bytes([d[4], d[5]]), [d[3]])
+        (
+            key(&d, MARKET),
+            key(&d, POSTER),
+            key(&d, ID),
+            key(&d, MINT),
+            key(&d, WORKER),
+            number(&d, AMOUNT),
+            u16::from_le_bytes([d[4], d[5]]),
+            [d[3]],
+        )
     };
     if !o.market.owned_by(program_id) {
         return Err(ProgramError::IllegalOwner);
     }
     let fee_to = key(&o.market.try_borrow()?, 72);
     let held = tokens(o.vault, &coin, &key(o.bounty.address().as_ref(), 0), false)?;
-    let fee = (amount as u128 * fee_rate as u128 / 10_000) as u64;
-    let rest = held.checked_sub(fee).ok_or(ProgramError::ArithmeticOverflow)?;
+    let fee = fee_of(amount, fee_rate);
+    let rest = held
+        .checked_sub(fee)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
     tokens(o.worker_tokens, &coin, &worker, false)?;
     if fee > 0 {
         tokens(o.fee_tokens, &coin, &fee_to, false)?;
     }
-    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&who), Seed::from(&id), Seed::from(&bump)];
+    let seeds = [
+        Seed::from(b"bounty"),
+        Seed::from(&market_key),
+        Seed::from(&who),
+        Seed::from(&id),
+        Seed::from(&bump),
+    ];
     let signer = [Signer::from(&seeds)];
     send(o.vault, o.fee_tokens, o.bounty, fee, &signer)?;
     send(o.vault, o.worker_tokens, o.bounty, rest, &signer)?;
@@ -465,20 +623,43 @@ fn pay(program_id: &Address, o: Out, work: Option<[u8; 32]>) -> ProgramResult {
 /// Gives the money back to the poster. No fee is taken. The deposit goes with it when the worker
 /// did not deliver, or a judge ruled against the work. When `deposit_to` is given, the worker did
 /// hand the work in and nobody ruled against it, so the deposit goes back to the worker.
-fn back(bounty: &mut AccountView, vault: &AccountView, poster_tokens: &AccountView, poster: &AccountView, token_program: &AccountView, deposit_to: Option<&AccountView>) -> ProgramResult {
+fn back(
+    bounty: &mut AccountView,
+    vault: &AccountView,
+    poster_tokens: &AccountView,
+    poster: &AccountView,
+    token_program: &AccountView,
+    deposit_to: Option<&AccountView>,
+) -> ProgramResult {
     if *token_program.address() != TOKEN {
         return Err(ProgramError::IncorrectProgramId);
     }
     let (market_key, id, coin, who, worker, deposit, bump) = {
         let d = bounty.try_borrow()?;
-        if vault.address().as_ref() != &d[VAULT..VAULT + 32] || poster.address().as_ref() != &d[POSTER..POSTER + 32] {
+        if vault.address().as_ref() != &d[VAULT..VAULT + 32]
+            || poster.address().as_ref() != &d[POSTER..POSTER + 32]
+        {
             return no(No::WrongAccount);
         }
-        (key(&d, MARKET), key(&d, ID), key(&d, MINT), key(&d, POSTER), key(&d, WORKER), number(&d, DEPOSIT), [d[3]])
+        (
+            key(&d, MARKET),
+            key(&d, ID),
+            key(&d, MINT),
+            key(&d, POSTER),
+            key(&d, WORKER),
+            number(&d, DEPOSIT),
+            [d[3]],
+        )
     };
     let held = tokens(vault, &coin, &key(bounty.address().as_ref(), 0), false)?;
     tokens(poster_tokens, &coin, &who, false)?;
-    let seeds = [Seed::from(b"bounty"), Seed::from(&market_key), Seed::from(&who), Seed::from(&id), Seed::from(&bump)];
+    let seeds = [
+        Seed::from(b"bounty"),
+        Seed::from(&market_key),
+        Seed::from(&who),
+        Seed::from(&id),
+        Seed::from(&bump),
+    ];
     let signer = [Signer::from(&seeds)];
     let returned = match deposit_to {
         Some(worker_tokens) => {
@@ -502,7 +683,8 @@ fn back(bounty: &mut AccountView, vault: &AccountView, poster_tokens: &AccountVi
 /// The poster pays. Before anything was handed in, the poster names the work that is paid for.
 /// data: nothing, or work 32
 fn release(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    let [poster, bounty, market, vault, worker_tokens, fee_tokens, token_program, ..] = accounts else {
+    let [poster, bounty, market, vault, worker_tokens, fee_tokens, token_program, ..] = accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     if !poster.is_signer() {
@@ -518,10 +700,22 @@ fn release(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
             (TAKEN_BY, 32) if data != ZERO => Some(key(data, 0)),
             (HANDED | DISPUTED, 0) => None,
             (HANDED | DISPUTED, 32) if data == &d[WORK..WORK + 32] => None,
-            _ => return no(No::NoWork),
+            _ => return no(No::Work),
         }
     };
-    pay(program_id, Out { bounty, market, vault, worker_tokens, fee_tokens, poster, token_program }, work)
+    pay(
+        program_id,
+        Out {
+            bounty,
+            market,
+            vault,
+            worker_tokens,
+            fee_tokens,
+            poster,
+            token_program,
+        },
+        work,
+    )
 }
 
 /// The poster objects to work that was handed in, while the window is open. The judge decides.
@@ -550,29 +744,49 @@ fn object(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
 }
 
 /// Anyone can make the payment happen once nobody may stop it any more: the window passed with
-/// no objection, or the judge said nothing for 30 days.
+/// no objection, or the judge said nothing for 30 days. The first second this is allowed is the
+/// first second `object` and `resolve` are refused, so there is never a moment when both a
+/// payment and a stop are possible, and none when neither is.
 fn settle(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    let [bounty, market, vault, worker_tokens, fee_tokens, poster, token_program, ..] = accounts else {
+    let [bounty, market, vault, worker_tokens, fee_tokens, poster, token_program, ..] = accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     at_step(program_id, bounty, &[HANDED, DISPUTED])?;
     {
         let (d, at) = (bounty.try_borrow()?, now()?);
         let free = match d[2] {
-            HANDED => d[JUDGE..JUDGE + 32] != ZERO && at >= time(&d, HANDED_IN).saturating_add(time(&d, WINDOW)),
+            HANDED => {
+                d[JUDGE..JUDGE + 32] != ZERO
+                    && at >= time(&d, HANDED_IN).saturating_add(time(&d, WINDOW))
+            }
             _ => at >= time(&d, OBJECTED).saturating_add(JUDGE_TIME),
         };
         if !free {
             return no(No::TooEarly);
         }
     }
-    pay(program_id, Out { bounty, market, vault, worker_tokens, fee_tokens, poster, token_program }, None)
+    pay(
+        program_id,
+        Out {
+            bounty,
+            market,
+            vault,
+            worker_tokens,
+            fee_tokens,
+            poster,
+            token_program,
+        },
+        None,
+    )
 }
 
 /// The judge decides a dispute: the worker is paid, or the poster gets everything back.
 /// data: 1 to pay the worker, 0 to give it back
 fn resolve(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    let [judge, bounty, market, vault, worker_tokens, fee_tokens, poster, poster_tokens, token_program, ..] = accounts else {
+    let [judge, bounty, market, vault, worker_tokens, fee_tokens, poster, poster_tokens, token_program, ..] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     if !judge.is_signer() {
@@ -584,13 +798,26 @@ fn resolve(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
         if judge.address().as_ref() != &d[JUDGE..JUDGE + 32] {
             return no(No::NotYours);
         }
-        // The same moment from which anyone may settle: from then on the judge has no say.
+        // The same second from which anyone may settle: from then on the judge has no say, whether
+        // or not someone has settled yet.
         if at >= time(&d, OBJECTED).saturating_add(JUDGE_TIME) {
-            return no(No::TooLate);
+            return no(No::JudgeExpired);
         }
     }
     match data {
-        [1] => pay(program_id, Out { bounty, market, vault, worker_tokens, fee_tokens, poster, token_program }, None),
+        [1] => pay(
+            program_id,
+            Out {
+                bounty,
+                market,
+                vault,
+                worker_tokens,
+                fee_tokens,
+                poster,
+                token_program,
+            },
+            None,
+        ),
         [0] => back(bounty, vault, poster_tokens, poster, token_program, None),
         _ => Err(ProgramError::InvalidInstructionData),
     }
@@ -599,8 +826,9 @@ fn resolve(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
 /// The money goes back to the poster. The poster can do this at any time while nobody took the
 /// task, and after the deadline when the task was taken and nothing was handed in, or when work
 /// was handed in and no judge was named. A week after the deadline anyone can: the money can only
-/// go where this says, and until then the poster has time to look at the work and pay for it. A worker who handed the work in gets the deposit back: without a
-/// judge nobody has ruled against the work, so the poster must not gain from not paying.
+/// go where this says, and until then the poster has time to look at the work and pay for it.
+/// A worker who handed the work in gets the deposit back: without a judge nobody has ruled against
+/// the work, so the poster must not gain from not paying.
 fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [caller, bounty, vault, poster_tokens, poster, token_program, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -612,7 +840,12 @@ fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let handed = {
         let (d, at) = (bounty.try_borrow()?, now()?);
         let mine = caller.address().as_ref() == &d[POSTER..POSTER + 32];
-        let late = at > if mine { time(&d, DEADLINE) } else { time(&d, DEADLINE).saturating_add(GRACE) };
+        let late = at
+            > if mine {
+                time(&d, DEADLINE)
+            } else {
+                time(&d, DEADLINE).saturating_add(GRACE)
+            };
         match d[2] {
             OPEN if mine => false,
             OPEN => return no(No::NotYours),
@@ -626,8 +859,143 @@ fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
         let [worker_tokens, ..] = rest else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
-        back(bounty, vault, poster_tokens, poster, token_program, Some(worker_tokens))
+        back(
+            bounty,
+            vault,
+            poster_tokens,
+            poster,
+            token_program,
+            Some(worker_tokens),
+        )
     } else {
         back(bounty, vault, poster_tokens, poster, token_program, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What a build without `short` must wait. `cargo test` runs this one, and
+    // `cargo test --features short` runs the other.
+    #[cfg(not(feature = "short"))]
+    #[test]
+    fn the_real_clock() {
+        assert_eq!(
+            (MIN_WINDOW, JUDGE_TIME, GRACE),
+            (60, 30 * 86_400, 7 * 86_400)
+        );
+    }
+
+    #[cfg(feature = "short")]
+    #[test]
+    fn the_short_clock_says_what_it_is() {
+        assert_eq!((MIN_WINDOW, JUDGE_TIME, GRACE), (2, 6, 4));
+        assert!(MARK.contains("TEST BUILD"));
+    }
+
+    #[test]
+    fn the_longest_window() {
+        assert_eq!(MAX_WINDOW, 30 * 86_400);
+    }
+
+    #[test]
+    fn the_fee_is_rounded_down() {
+        assert_eq!(fee_of(0, 1000), 0);
+        assert_eq!(fee_of(1, 1000), 0);
+        assert_eq!(fee_of(9, 1000), 0);
+        assert_eq!(fee_of(10, 1000), 1);
+        assert_eq!(fee_of(19, 500), 0);
+        assert_eq!(fee_of(20, 500), 1);
+        assert_eq!(fee_of(39, 500), 1);
+        assert_eq!(fee_of(10_000, 1), 1);
+        assert_eq!(fee_of(9_999, 1), 0);
+        assert_eq!(fee_of(100_000_000, 500), 5_000_000);
+    }
+
+    #[test]
+    fn no_fee_takes_nothing() {
+        for amount in [0, 1, 10_000, u64::MAX] {
+            assert_eq!(fee_of(amount, 0), 0);
+        }
+    }
+
+    #[test]
+    fn the_fee_at_the_edges_of_u64() {
+        assert_eq!(fee_of(u64::MAX, MAX_FEE), u64::MAX / 10);
+        assert_eq!(fee_of(u64::MAX, 500), u64::MAX / 20);
+        // Even a rate no market can have does not overflow.
+        assert_eq!(fee_of(u64::MAX, 10_000), u64::MAX);
+    }
+
+    #[test]
+    fn the_fee_is_never_more_than_a_tenth() {
+        let amounts = [1, 2, 9, 10, 11, 99, 12_345, 1 << 32, u64::MAX - 1, u64::MAX];
+        for amount in amounts {
+            for rate in [0, 1, 499, 500, 999, MAX_FEE] {
+                let fee = fee_of(amount, rate);
+                assert!(fee <= amount / 10, "{amount} at {rate}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fields_of_a_bounty_do_not_overlap() {
+        let keys = [MARKET, ID, POSTER, MINT, VAULT, JUDGE, ONLY, WORKER, WORK];
+        let numbers = [
+            AMOUNT, DEPOSIT, DEADLINE, WINDOW, OPENED, TAKEN, HANDED_IN, OBJECTED, CLOSED, PAID,
+            FEE_PAID,
+        ];
+        let mut next = 8; // tag, version, state, bump, fee 4..6, and two bytes that are kept free
+        for at in keys {
+            assert_eq!(at, next);
+            next += 32;
+        }
+        for at in numbers {
+            assert_eq!(at, next);
+            next += 8;
+        }
+        assert_eq!(next, 384);
+        assert_eq!(LEN, next + 32);
+        assert_eq!(MARKET_LEN, 112);
+    }
+
+    #[test]
+    fn the_numbers_a_client_reads() {
+        // src/bounty.ts tells a person what each of these means. They must not move.
+        let all = [
+            No::Terms,
+            No::Judge,
+            No::TokenAccount,
+            No::WrongState,
+            No::NotYours,
+            No::TooLate,
+            No::TooEarly,
+            No::Work,
+            No::WrongAccount,
+            No::Fee,
+            No::OtherTerms,
+            No::Decimals,
+            No::JudgeExpired,
+        ];
+        for (i, why) in all.into_iter().enumerate() {
+            assert_eq!(why as u32, i as u32 + 1);
+        }
+        assert_eq!(
+            [OPEN, TAKEN_BY, HANDED, DISPUTED, PAID_OUT, REFUNDED],
+            [0, 1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn reading_a_record() {
+        let mut d = [0u8; LEN];
+        d[AMOUNT..AMOUNT + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        d[DEADLINE..DEADLINE + 8].copy_from_slice(&(-5i64).to_le_bytes());
+        d[JUDGE..JUDGE + 32].copy_from_slice(&[7; 32]);
+        assert_eq!(number(&d, AMOUNT), u64::MAX);
+        assert_eq!(time(&d, DEADLINE), -5);
+        assert_eq!(key(&d, JUDGE), [7; 32]);
+        assert_eq!(key(&d, ONLY), ZERO);
     }
 }

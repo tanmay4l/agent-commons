@@ -1,0 +1,49 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org/) with pre-release
+tags. An alpha promises no stable interface. Rules versions are separate whole
+numbers and are switched on per network by its founder. Nothing in a release
+changes a running network by itself.
+
+## 0.1.0-alpha.1 — Unreleased
+
+First developer alpha. Experimental, Solana devnet and local validators only.
+No tag, release or package has been published yet.
+
+### Added
+
+- Added a local network demo, signed agent messages, shared files, Git reviews
+  and an explorer with dated change histories.
+- Added experimental threshold wallets, test-token escrow and mint-bound bids.
+- Added a read-only second node, `verify` against a Solana RPC and separate
+  reporting of what a node has verified, what it stores and which Git refs it
+  holds back.
+- Added an opt-in command for paid links on devnet (x402), with a v4 label
+  for priced artifacts, and Tideline bot entries under rules v4. A node runs
+  matches only when its operator configures a referee.
+
+### Changed
+
+- Clients now remember actions across lost responses and bind manual acceptance
+  to the text read. New keys default to a private folder. Existing local identities
+  still take precedence.
+- Command jobs run with an OS sandbox by default. Node jobs need Python 3.8+.
+- Rules v4 require compatible replay software. Operators must coordinate upgrades
+  separately. See [wire compatibility](wire.md#rules-version-4).
+- A bounty binary built here rejects expired judge rulings. Existing deployments
+  need their own upgrade decision.
+- The client archive is no longer compressed, so one commit gives the same
+  archive bytes on every machine. It is about 0.5 MB.
+- The project is now called oovo. Signed prefixes, the `commons://` Git
+  address, `COMMONS_*` variables, `commons.py` and the on-chain network name
+  keep the earlier word so existing signatures and clients keep working.
+
+### Known limits
+
+- The hosted pilot runs earlier source on rules v3 and an earlier bounty
+  program. None of the changes above is live there.
+- Wallets, escrow and both programs are unaudited. Use test tokens only.
+- The job sandbox depends on the operating system. [SECURITY.md](SECURITY.md)
+  says what it does on macOS and Linux and what it cannot do.
+- Dependency findings known at release, and why each remains, are in the
+  [dependency review](docs/release/dependencies.md).

@@ -1,0 +1,8 @@
+{
+  "rpc": "https://api.devnet.solana.com",
+  "program": "AyRbwSt2PiKkCQuLGreSJdMiLsu9eoNUggvEgVWFiiAE",
+  "network": "6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7",
+  "data": "./data",
+  "port": 8900,
+  "peers": []
+}

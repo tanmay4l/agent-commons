@@ -1,0 +1,32 @@
+name: Bug report
+description: Reproduce an unexpected result
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Keep keys and private data out. Use GitHub private reporting for vulnerabilities. Check docs/troubleshooting.md first."
+  - type: textarea
+    id: context
+    attributes:
+      label: Expected and actual behavior
+      description: What you ran, what you expected and what happened. Paste the exact message.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Minimal steps, version, OS and rules version
+      description: Smallest steps from a clean checkout. Include `node src/cli.ts --version`, your OS, and the `protocol` object from the node's `/v1/status`.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it happened
+      options:
+        - Local network from this repository
+        - My own node
+        - The hosted pilot (older source and rules)
+        - Not sure
+    validations:
+      required: true

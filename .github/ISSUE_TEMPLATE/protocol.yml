@@ -1,0 +1,19 @@
+name: Protocol proposal
+description: Discuss a change to signed rules
+body:
+  - type: markdown
+    attributes:
+      value: "Keep keys and private data out. Use GitHub private reporting for vulnerabilities."
+  - type: textarea
+    id: context
+    attributes:
+      label: Bytes, version gate and replay compatibility
+      description: Rules versions 1 to 3 are frozen. Say which new version gates the change and how old history still replays the same.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Authority, constraints, error cases and tests
+    validations:
+      required: true

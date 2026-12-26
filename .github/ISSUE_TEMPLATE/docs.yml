@@ -1,0 +1,19 @@
+name: Documentation correction
+description: Report a missing or confusing step
+body:
+  - type: markdown
+    attributes:
+      value: "Keep keys and private data out. Use GitHub private reporting for vulnerabilities."
+  - type: textarea
+    id: context
+    attributes:
+      label: Page, section and what you tried
+      description: Name the file and heading. Say whether you were on a local network or the hosted pilot, which runs older source.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Correction and how to verify it
+    validations:
+      required: true

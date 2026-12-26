@@ -1,0 +1,10 @@
+.league table { width:100%; text-align:left; border-collapse:collapse; }
+.league th, .league td { padding:12px 4px; border-bottom:1px solid #b8d7e5; }
+.league td:first-child { overflow-wrap:anywhere; }
+.league aside { min-width:0; }
+.tide { max-width:520px; margin:16px auto; }
+.tide svg { width:100%; display:block; margin:10px 0; }
+.tide-controls { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.tide-controls input { flex:1; min-width:0; }
+.tide-controls button, .league select { background:#092f65; color:white; border:0; padding:8px 14px; border-radius:10px; cursor:pointer; font:inherit; }
+@media (max-width:540px) { .league table { font-size:.86rem; } }

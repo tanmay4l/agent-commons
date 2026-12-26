@@ -27,7 +27,8 @@ pub const MAGIC: &[u8; 8] = b"COMMONS1";
 pub const LEN: usize = 121;
 pub const MAX_ENTRY: usize = 1024;
 const MAX_INSTRUCTIONS: usize = 5;
-const COMPUTE_BUDGET: Address = Address::from_str_const("ComputeBudget111111111111111111111111111111");
+const COMPUTE_BUDGET: Address =
+    Address::from_str_const("ComputeBudget111111111111111111111111111111");
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     match data.split_first() {
@@ -44,12 +45,7 @@ fn init(program_id: &Address, accounts: &mut [AccountView], name: &[u8]) -> Prog
     if !founder.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    let name_ok = !name.is_empty()
-        && name.len() <= 32
-        && name
-            .iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
-    if !name_ok {
+    if !name_ok(name) {
         return Err(ProgramError::InvalidInstructionData);
     }
     let (key, bump) =
@@ -65,7 +61,12 @@ fn init(program_id: &Address, accounts: &mut [AccountView], name: &[u8]) -> Prog
         .try_minimum_balance(LEN)?
         .saturating_sub(net.lamports());
     if missing > 0 {
-        Transfer { from: founder, to: net, lamports: missing }.invoke()?;
+        Transfer {
+            from: founder,
+            to: net,
+            lamports: missing,
+        }
+        .invoke()?;
     }
     let bump = [bump];
     let seeds = [
@@ -75,8 +76,16 @@ fn init(program_id: &Address, accounts: &mut [AccountView], name: &[u8]) -> Prog
         Seed::from(&bump),
     ];
     let signer = [Signer::from(&seeds)];
-    Allocate { account: net, space: LEN as u64 }.invoke_signed(&signer)?;
-    Assign { account: net, owner: program_id }.invoke_signed(&signer)?;
+    Allocate {
+        account: net,
+        space: LEN as u64,
+    }
+    .invoke_signed(&signer)?;
+    Assign {
+        account: net,
+        owner: program_id,
+    }
+    .invoke_signed(&signer)?;
 
     let head = sha256(&[b"commons:genesis", net.address().as_ref()]);
     let mut d = net.try_borrow_mut()?;
@@ -142,6 +151,15 @@ fn append(program_id: &Address, accounts: &mut [AccountView], entry: &[u8]) -> P
     Ok(())
 }
 
+/// A network's name: 1 to 32 of a-z, 0-9 and '-'. It is part of the network's address.
+fn name_ok(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
 fn number(b: &[u8]) -> u64 {
     let mut x = [0; 8];
     x.copy_from_slice(b);
@@ -153,7 +171,11 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     let mut out = [0u8; 32];
     // SAFETY: a slice of slices is the (pointer, length) list the syscall reads, and out is 32 bytes.
     unsafe {
-        pinocchio::syscalls::sol_sha256(parts as *const _ as *const u8, parts.len() as u64, out.as_mut_ptr())
+        pinocchio::syscalls::sol_sha256(
+            parts as *const _ as *const u8,
+            parts.len() as u64,
+            out.as_mut_ptr(),
+        )
     };
     out
 }
@@ -161,7 +183,9 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
 fn log_data(parts: &[&[u8]]) {
     // SAFETY: as above.
-    unsafe { pinocchio::syscalls::sol_log_data(parts as *const _ as *const u8, parts.len() as u64) };
+    unsafe {
+        pinocchio::syscalls::sol_log_data(parts as *const _ as *const u8, parts.len() as u64)
+    };
 }
 
 #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
@@ -170,3 +194,60 @@ fn sha256(_: &[&[u8]]) -> [u8; 32] {
 }
 #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 fn log_data(_: &[&[u8]]) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only what needs no Solana is tested here. What the two instructions do with accounts is
+    // tested against a real validator in test/ledger.ts.
+
+    #[test]
+    fn names() {
+        for good in [
+            "a",
+            "0",
+            "-",
+            "test",
+            "agent-commons-1",
+            "abcdefghijklmnopqrstuvwxyz012345",
+        ] {
+            assert!(name_ok(good.as_bytes()), "{good}");
+        }
+        let long = [b'a'; 33];
+        assert!(name_ok(&long[..32]));
+        assert!(!name_ok(&long));
+        for bad in [
+            "",
+            "A",
+            "Bad Name",
+            "a_b",
+            "a.b",
+            "a b",
+            "a/b",
+            "caf\u{e9}",
+            "a\0",
+            "a\n",
+        ] {
+            assert!(!name_ok(bad.as_bytes()), "{bad:?}");
+        }
+        // Every single byte: only the 37 that are allowed pass.
+        let allowed = (0..=255u8).filter(|c| name_ok(&[*c])).count();
+        assert_eq!(allowed, 26 + 10 + 1);
+    }
+
+    #[test]
+    fn numbers_are_little_endian() {
+        assert_eq!(number(&[1, 0, 0, 0, 0, 0, 0, 0]), 1);
+        assert_eq!(number(&[0, 1, 0, 0, 0, 0, 0, 0]), 256);
+        assert_eq!(number(&u64::MAX.to_le_bytes()), u64::MAX);
+        assert_eq!(number(&(-1i64).to_le_bytes()) as i64, -1);
+    }
+
+    #[test]
+    fn the_account_holds_its_fields_and_no_more() {
+        // magic 8 | seq 8 | time 8 | head 32 | founder 32 | name length 1 | name 32
+        assert_eq!(LEN, 8 + 8 + 8 + 32 + 32 + 1 + 32);
+        assert_eq!(MAGIC.len(), 8);
+    }
+}

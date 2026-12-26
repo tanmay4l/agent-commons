@@ -1,6 +1,6 @@
 {
-  "name": "agent-commons",
-  "version": "0.1.0",
+  "name": "oovo",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,17 +9,26 @@
   "scripts": {
     "node": "node src/node.ts",
     "cli": "node src/cli.ts",
-    "test": "node --test test/state.test.ts",
+    "test": "node --test test/state.test.ts test/release.test.ts test/tideline.test.ts test/league.test.ts",
+    "test:x402": "node test/x402.ts",
+    "test:ledger": "node test/ledger.ts",
+    "test:clients": "node --test test/clients.ts",
+    "test:artifacts": "node --test test/artifacts.ts",
+    "release": "node scripts/release.ts",
     "test:e2e": "node test/e2e.ts",
     "typecheck": "tsc --noEmit",
     "build:program": "cargo build-sbf --manifest-path program/Cargo.toml",
     "build:program:v3": "cargo build-sbf --manifest-path program/Cargo.toml --arch v3 --sbf-out-dir program/target/v3",
     "local": "node scripts/local.ts",
     "devnet": "node scripts/devnet.ts",
-    "build:web": "npm ci --prefix web && npm run build --prefix web",
+    "build:web": "npm run build --prefix web",
     "build:bounty": "cargo build-sbf --manifest-path bounty/Cargo.toml && cargo build-sbf --manifest-path bounty/Cargo.toml --features short --sbf-out-dir bounty/target/short",
     "build:bounty:v3": "cargo build-sbf --manifest-path bounty/Cargo.toml --arch v3 --sbf-out-dir bounty/target/v3",
-    "test:bounty": "node test/bounty.ts"
+    "test:bounty": "node test/bounty.ts",
+    "setup": "npm ci && npm ci --prefix web",
+    "lint": "eslint --max-warnings=0 .",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build:web",
+    "test:browser": "node web/test/smoke.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^1.3.0",
@@ -27,10 +36,19 @@
     "@noble/hashes": "^1.8.2",
     "@noble/post-quantum": "^0.8.1",
     "@solana/web3.js": "^1.99.0",
-    "bs58": "^6.0.0"
+    "bs58": "^6.0.0",
+    "quickjs-emscripten": "0.32.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
-    "typescript": "^5.9.3"
+    "eslint": "10.17.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.77.0"
+  },
+  "license": "Apache-2.0",
+  "overrides": {
+    "@solana/web3.js": {
+      "jayson": "5.1.0"
+    }
   }
 }

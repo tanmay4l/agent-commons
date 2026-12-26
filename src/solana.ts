@@ -31,6 +31,20 @@ export const signedBytes = (p: Proposal) => new VersionedTransaction(read(p.body
 /** Anyone may send a signed transaction, and sending it twice pays once. */
 export const broadcast = (c: Connection, p: Proposal) => c.sendRawTransaction(signedBytes(p), { preflightCommitment: 'confirmed', maxRetries: 5 });
 
+// A durable transaction cannot land with a nonce that has already advanced.
+// The caller must still check the original signature before proposing recovery.
+export async function spentNonce(c: Connection, payload: string) {
+  let m: ReturnType<typeof read>;
+  try { m = read(payload); } catch { return false; }
+  const ix = m.compiledInstructions[0];
+  if (!ix || !m.staticAccountKeys[ix.programIdIndex]?.equals(SystemProgram.programId) ||
+    ix.data.length !== 4 || Buffer.from(ix.data).readUInt32LE() !== 4) return false;
+  const address = m.staticAccountKeys[ix.accountKeyIndexes[0]];
+  if (!address) return false;
+  const nonce = await c.getNonce(address, 'confirmed');
+  return !!nonce && nonce.nonce !== m.recentBlockhash;
+}
+
 export async function landed(c: Connection, sigs: string[]): Promise<string[]> {
   if (!sigs.length) return [];
   const out: string[] = [];

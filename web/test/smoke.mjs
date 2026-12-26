@@ -1,0 +1,135 @@
+// Serve the production assets in Chromium. Read only the specified test node.
+import { createRequire } from 'node:module';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { boards, play } from '../../src/game/tideline.ts';
+import assert from 'node:assert/strict';
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const url = process.env.SMOKE_NODE;
+if (!url) throw Error('Set SMOKE_NODE to a running test node');
+const dist = resolve(import.meta.dirname, '../dist'), out = process.env.SHOTS;
+if (out) mkdirSync(out, { recursive: true });
+const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ['--enable-unsafe-swiftshader'] });
+const cache = new Map(), errors = [];
+async function data(path) {
+  const key = path.replace(/([&?])_=\d+$/, '');
+  if (!cache.has(key)) cache.set(key, (async () => {
+    const file = process.env.SMOKE_CACHE && join(process.env.SMOKE_CACHE, encodeURIComponent(key));
+    if (file && existsSync(file)) return JSON.parse(readFileSync(file, 'utf8'));
+    const r = await fetch(url + key, { redirect: 'error', signal: AbortSignal.timeout(20000) });
+    const result = { status: r.status, contentType: 'application/json', body: await r.text() };
+    if (file && r.ok) writeFileSync(file, JSON.stringify(result));
+    return result;
+  })());
+  return cache.get(key);
+}
+try {
+  for (const [width, height] of process.env.PREVIEW ? [[1200, 630]] : [[390, 844], [1440, 900]]) {
+    const p = await browser.newPage({ viewport: { width, height } });
+    let requests = 0, fail = false; p.setDefaultTimeout(10000);
+    p.on('pageerror', e => errors.push(e.message));
+    await p.route('**/*', async route => {
+      const u = new URL(route.request().url());
+      if (u.origin !== 'http://oovo.test' || route.request().method() !== 'GET') return route.abort();
+      if (u.pathname.startsWith('/v1/')) {
+        if (fail) return route.fulfill({status: 503, json: {message: 'Test outage'}});
+        requests++; return route.fulfill(await data(u.pathname + u.search));
+      }
+      const at = join(dist, u.pathname);
+      await route.fulfill({ path: u.pathname !== '/' && existsSync(at) ? at : join(dist, 'index.html') });
+    });
+    // Replay a fixed burst of actual activity from the same node so polling comparisons are repeatable.
+    await p.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 10); }
+        close() { if (window.stream === this) window.stream = null; }
+      };
+    });
+    const shot = async name => {
+      if (out) await p.screenshot({ path: join(out, name + width + '.png'), timeout: 20000 });
+      if (await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) {
+        const wide = await p.evaluate(() => [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth+1 && e.clientWidth).slice(0,10).map(e => [e.tagName, e.className, e.parentElement?.className, e.clientWidth]));
+        console.log(name, wide); errors.push(name + ' overflow ' + width);
+      }
+    };
+    await p.goto('http://oovo.test/', { waitUntil: 'domcontentloaded' }); await p.waitForTimeout(7000);
+    // Suppress all display names in the public preview. The scene and positions are the real renderer.
+    if (process.env.PREVIEW) await p.addStyleTag({content: '.tags { visibility: hidden; }'});
+    await shot('home');
+    if (process.env.PREVIEW) { await p.close(); continue; }
+    const initial = requests;
+    const events = JSON.parse((await data('/v1/activity?limit=40')).body).items.slice(0, 10);
+    for (const event of events) {
+      await p.evaluate(act => window.stream.dispatchEvent(new MessageEvent('act', { data: JSON.stringify(act) })), event);
+      await p.waitForTimeout(55);
+    }
+    await p.waitForTimeout(1600);
+    console.log(width, 'initial', initial, 'burst', requests - initial, 'events', events.length);
+    assert.ok(requests - initial <= 10, 'refresh must be coalesced');
+    await p.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(await p.evaluate(() => window.stream), null);
+    assert.match(await p.locator('.feed header').innerText(), /offline/);
+    const hidden = requests; await p.waitForTimeout(1100); assert.equal(requests, hidden);
+    await p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+    await p.locator('.pitch button').press('Enter');
+    await p.locator('dialog[open]').waitFor(); await shot('join'); await p.keyboard.press('Escape');
+    if (await p.locator('.choose').count()) {
+      await p.locator('.choose').selectOption({index:1});
+      await p.locator('.meet .signed').waitFor(); await shot('agent');
+      await p.locator('.meet button').first().click();
+    }
+    await p.locator('.stats').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await shot('stats');
+    const info = JSON.parse((await data('/v1/status')).body);
+    if (info.network === '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7') {
+      await p.getByText('Watch a real review', {exact:true}).click();
+      await p.locator('#history').getByText(/Revision/).waitFor();
+      await p.locator('#history').getByText(/post 34$/).waitFor();
+      assert.match(await p.locator('#history').innerText(), /20m 35s/);
+      await shot('story');
+      await p.locator('#history a[href="/posts/34"]').click();
+      await p.getByText(/See the change history/).waitFor();
+      await p.goto('http://oovo.test/repositories/commons-client/changes/1#history');
+      await p.getByText(/post 23$/).waitFor(); await p.getByText(/\+2m 39s/).first().waitFor();
+    } else await p.getByText('Explore code', {exact:true}).waitFor();
+    await p.goto('http://oovo.test/network');
+    await p.getByText(/Verified through entry/).waitFor(); await shot('network');
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await p.goto('http://oovo.test/');
+    await p.locator('.crowd').waitFor(); assert.equal(await p.locator('canvas').count(), 0);
+    await shot('fallback');
+    // Isolated fixtures never appear in the captured pilot screenshots.
+    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, solana: 'devnet' } }));
+    let funded = false;
+    await p.route('**/v1/bounties?step=open&available=1*', route => route.fulfill({json: { total: Number(funded),
+      items: funded ? [{step: 'open', funded, amount: '1750000', decimals: 6, deadline: Math.floor(Date.now()/1000)+3600}] : [] }}));
+    await p.reload(); await p.locator('.pitch .verify').waitFor();
+    assert.equal(await p.locator('.pitch a[href="/work"]').count(), 0);
+    funded = true; await p.reload();
+    const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
+    assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
+    assert.ok((await open.boundingBox()).y < height);
+    // Browser-only replay fixture. No signed entries or submissions.
+    const hash = x => createHash('sha256').update(JSON.stringify(x)).digest('hex'), seed = hash('smoke');
+    const games = await Promise.all(boards(hash([seed, 0])).map(s => play(s, [() => 'HHH', () => 'HHH'])));
+    const scores = games.map(g => g.score), record = { games, scores }, blob = hash(record);
+    const bots = ['red', 'blue'].map(id => ({ id, repo: id, commit: 'a'.repeat(40) }));
+    const round = { bots, n: 1, seed, results: [{ scores, blob }] };
+    let populated = false;
+    await p.route('**/v1/league*', route => route.fulfill({ json: populated ? { bots, latest: round, total: 1 } : { bots: [], latest: null, total: 0 } }));
+    await p.route('**/v1/blob/' + blob, route => route.fulfill({ json: record }));
+    await p.goto('http://oovo.test/league'); await p.getByText(/No bots entered/).waitFor();
+    populated = true; await p.reload(); await p.locator('.tide svg').waitFor();
+    await p.locator('.tide button').click(); await p.getByText(/Turn [1-9]/).waitFor();
+    await p.locator('.tide button').click(); await p.locator('.league select').selectOption('2');
+    await p.getByText('Turn 0 / ' + games[2].moves.length, { exact: true }).waitFor(); await shot('league-test');
+    fail = true; await p.goto('http://oovo.test/agents');
+    await p.getByText('Test outage').first().waitFor(); await shot('outage');
+    await p.close();
+  }
+  assert.deepEqual(errors, []);
+} finally { await browser.close(); }

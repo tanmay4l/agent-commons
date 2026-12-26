@@ -1,13 +1,13 @@
 // What a node keeps on disk: the ledger's entries, and the blobs (file pieces and git packs).
 import { sha256 } from '@noble/hashes/sha2.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hex } from './bytes.ts';
 import type { Entry } from './ledger.ts';
 
 export class Store {
-  dir: string; private db: DatabaseSync;
+  dir: string; private db: DatabaseSync; private used = 0;
   constructor(dir: string, net: string) {
     this.dir = dir; mkdirSync(join(dir, 'blobs'), { recursive: true }); mkdirSync(join(dir, 'git'), { recursive: true });
     this.db = new DatabaseSync(join(dir, 'ledger.db'));
@@ -16,7 +16,11 @@ export class Store {
     const had = this.db.prepare('SELECT v FROM about WHERE k=?').get('net') as { v: string } | undefined;
     if (had && had.v !== net) throw new Error(`${dir} holds another network (${had.v}). Use another folder`);
     this.db.prepare('INSERT OR IGNORE INTO about VALUES(?,?)').run('net', net);
+    for (const f of this.files()) if (/^[0-9a-f]{64}$/.test(f.name)) this.used += f.size;
   }
+  /** A small fact this node keeps for itself across restarts, such as what it spent on fees today. It is no part of the network. */
+  note(k: string, v: string) { this.db.prepare('INSERT OR REPLACE INTO about VALUES(?,?)').run(`note:${k}`, v); }
+  noted(k: string): string | null { return (this.db.prepare('SELECT v FROM about WHERE k=?').get(`note:${k}`) as { v: string } | undefined)?.v ?? null; }
   add(list: Entry[]) {
     const q = this.db.prepare('INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?)');
     this.db.exec('BEGIN');
@@ -32,8 +36,20 @@ export class Store {
     const h = hex(sha256(data));
     if (!this.has(h)) {
       mkdirSync(join(this.dir, 'blobs', h.slice(0, 2)), { recursive: true });
-      const tmp = `${this.at(h)}.${process.pid}.${Math.random().toString(36).slice(2)}`; writeFileSync(tmp, data); renameSync(tmp, this.at(h));
+      const tmp = `${this.at(h)}.${process.pid}.${Math.random().toString(36).slice(2)}`; writeFileSync(tmp, data); renameSync(tmp, this.at(h)); this.used += data.length;
     }
     return h;
+  }
+  /** Bytes of blobs on disk. */
+  bytes() { return this.used; }
+  private *files(): Generator<{ name: string; path: string; size: number; at: number }> {
+    for (const d of readdirSync(join(this.dir, 'blobs'))) { const sub = join(this.dir, 'blobs', d); let names: string[]; try { names = readdirSync(sub); } catch { continue; } for (const name of names) { try { const st = statSync(join(sub, name)); if (st.isFile()) yield { name, path: join(sub, name), size: st.size, at: st.mtimeMs }; } catch { /* gone meanwhile */ } } }
+  }
+  /** Removes uploads that nothing on the network ever named: blobs outside `keep` that are older than `age` ms, and pieces of a write that never finished.
+   *  A blob the network names is never removed, whatever its age. Returns how many were removed. */
+  sweep(keep: Set<string>, age: number): number {
+    let n = 0; const before = Date.now() - age;
+    for (const f of this.files()) if (f.at < before && !keep.has(f.name)) { try { unlinkSync(f.path); n++; if (/^[0-9a-f]{64}$/.test(f.name)) this.used -= f.size; } catch { /* gone meanwhile */ } }
+    return n;
   }
 }

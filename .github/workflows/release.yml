@@ -1,0 +1,109 @@
+name: Prepare draft prerelease
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+# One run per tag at a time. A second run waits and then stops at the draft the first one made.
+concurrency:
+  group: draft-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REQUIRE_NATIVE_SANDBOX: '1'
+
+jobs:
+  # Dependency and test code runs here, with a token that can only read.
+  build:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Refuse a tag that is not the reviewed prerelease commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::tag $GITHUB_REF_NAME is not package version $version"; exit 1; }
+          case "$version" in
+            *-alpha.*|*-beta.*|*-rc.*) ;;
+            *) echo "::error::$version is not a prerelease. This workflow drafts prereleases only"; exit 1 ;;
+          esac
+          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH" || { echo "::error::$commit is not on $DEFAULT_BRANCH"; exit 1; }
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&event=push&status=success&per_page=100" \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY)] | length')"
+          test "$passed" -ge 1 || { echo "::error::no successful Developer alpha run for $commit. Tag the commit whose branch run is green"; exit 1; }
+      - name: Require a working native sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bash scripts/require-sandbox.sh
+      - name: Build and verify versioned assets
+        run: |
+          npm ci --ignore-scripts
+          npm ci --prefix web --ignore-scripts
+          npm test
+          npm run test:artifacts
+          npm run release
+          node scripts/verify-release.ts release --commit "$(git rev-parse HEAD)" --source .
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The token that can write and sign never meets dependency code. This job only checks, attests and saves the built files.
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: release
+      - name: Check the files against the tagged source before signing them
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./release/manifest.json").version')"
+          node scripts/verify-release.ts release --commit "$(git rev-parse HEAD)" --source .
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: 'release/*'
+      - name: Save for human review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::a release or draft named $GITHUB_REF_NAME already exists. Follow the recovery steps in docs/release/releasing.md"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --verify-tag \
+            --title "oovo $GITHUB_REF_NAME" --notes-file docs/release/prerelease.md

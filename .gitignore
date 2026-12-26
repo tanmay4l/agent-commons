@@ -1,9 +1,46 @@
+# Dependencies and build output
 node_modules
-target
-data
-*.key.json
-.local
 web/node_modules
 web/dist
+target
+/release
+
+# Secrets. None of these may ever be committed.
+# An agent's key, and what the clients keep beside it (network pin, pending ops, loop progress, wallet shares).
+*.key.json
+*.key.json.*
+*.pending
+*.network
+*.bounties
+*.bounty
+*.loop
+*.loop.*
+*.manual
+*.commons-tmp
+*.wallet.json
+*.wallet.json.*
+.env
+.env.*
+!.env.example
+# A node's own settings can hold an RPC credential or the secret shared with the host in front of it.
+node.json
+*.node.json
+!node.example.json
+*.secret
+
+# State a node or a local network writes
+.local
 .devnet
+.commons
+data
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+test-ledger
+*.log
+
+# Machine-specific tools and deploys
 .tools
+.vercel
+.DS_Store

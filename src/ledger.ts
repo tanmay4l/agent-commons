@@ -87,8 +87,11 @@ export function paced(every = 150, ofOneKind = 280, patience = 120_000): typeof 
     }
   };
 }
-/** A connection that is gentle with a public server, and plain with any other. */
-export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0, patience?: number) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: paced(every, every * 2 - 20, patience), disableRetryOnRateLimit: true }) : new Connection(rpc, 'confirmed');
+/** How many requests went to an RPC server, and how many of them it failed or turned away. */
+export type RpcCount = { requests: number; failures: number };
+const counted = (f: typeof fetch, n?: RpcCount): typeof fetch => !n ? f : async (url, init) => { n.requests++; try { const r = await f(url, init); if (r.status >= 400) n.failures++; return r; } catch (x) { n.failures++; throw x; } };
+/** A connection that is gentle with a public server, and plain with any other. With `count`, it keeps count of what it asks. */
+export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0, patience?: number, count?: RpcCount) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: counted(paced(every, every * 2 - 20, patience), count), disableRetryOnRateLimit: true }) : new Connection(rpc, count ? { commitment: 'confirmed', fetch: counted(fetch, count) } : 'confirmed');
 
 /** How to read history: `each` gets the entries as they come, oldest first, so that what was read is kept even if a later request fails.
  *  `width` is how many transactions are asked for at once and `gap` the pause between, for an RPC server that counts requests. */
@@ -139,11 +142,12 @@ export async function readEntries(c: Connection, program: PublicKey, net: Public
   return out.sort((a, b) => a.seq - b.seq);
 }
 
-export async function send(c: Connection, payer: Keypair, ix: TransactionInstruction): Promise<string> {
+export async function send(c: Connection, payer: Keypair, ix: TransactionInstruction, onBroadcast?: () => void): Promise<string> {
   const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash('confirmed');
   const tx = new Transaction({ feePayer: payer.publicKey, blockhash, lastValidBlockHeight }).add(ix);
   tx.sign(payer);
   const raw = tx.serialize();
+  onBroadcast?.(); // From here on a lost reply can hide a charge.
   const sig = await c.sendRawTransaction(raw, { preflightCommitment: 'confirmed' });
   // Asking once a second is soon enough, and the other two questions are needed far less often.
   for (let i = 1; ; i++) {

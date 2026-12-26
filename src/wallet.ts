@@ -6,11 +6,12 @@
 import { ed25519_FROST as FROST, x25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Connection, PublicKey } from '@solana/web3.js';
+import { describe } from './solana.ts';
 import bs58 from 'bs58';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { bytes, hex } from './bytes.ts';
-import type { Client } from './client.ts';
+import { savePrivate, type Client } from './client.ts';
 import { fold, genesis, readHead, type Entry } from './ledger.ts';
 import { openWith, sealTo } from './op.ts';
 import { offer, provenText, share, State, who, type Group, type Round } from './state.ts';
@@ -38,8 +39,8 @@ export async function proven(k: Client, chain: Connection, network: string, prog
   if (!head) throw new Error('that network is not on this Solana');
   const s = new State(network, head.founder); let h = genesis(net);
   while (s.seq < head.seq) {
-    const { items } = await k.ask(`log?after=${s.seq}&limit=500`); if (!items.length) { await new Promise((r) => setTimeout(r, 500)); continue; }
-    for (const x of items as (Omit<Entry, 'data'> & { data: string })[]) {
+    const { items } = await k.ask<{items: (Omit<Entry, 'data'> & { data: string })[]}>(`log?after=${s.seq}&limit=500`); if (!items.length) { await new Promise((r) => setTimeout(r, 500)); continue; }
+    for (const x of items) {
       if (s.seq === head.seq) break; const e = { ...x, data: new Uint8Array(Buffer.from(x.data, 'base64')) };
       if (e.seq !== s.seq + 1) throw new Error('the node left entries out'); h = fold(h, e); s.entry(e);
     }
@@ -54,13 +55,15 @@ export class Wallet {
   /** The shares live in a file next to the agent's key. Losing it is losing the share. */
   static async open(k: Client, chain: Connection, path: string, named: (must: boolean) => { network: string; program: string } | null): Promise<Wallet> {
     // Which network this is comes from the person, and is kept. A node could name one it made up itself.
-    const s = await k.ask('status'), old: File | null = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : null, said = named(!old?.pinned), f: File = old ?? { ...said!, groups: {} };
+    const s = await k.ask<{network: string; program: string}>('status'), old: File | null = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : null, said = named(!old?.pinned), f: File = old ?? { ...said!, groups: {} };
     // What the person says now has to be what the file was made for. A file from before this rule is confirmed once.
     if (said && (said.network !== f.network || said.program !== f.program)) throw new Error(`${path} was made for the network ${f.network} and the program ${f.program}, and you named others. Nothing was changed`);
     if (f.network !== s.network || f.program !== s.program) throw new Error(`you use the network ${f.network}, and this node serves ${s.network}`);
-    const w = new Wallet(k, chain, path, f); if (!f.pinned) { f.pinned = true; w.save(); } return w;
+    const w = new Wallet(k, chain, path, f); if (!f.pinned) { f.pinned = true; w.save(!old); } return w;
   }
-  private save() { const t = `${this.path}.${process.pid}`; writeFileSync(t, pack(this.f), { mode: 0o600 }); renameSync(t, this.path); }
+  private save(create = false) {
+    if (!savePrivate(this.path, pack(this.f), create)) throw new Error('another client created the share file. Open it again');
+  }
   private mine(id: string): Mine {
     if (!this.f.groups[id]) { this.f.groups[id] = { sealing: new Uint8Array(randomBytes(32)), making: {}, keys: {}, agreed: {}, nonces: {} }; this.save(); }
     return this.f.groups[id];
@@ -84,6 +87,7 @@ export class Wallet {
     if (!g.wallet) return this.make(g);
     for (const p of g.proposals) if (p.kind === 'transaction' && p.state === 'agreed' && p.agreed.has(this.me)) {
       if (this.mine(id).agreed[p.n] !== digest(p.body.payload as string)) return `your own yes to transaction ${p.n}, made with this tool: wallet agree ${id} ${p.n}`;
+      console.error(JSON.stringify({ signing: p.n, payload: p.body.payload, does: describe(p.body.payload as string), agreed: [...p.agreed] }));
       const sig = await this.sign(g, `sign:${p.n}`, new Uint8Array(Buffer.from(p.body.payload as string, 'base64')));
       if (!sig) return `the others to sign transaction ${p.n}`;
       await this.unless(/wrong_state/, { t: 'group.signed', group: id, n: p.n, signature: bs58.encode(sig) });

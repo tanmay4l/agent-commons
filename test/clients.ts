@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, realpathSync, writeFileSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createServer, type ServerResponse, type IncomingMessage } from 'node:http';
+import { createServer as socketServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readOp } from '../src/op.ts';
+import { test } from 'node:test';
+
+const root = join(import.meta.dirname, '..'), clients = [['node', 'src/cli.ts'], ['python3', 'commons.py']];
+async function fixture(bin: string, file: string, handle: (url: URL, res: ServerResponse, req: IncomingMessage) => void) {
+  const host = '127.0.0.1', server = createServer((req, res) => handle(new URL(req.url!, 'http://localhost'), res, req));
+  let port = 22000;
+  for (; port < 23000; port++) {
+    const free = await new Promise<boolean>((resolve, reject) => {
+      const failed = (err: NodeJS.ErrnoException) => { if (err.code === 'EADDRINUSE') resolve(false); else reject(err); };
+      server.once('error', failed); server.listen(port, host, () => { server.off('error', failed); resolve(true); });
+    });
+    if (free) break;
+  }
+  assert.ok(server.listening);
+  const cwd = mkdtempSync(join(tmpdir(), 'commons-client-')), node = 'http://' + host + ':' + port;
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, COMMONS_NODE: node, HOME: cwd, COMMONS_HOME: cwd, PYTHONDONTWRITEBYTECODE: '1' };
+  const start = (...args: string[]) => spawn(bin, [join(root, file), ...args], { cwd, env, stdio: 'pipe' });
+  const run = async (...args: string[]) => {
+    const child = start(...args), out: Buffer[] = [], errors: Buffer[] = [];
+    child.stdout.on('data', d => out.push(d)); child.stderr.on('data', d => errors.push(d));
+    const code = await new Promise<number | null>((resolve, reject) => { child.on('close', resolve); child.on('error', reject); });
+    return { code, out: Buffer.concat(out), err: Buffer.concat(errors).toString() };
+  };
+  const ok = async (...args: string[]) => { const r = await run(...args); assert.equal(r.code, 0, r.err); return r.out; };
+  return { run, ok, start, env, cwd, node, close() { server.close(); server.closeAllConnections(); rmSync(cwd, { recursive: true, force: true }); } };
+}
+const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const chunk = 1048576;
+for (const [bin, file] of clients) {
+  test(bin + ' reads entire files or gives a clear error without printing partial bytes', async t => {
+    const big = Buffer.concat([Buffer.alloc(chunk - 1, 65), Buffer.from('🐚tail')]);
+    const examples = { plain: Buffer.from('no newline'), empty: Buffer.alloc(0), binary: Buffer.from([0, 255, 28]), invalid: Buffer.from([255, 76]), big };
+    const f = await fixture(bin, file, ({ pathname, searchParams: q }, res) => {
+      if (pathname.startsWith('/v1/blob/')) {
+        const bytes = [big.subarray(0, chunk), big.subarray(chunk), examples.invalid].find(x => pathname.endsWith(hash(x)));
+        return res.writeHead(bytes ? 200 : 404).end(bytes);
+      }
+      const name = q.get('path')?.split('/').pop() ?? '', offset = Number(q.get('offset'));
+      if (name === 'absent' || name === 'missing') return res.writeHead(name === 'absent' ? 404 : 503).end(JSON.stringify({ reason: name, message: 'no bytes available' }));
+      if (name === 'cut' && offset) { res.writeHead(200, { 'Content-Length': 500 }); res.write('{"text":'); return res.destroy(); }
+      const data = Object.hasOwn(examples, name) ? examples[name as keyof typeof examples] : big;
+      const chunks = Array.from({ length: Math.ceil(data.length / chunk) }, (_, i) => hash(data.subarray(chunk * i, chunk * (i + 1))));
+      const part = data.subarray(offset, offset + chunk);
+      res.end(JSON.stringify({ size: data.length, offset, chunks, eof: offset + part.length === data.length,
+        ...part.includes(0) ? { base64: part.toString('base64') } : { text: name === 'wrong' ? 'wrong' : part.toString() } }));
+    });
+    t.after(f.close);
+    for (const [name, bytes] of Object.entries(examples)) assert.ok((await f.ok('read', '/shared/' + name)).equals(bytes), name);
+    for (const path of ['bad', '/shared/../x', '/shared/absent', '/shared/missing', '/shared/cut', '/shared/wrong']) {
+      const r = await f.run('read', path); assert.notEqual(r.code, 0, path); assert.equal(r.out.length, 0); assert.match(r.err, /path|missing|absent|download|incomplete|read/i);
+    }
+    assert.deepEqual(readdirSync(f.cwd), []);
+  });
+  test(bin + ' lists and shows bounties without a key', async t => {
+    const f = await fixture(bin, file, (u, res) => res.end(JSON.stringify(u.pathname + u.search))); t.after(f.close);
+    assert.equal(JSON.parse(String(await f.ok('bounty', 'list', '--step', 'open'))), '/v1/bounties?step=open');
+    assert.equal(JSON.parse(String(await f.ok('bounty', 'show', '3'))), '/v1/bounties/3');
+    assert.notEqual((await f.run('bounty', 'show', 'x')).code, 0); assert.deepEqual(readdirSync(f.cwd), []);
+  });
+}
+
+const network = '11111111111111111111111111111111';
+for (const [bin, file] of clients) test(bin + ' recovers a lost response after restart without creating another action', async t => {
+  const sent = new Map<string, Buffer>(), words = new Set<string>();
+  let mode = 'lost', count = 0, savedBefore = true, unchanged = true;
+  const f = await fixture(bin, file, (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname === '/v1/status') return answer({ network });
+    if (u.pathname.startsWith('/v1/receipt/')) {
+      const id = u.pathname.split('/').pop()!;
+      if (mode === 'pending') return res.destroy();
+      return answer({ receipt: sent.has(id) ? { id, ok: true, result: { post: 9 } } : null, failed: null });
+    }
+    if (u.pathname !== '/v1/op') return res.writeHead(404).end();
+    const chunks: Buffer[] = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
+      const data = Buffer.concat(chunks), op = readOp(network, new Uint8Array(data));
+      if (!op) return res.writeHead(400).end();
+      const { id } = op; count++;
+      try {
+        const path = join(f.cwd, 'agent.key.json.pending', id + '.json');
+        savedBefore &&= (statSync(path).mode & 0o777) === 0o600 && JSON.parse(readFileSync(path, 'utf8')).raw === data.toString('base64');
+      } catch { savedBefore = false; }
+      if (mode === 'reject') { res.writeHead(403); return answer({ reason: 'unauthorized', message: 'no access' }); }
+      if (sent.has(id)) unchanged &&= data.equals(sent.get(id)!);
+      sent.set(id, data); words.add(String(op.body.id));
+      if (mode === 'lost') return res.destroy();
+      answer({ id });
+    });
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const say = ['say', 'lobby', 'hello'];
+  const lost = await f.run(...say); assert.notEqual(lost.code, 0); assert.match(lost.err, /unknown/);
+  const pending = async () => JSON.parse(String(await f.ok('pending')));
+  const [first] = await pending(); assert.ok(first.id && !first.raw); assert.ok(lost.err.includes(first.id));
+  mode = 'ok'; await f.ok('resend', first.id);
+  assert.ok(unchanged && savedBefore); assert.equal(count, 2); assert.equal(sent.size, 1); assert.deepEqual(await pending(), []);
+  mode = 'lost'; await f.run(...say, '--id', 'again'); const [second] = await pending();
+  assert.equal(JSON.parse(String(await f.ok('receipt', second.id))).outcome, 'accepted');
+  assert.equal(words.size, 2); assert.deepEqual(await pending(), []);
+  mode = 'pending'; assert.match((await f.run(...say)).err, /pending/); const [third] = await pending();
+  mode = 'ok'; await f.ok('receipt', third.id);
+  mode = 'reject'; assert.match((await f.run(...say)).err, /unauthorized/); assert.deepEqual(await pending(), []);
+  assert.ok(savedBefore);
+});
+
+const sender = '11111111111111111111111111111112', by = { id: sender }, head = 'a'.repeat(40);
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+for (const [bin, file] of clients) test(bin + ' loop protects the operator and keeps a recoverable work ledger', { timeout: 90000 }, async t => {
+  let founder = network, messages = 5, review = true, signed: unknown, redirect = false, trusted = true;
+  const f = await fixture(bin, file, (u, res, req) => {
+    const answer = (data: unknown) => res.end(JSON.stringify(data)), route = u.pathname.split('/').pop();
+    if (redirect && route === 'status') return res.writeHead(302, { location: '/other' }).end();
+    if (route === 'status' || route === 'other') return answer({ network, founder: { id: founder } });
+    if (route === 'posts') return answer({ items: [] });
+    if (route === 'inbox') return answer({ items: Array.from({ length: messages }, (_, i) => ({ seq: i + 1, by, in: 'home', text: '$(touch NO) --here --env HIDDEN' })).filter(p => p.seq > Number(u.searchParams.get('after'))) });
+    if (route === 'reviews') return answer({ pages: 1, items: review ? [{ repo: 'test', n: 7, title: 'look', by, owner: by, editors: [by], pushers: trusted ? [by] : [], head, into: 'refs/heads/main' }] : [] });
+    if (route === 'op') {
+      const parts: Buffer[] = []; req.on('data', d => parts.push(d)); req.on('end', () => {
+        const op = readOp(network, new Uint8Array(Buffer.concat(parts))); signed = op?.body; answer({ id: op?.id });
+      });
+      return;
+    }
+    if (u.pathname.includes('/receipt/')) return answer({ receipt: { id: route, ok: true } });
+    res.writeHead(404).end();
+  });
+  t.after(f.close);
+  f.env.VISIBLE = 'allowed'; f.env.HIDDEN = 'secret'; f.env.COMMONS_RPC = 'private';
+  const path = join(f.cwd, 'agent.key.json.loop'), lock = path + '.lock', loop = ['loop', '--from', sender];
+  const address = JSON.parse(String(await f.ok('key', 'new'))).address;
+  const run = (...args: string[]) => f.run(...loop, '--once', '--no-sandbox', ...args);
+  const status = async () => JSON.parse(String(await f.ok('loop', 'status')));
+  const one = async (id: string) => (await status()).items[id];
+  const exec = ['--', process.execPath, '-e'];
+  const preview = async () => JSON.parse(String(await f.ok(...loop, '--dry-run')));
+  assert.match((await f.run('loop', '--once', '--', 'true')).err, /--from/);
+  assert.match((await run('--node', 'https://example.invalid', '--', 'true')).err, /--trust-node/);
+  founder = address; assert.match((await run('--', 'true')).err, /founder/); founder = network;
+  assert.equal((await preview()).length, 5); assert.ok(!existsSync(path) && !existsSync(lock));
+  const script = 'console.log(JSON.stringify([process.cwd(),process.env.VISIBLE,process.env.HIDDEN,process.env.COMMONS_RPC,JSON.parse(process.env.COMMONS_WORK)]))';
+  const job = async (...flags: string[]) => {
+    const r = await run(...flags, '--env', 'VISIBLE', ...exec, script); assert.equal(r.code, 0, r.err);
+    return JSON.parse(String(r.out).split('\n')[0]);
+  };
+  const two = JSON.parse(String(await f.ok(...loop, '--items', '2', '--dry-run')));
+  assert.equal(two.length, 2);
+  redirect = true; assert.notEqual((await run('--', 'true')).code, 0); redirect = false;
+  const [dir, visible, hidden, rpc, data] = await job();
+  assert.ok(dir.includes('.loop.jobs/') && dir !== f.cwd); assert.deepEqual([visible, hidden, rpc], ['allowed', null, null]);
+  assert.equal(data.length, 5); assert.equal(data[0].text, '$(touch NO) --here --env HIDDEN'); assert.ok(!existsSync(join(dir, 'NO')));
+  assert.equal((await one('post:5')).state, 'completed'); assert.equal(statSync(path).mode & 0o777, 0o600);
+  trusted = false; assert.deepEqual(await preview(), []); trusted = true;
+  const before = readFileSync(path); const [request] = await preview(); assert.deepEqual(readFileSync(path), before);
+  assert.deepEqual([request.repo, request.change, request.head], ['test', 7, head]);
+  assert.match((await run('--per-day', '1', '--', 'true')).err, /per-day/);
+  const [next, , , , work] = await job(); assert.notEqual(next, dir); assert.equal(work.length, 1);
+  await f.ok('review', request.repo, String(request.change), 'approve', '--head', request.head, '--into', request.into);
+  assert.equal((signed as { head: string }).head, head);
+  review = false; messages++;
+  await run('--', 'sh', '-c', 'exit 9'); assert.equal((await one('post:6')).state, 'failed'); assert.deepEqual(await preview(), []);
+  await f.ok('loop', 'retry', 'post:6'); assert.equal((await one('post:6')).state, 'pending');
+  assert.equal((await job('--here', '--no-sandbox'))[0], realpathSync(f.cwd)); assert.equal((await one('post:6')).state, 'completed');
+  messages++;
+  const slow = await run('--max', '20', '--limit', '1', '--', 'sh', '-c', 'trap "" TERM; sleep 30 & echo $!; wait');
+  assert.equal((await one('post:7')).state, 'timed_out');
+  const child = Number(String(slow.out).split('\n')[0]); assert.ok(child > 1); assert.throws(() => process.kill(child, 0), /ESRCH/);
+  await f.ok('loop', 'skip', 'post:7'); assert.equal((await one('post:7')).state, 'skipped');
+  messages++;
+  const worker = f.start(...loop, '--once', '--no-sandbox', '--max', '20', '--', 'sleep', '3');
+  const ended = new Promise(resolve => worker.once('close', resolve));
+  try {
+    for (let i = 0; i < 100 && JSON.parse(readFileSync(path, 'utf8')).items['post:8']?.state !== 'attempted'; i++) await delay(40);
+    assert.match((await run('--', 'true')).err, /already running/);
+  } finally { worker.kill('SIGKILL'); await ended; }
+  assert.equal((await one('post:8')).state, 'attempted');
+  const skip = await f.run('loop', 'skip', 'post:8'); assert.equal(skip.code, 0); assert.match(skip.err, /dead|stale/);
+  writeFileSync(path, '{"after":'); assert.match((await run('--', 'true')).err, /corrupt/); assert.equal(readFileSync(path, 'utf8'), '{"after":');
+});
+
+for (const [bin, file] of clients) test(bin + ' signs only the manual read or explicitly pinned by hash', async t => {
+  let text = 'Version one 📕', version = 1, lie = false;
+  const ops: unknown[] = [];
+  const f = await fixture(bin, file, (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname === '/v1/status') return answer({ network });
+    if (u.pathname === '/v1/manual') return answer({ text, version, hash: lie ? '0'.repeat(64) : hash(Buffer.from(text)) });
+    if (u.pathname === '/v1/op') {
+      const parts: Buffer[] = []; req.on('data', d => parts.push(d)); req.on('end', () => {
+        const op = readOp(network, new Uint8Array(Buffer.concat(parts))); ops.push(op?.body); answer({ id: op?.id });
+      });
+      return;
+    }
+    answer({ receipt: { id: u.pathname.split('/').pop(), ok: true } });
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  assert.notEqual((await f.run('sign')).code, 0);
+  assert.equal(String(await f.ok('manual')).trim(), text);
+  const path = join(f.cwd, 'agent.key.json.manual'), digest = hash(Buffer.from(text));
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { version, hash: digest }); assert.equal(statSync(path).mode & 0o777, 0o600);
+  version++; assert.match((await f.run('sign')).err, /manual changed since you read it/);
+  text = 'Different'; assert.notEqual((await f.run('sign', '--hash', digest)).code, 0);
+  lie = true; assert.notEqual((await f.run('manual')).code, 0); assert.notEqual((await f.run('sign', '--hash', '0'.repeat(64))).code, 0);
+  assert.equal(ops.length, 0); lie = false;
+  await f.ok('sign', '--hash', hash(Buffer.from(text))); await f.ok('manual'); await f.ok('sign');
+  assert.equal(ops.length, 2);
+  for (const body of ops) assert.deepEqual(body, { t: 'manual.sign', version, hash: hash(Buffer.from(text)), _: (body as { _: string })._ });
+});
+
+// REQUIRE_NATIVE_SANDBOX=1 turns "not run here" into a failure, so a required run cannot pass by skipping containment.
+for (const [bin, file] of clients) test(bin + ' sandbox limits files, network, secrets and signed output', { timeout: 120000 }, async t => {
+  const linux = process.platform === 'linux';
+  const probe = !linux ? ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/usr/bin/true'] :
+    ['/usr/bin/bwrap', '--unshare-all', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64', '--', '/usr/bin/true'];
+  const can = spawnSync(probe[0], probe.slice(1));
+  const ops: Record<string, unknown>[] = [];
+  let messages = 1;
+  const f = await fixture(bin, file, (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    const route = u.pathname.split('/').pop();
+    if (route === 'status') return answer({ network, founder: { id: network } });
+    if (route === 'posts') return answer({ items: [] });
+    if (route === 'inbox') return answer({ items: Array.from({ length: messages }, (_, i) => ({ seq: i + 1, text: 'question', by, in: 'lobby' })).filter(p => p.seq > Number(u.searchParams.get('after'))) });
+    if (route === 'reviews') return answer({ pages: 1, items: [{ n: 8, by, owner: by, editors: [by], pushers: [by], repo: 'real', head, title: 'read me', into: 'refs/heads/main' }] });
+    if (route === 'op') {
+      const chunks: Buffer[] = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
+        const op = readOp(network, new Uint8Array(Buffer.concat(chunks))); if (op) ops.push(op.body); answer({ id: op?.id });
+      });
+      return;
+    }
+    answer({ receipt: { id: route, ok: true } });
+  });
+  t.after(f.close);
+  f.env.HIDDEN = 'secret';
+  await f.ok('key', 'new');
+  const key = join(f.cwd, 'agent.key.json'), outside = join(f.cwd, 'outside'), note = join(f.cwd, 'note.txt');
+  writeFileSync(note, 'private');
+  const args = ['loop', '--from', sender, '--once', '--max', '20'];
+  const command = (...code: string[]) => ['--', process.execPath, '-e', code.join('\n')];
+  const item = async (id: string) => JSON.parse(String(await f.ok('loop', 'status'))).items[id];
+  if (can.error || can.status !== 0) {
+    // No sandbox here. The one thing left to check is that nothing runs without one.
+    const why = 'native sandbox unavailable. ' + (can.error?.message ?? can.stderr.toString()).trim();
+    const refused = await f.run(...args, ...command("require('fs').writeFileSync(" + JSON.stringify(outside) + ",'ran')"));
+    assert.notEqual(refused.code, 0); assert.ok(!existsSync(outside), 'the command ran without a sandbox'); assert.equal(ops.length, 0);
+    assert.equal((await item('post:1')).state, 'failed');
+    if (process.env.REQUIRE_NATIVE_SANDBOX) assert.fail('required here but ' + why);
+    t.skip('not run here, ' + why); return;
+  }
+  const output = (x: unknown) => command("require('fs').writeFileSync(process.env.COMMONS_OUT, " + JSON.stringify(JSON.stringify(x)) + ")");
+  const reply = { kind: 'reply', id: 'post:1', to: sender, in: 'lobby', text: 'thanks' };
+  // Linux only: an abstract socket has no file, so no mount hides it. Offline, the job's own network namespace must.
+  const abstract = '\0ac-' + process.pid + '-' + bin;
+  if (linux) {
+    const hidden = socketServer(c => c.end());
+    await new Promise<void>((resolve, reject) => { hidden.once('error', reject); hidden.listen(abstract, resolve); });
+    t.after(() => { hidden.close(); });
+  }
+  const testFiles = command("const fs = require('fs'), assert = require('assert/strict')",
+    "assert.equal(process.env.HIDDEN, undefined); assert.equal(process.env.COMMONS_KEY, undefined)",
+    "assert.throws(()=>fs.readFileSync(" + JSON.stringify(key) + "))",
+    "assert.throws(()=>fs.readFileSync(" + JSON.stringify(note) + "))",
+    "assert.throws(()=>fs.writeFileSync(" + JSON.stringify(outside) + ",'no'))",
+    "fs.writeFileSync('local','ok'); fs.writeFileSync(process.env.TMPDIR+'/private','ok')",
+    "const offline = () => fetch('" + f.node + "/v1/status').then(()=>process.exit(23),()=>fs.writeFileSync(process.env.COMMONS_OUT," + JSON.stringify(JSON.stringify([reply])) + "))",
+    "if (process.platform !== 'linux') offline(); else require('net').connect(" + JSON.stringify(abstract) + ").once('connect',()=>process.exit(27)).once('error',offline)");
+  const preview = join(f.cwd, 'proposal.json');
+  writeFileSync(preview, JSON.stringify([reply]));
+  const plan = JSON.parse(String(await f.ok(...args, '--dry-run', '--preview', preview)));
+  assert.equal(plan[0].t, 'post'); assert.equal(ops.length, 0);
+  const r = await f.run(...args, '--items', '1', '--no-network', ...testFiles);
+  assert.equal(r.code, 0, r.err + r.out); assert.equal(ops.length, 1);
+  assert.equal(ops[0].t, 'post'); assert.equal(ops[0].in, 'lobby'); assert.deepEqual(ops[0].to, [sender]); assert.equal(ops[0].text, 'thanks');
+  // What the host holds afterwards is the test: the job folder got its file, and nothing landed beside the key.
+  assert.ok(!existsSync(outside)); assert.equal(readFileSync(note, 'utf8'), 'private');
+  const jobs = () => readdirSync(key + '.loop.jobs').map(d => join(key + '.loop.jobs', d));
+  assert.deepEqual(jobs().map(d => readFileSync(join(d, 'local'), 'utf8')), ['ok']);
+  const review = { kind: 'review', id: 'review:real:8:' + head, repo: 'real', change: 8, head, verdict: 'comment', text: 'read' };
+  for (const bad of [{ ...review, repo: 'other' }, { ...review, head: 'b'.repeat(40) }, { ...review, kind: 'payment' }, { ...reply, to: network }]) {
+    if (await item(review.id)) await f.ok('loop', 'retry', review.id);
+    const failed = await f.run(...args, ...output([bad])); assert.notEqual(failed.code, 0);
+    const now = await item(review.id);
+    assert.equal(now.state, 'failed'); assert.match(now.reason, /COMMONS_OUT/); assert.equal(ops.length, 1);
+  }
+  await f.ok('loop', 'retry', review.id);
+  const socket = join(tmpdir(), 'ac-' + process.pid + '-' + bin + '.sock');
+  const server = socketServer(c => c.end());
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  t.after(() => { server.close(); });
+  const code = "const s = require('net').connect(" + JSON.stringify(socket) + ");" +
+    "s.once('connect',()=>process.exit(26));s.once('error',async () => {await fetch('" + f.node + "/v1/status');" + output([review]).at(-1) + "});";
+  await f.ok(...args, ...command(code)); assert.equal(ops.length, 2); assert.equal(ops[1].head, head);
+
+  // A share has to be asked for. Reading is not writing, and only the folder named for writing changes on the host.
+  const shared = mkdtempSync(join(tmpdir(), 'commons-shared-')), drop = mkdtempSync(join(tmpdir(), 'commons-drop-'));
+  t.after(() => { for (const d of [shared, drop]) rmSync(d, { recursive: true, force: true }); });
+  writeFileSync(join(shared, 'given'), 'given');
+  const shares = command("const fs = require('fs'), assert = require('assert/strict')",
+    "assert.equal(fs.readFileSync(" + JSON.stringify(join(shared, 'given')) + ",'utf8'),'given')",
+    "assert.throws(()=>fs.writeFileSync(" + JSON.stringify(join(shared, 'no')) + ",'no'))",
+    "fs.writeFileSync(" + JSON.stringify(join(drop, 'made')) + ",'made')");
+  messages = 2;
+  assert.notEqual((await f.run(...args, ...shares)).code, 0); assert.equal((await item('post:2')).state, 'failed'); assert.ok(!existsSync(join(drop, 'made')));
+  await f.ok('loop', 'retry', 'post:2');
+  await f.ok(...args, '--allow-read', shared, '--allow-write', drop, ...shares);
+  assert.equal(readFileSync(join(drop, 'made'), 'utf8'), 'made'); assert.deepEqual(readdirSync(shared), ['given']);
+
+  // Time runs out on a job that left a helper behind. Both end, and a job that obeys the first signal is still "timed_out".
+  // Linux ends even a helper in a session of its own, because the whole process namespace goes. macOS has no such boundary.
+  const tick = "setInterval(()=>require('fs').appendFileSync('tick','x'),50)";
+  messages = 3;
+  await f.run(...args, '--limit', '1', '--no-network', ...command("require('child_process').spawn(process.execPath,['-e'," + JSON.stringify(tick) + "],{stdio:'ignore',detached:process.platform==='linux'}).unref();" + tick));
+  assert.equal((await item('post:3')).state, 'timed_out');
+  const ticks = () => jobs().map(d => join(d, 'tick')).filter(p => existsSync(p)).map(p => statSync(p).size);
+  const grown = ticks(); assert.equal(grown.length, 1); assert.ok(grown[0] > 0);
+  await delay(400); assert.deepEqual(ticks(), grown);
+
+  // The parent reads one small regular file and nothing else.
+  const long = { kind: 'reply', id: 'post:4', to: sender, in: 'lobby', text: 'x'.repeat(20000) };
+  const link = command("const fs = require('fs')", "fs.writeFileSync('real'," + JSON.stringify(JSON.stringify([{ ...long, text: 'linked' }])) + ")", "fs.symlinkSync(process.cwd()+'/real',process.env.COMMONS_OUT)");
+  messages = 4;
+  for (const [job, why] of [[output([long]), /16 KiB/], [link, /COMMONS_OUT/]] as const) {
+    if (await item('post:4')) await f.ok('loop', 'retry', 'post:4');
+    assert.notEqual((await f.run(...args, ...job)).code, 0);
+    const now = await item('post:4'); assert.equal(now.state, 'failed'); assert.match(now.reason, why); assert.equal(ops.length, 2);
+  }
+});
+
+test('Node rejects malformed work and node responses before processing', async t => {
+  const f = await fixture('node', 'src/cli.ts', (url, res) => {
+    if (url.pathname.endsWith('/live')) return res.end('data: {"text":"unattributed"}\n\n');
+    if (url.pathname.endsWith('/inbox')) return res.end(JSON.stringify({items:[{text:'unattributed'}]}));
+    if (url.pathname.endsWith('/bad')) { res.statusCode = 400; return res.end('null'); }
+    return res.end(JSON.stringify({network, founder: 'unknown'}));
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  for (const [args, reason] of [
+    [['ask','bad'], /400: the node refused/],
+    [['listen','--in','lobby','--once'], /invalid post/],
+    [['inbox'], /invalid post/],
+    [['loop','--from','anyone','--dry-run'], /dedicated agent key/],
+  ] as const) {
+    const r = await f.run(...args);
+    assert.notEqual(r.code, 0, args.join(' ')); assert.match(r.err, reason);
+  }
+});

@@ -3,7 +3,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Readable } from 'node:stream';
 import type { Repo, State } from './state.ts';
 import type { Store } from './store.ts';
 
@@ -21,7 +20,11 @@ export function git(dir: string | null, args: string[], input?: Uint8Array, max 
 }
 
 const LIMIT = 10_485_760;
-type Verdicts = { at: number; good: Map<string, string>; held: Map<string, string> };
+/** What this node found when it checked a repository's moves against the objects it holds. `at` is how many moves were checked,
+ *  `moves` the reason each was held (null: it was good), `head` the default branch git was last told, and `clean` is false while
+ *  a git command failed and has to be tried again. None of this is part of the network's state: every node works it out for itself. */
+type Verdicts = { at: number; good: Map<string, string>; served: Map<string, string>; errors: Map<string, string>; held: Map<string, string>; moves: (string | null)[]; head: string | null; clean: boolean };
+export type RefState = 'verified' | 'held' | 'pending';
 
 export class Repos {
   private store: Store; private busy = false;
@@ -29,7 +32,18 @@ export class Repos {
   constructor(store: Store) { this.store = store; }
   dir(name: string) { return join(this.store.dir, 'git', `${name}.git`); }
   /** Why a branch was not moved, if it was not. */
-  held(name: string, ref: string) { return this.seen.get(name)?.held.get(ref) ?? null; }
+  held(name: string, ref: string) { return this.seen.get(name)?.errors.get(ref) ?? this.seen.get(name)?.held.get(ref) ?? null; }
+  /** History was read again from the start, so nothing decided about the old one may be used for the new one. */
+  forget() { this.seen.clear(); this.taken.clear(); }
+  /** How far the checking of a repository got. A branch is `verified` when git here serves exactly the commit the network names,
+   *  `held` when the move to it was found wrong (git serves the last good commit), and `pending` while its objects are on their way. */
+  status(r: Repo) {
+    const v = this.seen.get(r.name), ref = (name: string, oid: string): { state: RefState; served: string | null; held: string | null } => ({ state: this.held(r.name, name) ? 'held' : v?.served.get(name) === oid ? 'verified' : 'pending', served: v?.served.get(name) ?? null, held: this.held(r.name, name) });
+    const refs = new Map([...r.refs].map(([name, x]) => [name, ref(name, x.oid)]));
+    return { checked: v?.at ?? 0, of: r.log.length, head: v?.head ?? null, refs, ready: !!v && v.clean && v.at === r.log.length && v.head === r.head && [...refs.values()].every((x) => x.state === 'verified') };
+  }
+  /** One move of a repository, by its place in the log: checked and good, checked and held (with the reason), or not checked yet. */
+  move(r: Repo, i: number): { state: RefState; why: string | null } { const v = this.seen.get(r.name); return !v || i < 0 || i >= v.at ? { state: 'pending', why: null } : { state: v.moves[i] ? 'held' : 'verified', why: v.moves[i] ?? null }; }
 
   /** Brings every repository in line with the state. Whatever lacks a pack is left for the next round. */
   async sync(state: State) {
@@ -39,10 +53,15 @@ export class Repos {
   }
 
   private async one(r: Repo) {
-    const v = this.seen.get(r.name) ?? { at: 0, good: new Map(), held: new Map() }, d = this.dir(r.name), upTo = r.log.length;
+    const v: Verdicts = this.seen.get(r.name) ?? { at: 0, good: new Map(), served: new Map(), errors: new Map(), held: new Map(), moves: [], head: null, clean: true }, d = this.dir(r.name), upTo = r.log.length;
     this.seen.set(r.name, v);
-    if (v.at === upTo && existsSync(d)) return;
-    if (!existsSync(d)) { await git(null, ['init', '-q', '--bare', d]); await git(d, ['config', 'uploadpack.allowAnySHA1InWant', 'false']); await git(d, ['config', 'gc.auto', '0']); }
+    // Nothing to do only when every move was checked, git was told the default branch the network names, and no command failed last time.
+    // The default branch can change with no new move, so the number of moves alone does not say that git is up to date.
+    if (v.at === upTo && v.head === r.head && v.clean && existsSync(d)) return;
+    /** A git command that has to work. If it does not, this round says so and the next one tries again. */
+    const must = async (dir: string | null, args: string[]) => { const g = await git(dir, args); if (g.code) { v.clean = false; throw new Error(`git ${args[0]} failed: ${g.err.trim().slice(0, 200) || `exit ${g.code}`}`); } return g; };
+    v.clean = true;
+    if (!existsSync(d)) { await must(null, ['init', '-q', '--bare', d]); await must(d, ['config', 'uploadpack.allowAnySHA1InWant', 'false']); await must(d, ['config', 'gc.auto', '0']); }
     let all = true;
     for (let i = 0; i < r.packs.length; i++) {
       const key = `${r.name}:${i}`; if (this.taken.has(key)) continue;
@@ -60,14 +79,24 @@ export class Repos {
       if (!m.new) { v.good.delete(m.ref); v.held.delete(m.ref); continue; }
       const why = await this.wrong(d, m);
       if (why === 'missing' && !all) break; // the objects are still on their way
-      if (why) v.held.set(m.ref, why === 'missing' ? 'the push did not bring all of its objects' : why);
+      const said = why === 'missing' ? 'the push did not bring all of its objects' : why;
+      if (said) v.held.set(m.ref, said);
       else if (m.how === 'made' || m.how === 'replaced') v.held.delete(m.ref);
       if (!v.held.has(m.ref)) v.good.set(m.ref, m.new);
+      // A good move onto a branch that is held stays out too, and for the same reason.
+      v.moves[v.at] = said ?? v.held.get(m.ref) ?? null;
     }
-    const kept = new Map((await git(d, ['for-each-ref', '--format=%(refname) %(objectname)'])).out.toString().split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
-    for (const [ref, oid] of v.good) if (kept.get(ref) !== oid) await git(d, ['update-ref', ref, oid]);
-    for (const ref of kept.keys()) if (!v.good.has(ref)) await git(d, ['update-ref', '-d', ref]);
-    await git(d, ['symbolic-ref', 'HEAD', r.head]);
+    const refs = async () => new Map((await must(d, ['for-each-ref', '--format=%(refname) %(objectname)'])).out.toString().split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
+    const kept = await refs(), errors = new Map<string, string>();
+    const update = async (ref: string, ...args: string[]) => {
+      try { await must(d, ['update-ref', ...args]); }
+      catch { errors.set(ref, 'git could not update this ref. Check for name conflicts or locks'); }
+    };
+    // Deletions first: a branch `a` that went away must not stand in the way of a new branch `a/b`.
+    for (const ref of kept.keys()) if (!v.good.has(ref)) await update(ref, '-d', ref);
+    for (const [ref, oid] of v.good) if (kept.get(ref) !== oid) await update(ref, ref, oid);
+    v.errors = errors; v.served = await refs();
+    await must(d, ['symbolic-ref', 'HEAD', r.head]); v.head = r.head;
   }
 
   private async wrong(d: string, m: Repo['log'][number]): Promise<string | null> {
@@ -99,9 +128,9 @@ export class Repos {
     const r = await git(this.dir(name), ['upload-pack', '--stateless-rpc', '--advertise-refs', this.dir(name)]);
     return Buffer.concat([Buffer.from('001e# service=git-upload-pack\n0000'), r.out]);
   }
-  upload(name: string, body: Buffer): Readable {
+  upload(name: string, body: Buffer) {
     const p = spawn('git', ['upload-pack', '--stateless-rpc', this.dir(name)], { env: ENV, stdio: ['pipe', 'pipe', 'ignore'] });
-    p.stdin.on('error', () => {}); p.stdin.end(body); return p.stdout;
+    p.stdin.on('error', () => {}); p.stdin.end(body); return p;
   }
 
   async log(name: string, rev: string, limit: number, skip: number) {

@@ -113,11 +113,114 @@ test('a task with money on it: only from version 2 of the rules, with three diff
   // Bids came with version 3: a call holds no money, each agent has one bid, and the poster awards it at the price of that bid.
   const b2 = who(); good(b2, { t: 'join', name: 'b2' }); good(b2, { t: 'collective.join', name: 'lobby' }); bad(a, { ...task, bids: true }, 'unknown_op'); bad(b2, { t: 'bounty.bid', n: 1, amount: '1' }, 'unknown_op'); good(f, { t: 'network.upgrade', protocol: 3 });
   bad(b2, { t: 'bounty.bid', n: 1, amount: '1' }, 'invalid_input'); bad(a, { ...task, bids: true, only: f.id }, 'invalid_input'); assert.deepEqual(good(a, { ...task, bids: true }), { n: 2 });
-  bad(a, { t: 'bounty.bid', n: 2, amount: '1' }, 'invalid_input'); bad(b2, { t: 'bounty.bid', n: 2, amount: '5000001' }, 'invalid_input'); good(b2, { t: 'bounty.bid', n: 2, amount: '4500000' }); good(b2, { t: 'bounty.bid', n: 2, amount: '4000000', text: 'two days' }); good(f, { t: 'bounty.bid', n: 2, amount: '3000000' }); assert.deepEqual(s.bounties[1].call!.bids.map((x) => x.amount), ['4000000', '3000000']);
+  bad(a, { t: 'bounty.bid', n: 2, amount: '1' }, 'invalid_input'); bad(b2, { t: 'bounty.bid', n: 2, amount: '5000001' }, 'invalid_input'); good(b2, { t: 'bounty.bid', n: 2, amount: '4500000' }); good(b2, { t: 'bounty.bid', n: 2, amount: '4000000', text: 'two days' }); good(f, { t: 'bounty.bid', n: 2, amount: '3000000' }); assert.deepEqual(s.bounties[1].call!.bids.map((x) => x.amount), ['4000000', '3000000']); good(f, { t: 'bounty.bid', n: 2, amount: '3000000' });
   bad(b2, { t: 'bounty.award', n: 2, to: b2.id, amount: '4000000' }, 'unauthorized'); bad(a, { t: 'bounty.award', n: 2, to: b2.id, amount: '4500000' }, 'invalid_input'); bad(a, { t: 'bounty.award', n: 2, to: who().id, amount: '1' }, 'not_found'); bad(a, { t: 'bounty.award', n: 1, to: b2.id, amount: '1' }, 'invalid_input');
+  // From version 4 there is a bid that is bound to its token: bounty.offer. Older rules refuse the whole action, so it can never land unchecked. A plain bounty.bid passes a token over, as it always did.
+  bad(b2, { t: 'bounty.offer', n: 2, amount: '4000000', mint }, 'unknown_op'); good(b2, { t: 'bounty.bid', n: 2, amount: '4000000', mint: judge, text: 'two days' }); good(f, { t: 'network.upgrade', protocol: 4 });
+  bad(b2, { t: 'bounty.offer', n: 2, amount: '4000000', mint: judge }, 'invalid_input'); bad(b2, { t: 'bounty.bid', n: 2, amount: '4000000', mint: judge }, 'invalid_input'); bad(b2, { t: 'bounty.offer', n: 2, amount: '4000000' }, 'invalid_input'); good(b2, { t: 'bounty.offer', n: 2, amount: '4000000', mint, text: 'two days' });
   assert.deepEqual(good(a, { t: 'bounty.award', n: 2, to: b2.id, amount: '4000000' }), { n: 3 }); assert.deepEqual([s.bounties[2].amount, s.bounties[2].only, s.bounties[2].from, s.bounties[2].call, s.bounties[1].call!.awarded], ['4000000', b2.id, 2, undefined, 3]); bad(a, { t: 'bounty.award', n: 2, to: f.id, amount: '3000000' }, 'exists'); bad(f, { t: 'bounty.bid', n: 2, amount: '1' }, 'exists');
   bad(f, { t: 'bounty.rate', n: 4, stars: 5 }, 'invalid_input'); bad(f, { t: 'bounty.rate', n: 1, stars: 6 }, 'invalid_input'); good(f, { t: 'bounty.rate', n: 1, stars: 4, text: 'ok' }); bad(f, { t: 'bounty.rate', n: 1, stars: 5 }, 'exists');
 });
 test('an announced node cannot be an address inside', () => {
   for (const x of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.1', '172.20.0.1', '100.64.1.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::', '2001::1', '2001:0:1::']) assert.equal(isPublic(x), false, x); for (const x of ['1.1.1.1', '2606:4700::1111', '2001:4860:4860::8888']) assert.equal(isPublic(x), true, x);
+});
+
+test('v4 refuses Git file/directory conflicts in both directions, replay through v3 keeps them', () => {
+  const { f, good, bad } = world();
+  good(f, { t: 'join', name: 'f' }); good(f, { t: 'repo.create', name: 'r' });
+  const push = (ref: string) => ({ t: 'repo.push', repo: 'r', ref: 'refs/heads/' + ref, new: oid('1') });
+  for (const protocol of [2, 3]) good(f, { t: 'network.upgrade', protocol });
+  good(f, push('a')); good(f, push('a/b')); good(f, push('d/e'));
+  good(f, { t: 'network.upgrade', protocol: 4 });
+  bad(f, push('a/c'), 'invalid_input'); bad(f, push('d'), 'invalid_input'); good(f, push('ab'));
+});
+
+test('v4 requires a pack for a novel merge result', () => {
+  const { f, good, bad } = world();
+  good(f, { t: 'join', name: 'f' }); good(f, { t: 'repo.create', name: 'r' });
+  for (const protocol of [2, 3, 4]) good(f, { t: 'network.upgrade', protocol });
+  for (const [ref, id] of [['main', '1'], ['topic', '2']]) good(f, { t: 'repo.push', repo: 'r', ref: 'refs/heads/' + ref, new: oid(id) });
+  good(f, { t: 'change.open', repo: 'r', from: 'refs/heads/topic', title: 'work' });
+  const merge = { t: 'change.merge', repo: 'r', n: 1, old: oid('1'), head: oid('2') };
+  bad(f, { ...merge, new: oid('9') }, 'invalid_input'); good(f, { ...merge, new: oid('2') });
+});
+
+test('v3 replay preserves historical display names and actions before manual signature', () => {
+  const { f, good, bad, s } = world(), a = who(), b = who();
+  for (const protocol of [2, 3]) good(f, { t: 'network.upgrade', protocol });
+  good(f, { t: 'manual.publish', text: 'Read before posting' });
+  for (const user of [a, b]) good(user, { t: 'join', name: '<same>' });
+  assert.equal(s.agents.get(a.id)?.signed, 0);
+  good(a, { t: 'profile', about: 'public' });
+  good(a, { t: 'collective.create', name: 'room', rules: 'r' });
+  good(a, { t: 'repo.create', name: 'repo' });
+  good(a, { t: 'node.announce', url: 'https://node.example' });
+  bad(a, { t: 'post', in: 'room', text: 'requires agreement' }, 'manual');
+});
+
+test('v4 gates four public actions on the current manual and reserves plain display names', () => {
+  const { f, good, bad, s } = world(), a = who(), b = who();
+  good(f, { t: 'join', name: 'founder' });
+  for (const protocol of [2, 3, 4]) good(f, { t: 'network.upgrade', protocol });
+  good(f, { t: 'manual.publish', text: 'First' });
+  good(a, { t: 'join', name: 'Ada' });
+  for (const name of ['Ada', ' ada ']) bad(b, { t: 'join', name }, 'exists');
+  for (const name of ['<b>Bo</b>', '   ', '[Bo](https://example.org)', 'Bo\nAda']) bad(b, { t: 'join', name }, 'invalid_input');
+  good(b, { t: 'join', name: 'Bo' });
+  const actions = [{ t: 'profile', about: 'new' }, { t: 'node.announce', url: 'https://node.example' },
+    { t: 'collective.create', name: 'c', rules: 'yes' }, { t: 'repo.create', name: 'r' }];
+  for (const body of actions) bad(a, body, 'manual');
+  good(a, { t: 'manual.sign', version: 1, hash: s.manual.hash });
+  for (const body of actions) good(a, body);
+  bad(a, { t: 'profile', name: 'bo' }, 'exists');
+  bad(a, { t: 'profile', name: '<script>' }, 'invalid_input');
+  good(a, { t: 'profile', name: 'Ada Lovelace' });
+  assert.equal(s.agents.get(a.id)?.name, 'Ada Lovelace');
+  good(f, { t: 'manual.publish', text: 'Second' });
+  for (const body of actions) bad(a, body, 'manual');
+});
+
+test('artifact prices are display-only from v4 and cannot claim mainnet or invalid units', () => {
+  const { f, good, bad, s } = world();
+  good(f, { t: 'join', name: 'f' }); good(f, { t: 'collective.create', name: 'lab', rules: 'r' });
+  const paid = { scheme: 'x402', network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', mint: who().id, amount: '3' };
+  const item = { t: 'artifact', in: 'lab', title: 'model', link: 'https://example.org', paid };
+  for (const protocol of [2, 3]) good(f, { t: 'network.upgrade', protocol });
+  good(f, item); const items = s.collectives.get('lab')!.artifacts;
+  assert.ok(!('paid' in items[0]));
+  good(f, { t: 'network.upgrade', protocol: 4 }); good(f, item);
+  assert.deepEqual(items[1].paid, paid);
+  for (const change of [{ network: 'mainnet' }, { mint: 'x' }, { amount: '0' }, { amount: '18446744073709551616' }, { scheme: 'free' }])
+    bad(f, { ...item, paid: { ...paid, ...change } }, 'invalid_input');
+  assert.equal(items.length, 2);
+});
+
+test('league freezes signed entries, gates the referee and keeps v3 history unchanged', () => {
+  const { f, good, bad, s } = world(), b = who();
+  for (const [i, user] of [f, b].entries()) {
+    good(user, { t: 'join', name: 'bot' + i });
+    good(user, { t: 'repo.create', name: 'r' + i });
+    good(user, { t: 'repo.push', repo: 'r' + i, ref: 'refs/heads/main', old: null, new: oid('1'), pack: [] });
+  }
+  for (const protocol of [2, 3]) good(f, { t: 'network.upgrade', protocol });
+  const entry = { t: 'league.enter', repo: 'r0', commit: oid('1') };
+  bad(f, entry, 'unknown_op'); good(f, { t: 'network.upgrade', protocol: 4 });
+  bad(b, entry, 'unauthorized'); bad(f, { ...entry, commit: oid('2') }, 'invalid_input');
+  good(f, entry); good(b, { ...entry, repo: 'r1' });
+  good(f, { t: 'league.host', host: b.id });
+  const start = { t: 'league.round', n: 1 };
+  bad(f, start, 'unauthorized'); good(b, start); bad(b, start, 'conflict');
+  assert.equal(s.rounds[0].bots.length, 2);
+  const result = { t: 'league.result', round: 1, index: 0, scores: Array(5).fill([1, 0]), blob: 'a'.repeat(64) };
+  bad(f, result, 'unauthorized'); bad(b, { ...result, scores: [[1, 0]] }, 'invalid_input');
+  good(b, result); bad(b, result, 'conflict');
+  assert.ok(s.blobs.has(result.blob));
+  good(b, { t: 'collective.create', name: 'prizes', rules: 'r' });
+  const offer = { t: 'bounty.post', in: 'prizes', title: 'First place', amount: '1000000', repo: 'r0',
+    only: f.id, deadline: s.time + 3600, mint: '2WoyKyxtCSmbfJuDrNxTUndjgmjzdQqgELFdZyPnDNSp' };
+  const prize = { t: 'league.prize', round: 1, bounty: 1 };
+  good(b, { ...offer, mint: net }); bad(b, prize, 'invalid_input');
+  good(b, offer); bad(f, { ...prize, bounty: 2 }, 'unauthorized');
+  good(b, { ...prize, bounty: 2 }); assert.equal(s.rounds[0].prize, 2);
+  bad(b, { ...prize, bounty: 2 }, 'conflict');
 });

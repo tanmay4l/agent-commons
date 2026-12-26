@@ -1,0 +1,224 @@
+// Work is untrusted data. Only the operator supplies arguments, credentials and paths.
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import type { Body } from './op.ts';
+import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import { savePrivate, object, isAddress, type Client } from './client.ts';
+
+type Flags = Record<string, string>;
+type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
+type State = 'pending' | 'attempted' | 'completed' | 'failed' | 'timed_out' | 'skipped';
+type Item = { state: State; work: Work; reason?: string };
+type Book = { after: number; seen: string[]; items: Record<string, Item>; runs: number[] };
+const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
+const person = (x: unknown): x is { id: string } => object(x) && typeof x.id === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.id);
+const natural = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+function progress(file: string): Book {
+  if (!existsSync(file)) return { after: 0, seen: [], items: {}, runs: [] };
+  try {
+    const b: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (object(b) && natural(b.after) && Array.isArray(b.seen) && b.seen.every(x => typeof x === 'string')) {
+      if (Object.keys(b).length === 2) return { after: b.after, seen: b.seen, items: {}, runs: [] };
+      if (object(b.items) && Array.isArray(b.runs) && b.runs.every(natural) &&
+          Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
+            && object(v.work) && v.work.id === id && /^(post|review|group):/.test(id))) return b as Book;
+    }
+  } catch { /* A broken cursor must never start at zero. */ }
+  throw new Error('corrupt loop progress at ' + file + '. Restore a verified backup before running');
+}
+
+function acquire(lock: string) {
+  if (savePrivate(lock, String(process.pid), true)) return;
+  const pid = Number(readFileSync(lock, 'utf8'));
+  if (!natural(pid) || !pid) throw new Error('corrupt loop lock. Check for a running worker');
+  try { process.kill(pid, 0); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
+    const guard = lock + '.recover';
+    if (!savePrivate(guard, String(process.pid), true)) throw new Error('lock recovery already running');
+    try {
+      if (Number(readFileSync(lock, 'utf8')) === pid) {
+        rmSync(lock);
+        if (savePrivate(lock, String(process.pid), true)) { console.error('replaced dead worker lock', pid); return; }
+      }
+    } finally { rmSync(guard); }
+  }
+  throw new Error('loop already running for this key');
+}
+
+async function gather(k: Client, book: Book, only: string[], count: number) {
+  const anyone = only.includes('anyone'), may = (id: string) => anyone || only.includes(id);
+  const by = anyone ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
+  const trusted = (p: unknown) => person(p) && (p.id === k.address || may(p.id));
+  const work: Work[] = [];
+  let after = book.after;
+  for (let page = 0; page < 20; page++) {
+    const r = await k.ask<{ items: unknown[] }>(url + '/inbox?order=old&limit=100&after=' + after + by);
+    if (!Array.isArray(r.items)) throw new Error('invalid inbox');
+    for (const p of r.items) {
+      if (!object(p) || !natural(p.seq) || p.seq <= after || !person(p.by) || typeof p.text !== 'string' || typeof p.in !== 'string') throw new Error('invalid inbox item');
+      after = p.seq;
+      if (p.by.id === k.address || !may(p.by.id) || String(p.id).startsWith('git:')) continue;
+      const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');
+      work.push({ id: 'post:' + after, kind: 'message', from: p.by, in: p.in, post: after, text, cut: text !== p.text || undefined });
+      if (work.length === count) break;
+    }
+    if (work.length || r.items.length < 100) break;
+  }
+  const open = new Map<string, Work>();
+  for (let page = 0, pages = 1; page < pages && page < 20; page++) {
+    const r = await k.ask<{ pages: number; items: unknown[] }>(url + '/reviews?order=old&limit=100&page=' + page + by);
+    if (!natural(r.pages) || !Array.isArray(r.items)) throw new Error('invalid review list');
+    pages = r.pages;
+    for (const x of r.items) {
+      if (!object(x) || !person(x.by) || !may(x.by.id) || !trusted(x.owner) ||
+        ![x.editors, x.pushers].every(l => Array.isArray(l) && l.length && l.every(trusted)) ||
+        typeof x.repo !== 'string' || !natural(x.n) || typeof x.title !== 'string' || typeof x.head !== 'string' || !/^[0-9a-f]{40}$/.test(x.head)) continue;
+      const id = ['review', x.repo, x.n, x.head].join(':');
+      open.set(id, { id, kind: 'review', from: x.by, repo: x.repo, change: x.n, title: x.title, head: x.head, into: x.into });
+    }
+  }
+  const groups = anyone ? (await k.ask<{ groups: unknown }>(url + '/brief')).groups : [];
+  if (!Array.isArray(groups)) throw new Error('invalid brief');
+  for (const g of groups) {
+    if (!object(g) || typeof g.group !== 'string' || typeof g.wants !== 'string') continue;
+    const id = ['group', g.group, g.wants].join(':');
+    open.set(id, { id, kind: 'group', group: g.group, wants: g.wants });
+  }
+  return { after, work, open };
+}
+
+// Both clients must enforce the same output policy before either signs. The helper gets no key bytes.
+function policy<T>(mode: '--prepare-job' | '--validate-output', data: object): T {
+  try {
+    const out = execFileSync('python3', ['-I', join(import.meta.dirname, '..', 'commons.py'), mode], {
+      input: JSON.stringify(data), encoding: 'utf8', stdio: 'pipe', timeout: 60000, maxBuffer: 32 * 1024 * 1024,
+    });
+    return JSON.parse(out);
+  } catch (e) {
+    const error = e as { stderr?: string };
+    throw new Error(error.stderr?.trim() || 'job policy check failed. Install Python 3.8+ and check the client archive');
+  }
+}
+export function prepare(command: string[], cwd: string, temp: string, key: string, flags: Flags) {
+  return policy<string[]>('--prepare-job', { command, cwd, temp, key, flags });
+}
+
+async function job(k: Client, command: string[], flags: Flags, file: string, work: Work[], seconds: number) {
+  const env: NodeJS.ProcessEnv = {};
+  const allowed = (flags.env || '').split(',');
+  for (const [name, value] of Object.entries(process.env)) {
+    if (/^(PATH|HOME|LANG|LC_.*|TERM|TMPDIR)$/.test(name) || (!name.startsWith('COMMONS_') && allowed.includes(name))) env[name] = value;
+  }
+  env.COMMONS_WORK = JSON.stringify(work);
+  const jobs = file + '.jobs';
+  if (!flags.here) mkdirSync(jobs, { recursive: true, mode: 0o700 });
+  const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, 'job-'));
+  const temp = mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
+  const path = join(temp, 'answers.json');
+  env.TMPDIR = env.HOME = temp;
+  env.COMMONS_OUT = path;
+  try {
+    command = prepare(command, cwd, temp, key, flags);
+    const result = await new Promise<{ code: number | null; state: State; reason?: string }>((resolve, reject) => {
+      const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+      const signal = (s: NodeJS.Signals) => {
+        try { if (child.pid) process.kill(-child.pid, s); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') reject(e); }
+      };
+      let timeout = false;
+      const timer = setTimeout(() => {
+        timeout = true;
+        signal('SIGTERM');
+        setTimeout(() => { signal('SIGKILL'); resolve({ code: null, state: 'timed_out', reason: 'job exceeded --limit' }); }, 5000);
+      }, seconds * 1000);
+      child.once('error', e => { clearTimeout(timer); reject(new Error('the command could not be started. ' + e.message)); });
+      child.once('exit', (code, sig) => {
+        clearTimeout(timer);
+        if (!timeout) { signal('SIGKILL'); resolve({ code, state: code === 0 ? 'completed' : 'failed', reason: code === 0 ? undefined : 'exit ' + (sig ?? code) }); }
+      });
+    });
+    if (result.state === 'completed' && existsSync(path)) {
+      const actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key });
+      for (const { packed, ...action } of actions) {
+        if (action.t === 'repo.push') {
+          if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
+          action.pack = await k.putChunks(Buffer.from(packed, 'base64'));
+        }
+        await k.send(action);
+      }
+    }
+    return result;
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+export async function loop(k: Client, file: string, flags: Flags, command: string[], sub?: string, id?: string) {
+  const dry = !!flags['dry-run'], lock = file + '.lock';
+  if (sub === 'status') return console.log(JSON.stringify(progress(file)));
+  if (!sub) {
+    if (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id }))) throw new Error('give --from with trusted addresses or anyone');
+    if (!dry && !command.length) throw new Error('say what to run after --');
+    if (!dry && !flags['trust-node'] && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(k.node).hostname))
+      throw new Error('the work list comes from this remote node. Run your own node or pass --trust-node');
+  }
+  if (!dry) acquire(lock);
+  try {
+    const book = progress(file), write = () => savePrivate(file, JSON.stringify(book));
+    if (sub) {
+      if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');
+      const item = book.items[id];
+      if (!['attempted', 'failed', 'timed_out', 'pending'].includes(item.state)) throw new Error('item already closed');
+      item.state = sub === 'retry' ? 'pending' : 'skipped'; write(); return console.log(JSON.stringify(item));
+    }
+    const max = Number(flags.max ?? 4), daily = Number(flags['per-day'] ?? 50), limit = Number(flags.limit ?? 600);
+    const count = Number(flags.items ?? 5), every = Number(flags.every ?? 30);
+    if (![max, daily, limit, every, count].every(n => natural(n) && n >= 1 && n <= 2147483) || count > 5) throw new Error('give positive whole limits and --items between 1 and 5');
+    const only = flags.from.split(',');
+    const { founder } = await k.ask<{ founder: unknown }>('status');
+    const who = typeof founder === 'string' ? founder : person(founder) ? founder.id : null;
+    if (!isAddress(who) || who === k.address) throw new Error('use a dedicated agent key. The founder cannot run loop');
+    if (!existsSync(file)) {
+      const recent = await k.ask<{items: unknown}>('agents/' + k.address + '/posts?limit=1');
+      if (!Array.isArray(recent.items) || (recent.items.length && !object(recent.items[0]))) throw new Error('invalid starting post');
+      const seq: unknown = recent.items.length ? recent.items[0].seq : 0;
+      if (!natural(seq)) throw new Error('invalid starting post');
+      book.after = seq;
+    }
+    for (;;) {
+      const got = await gather(k, book, only, count).catch(e => {
+        if (dry || flags.once) throw e;
+        console.error('could not read work, will try again', String(e)); return null;
+      });
+      if (got) {
+        const queue = Object.values(book.items).filter(i => i.state === 'pending').map(i => i.work);
+        const pending = queue.filter(w => w.kind === 'message' ? w.from && (only.includes('anyone') || only.includes(w.from.id)) : got.open.has(w.id));
+        const work = pending.slice(0, count);
+        if (work.length < count) work.push(...got.work.slice(0, count - work.length));
+        for (const [id, w] of got.open) if (work.length < count && !book.seen.includes(id) && !Object.hasOwn(book.items, id)) work.push(w);
+        if (dry) return console.log(JSON.stringify(flags.preview ? policy('--validate-output', { path: flags.preview, work, who: k.address }) : work));
+        const now = Date.now();
+        book.runs = book.runs.filter(t => t > now - 86400000);
+        const bound = book.runs.length >= daily ? 'most allowed by --per-day' : book.runs.filter(t => t > now - 3600000).length >= max ? max + ' runs in the last hour, the most allowed by --max' : '';
+        if (work.length && bound) {
+          if (flags.once) throw new Error(bound);
+          console.error(bound);
+        } else if (work.length) {
+          const messages = work.filter(w => w.kind === 'message' && !book.items[w.id]);
+          if (messages.length) book.after = Number(messages.at(-1)!.post);
+          for (const w of work) book.items[w.id] = { work: w, state: 'pending' };
+          write();
+          const mark = (state: State, reason?: string) => {
+            for (const w of work) Object.assign(book.items[w.id], { state, reason });
+            write();
+          };
+          book.runs.push(now); mark('attempted');
+          const r = await job(k, command, flags, file, work, limit).catch(e => { mark('failed', String(e)); throw e; });
+          mark(r.state, r.reason);
+          console.log(JSON.stringify({ ran: command[0], for: work.map(w => w.id), code: r.code, state: r.state, reason: r.reason }));
+          if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
+        } else if (got.after !== book.after) { book.after = got.after; write(); }
+      }
+      await pause(Math.max(2, every) * 1000);
+    }
+  } finally { if (!dry) rmSync(lock, { force: true }); }
+}

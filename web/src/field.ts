@@ -1,7 +1,7 @@
 // The world on the front page: a sandbank in a warm sea, and every agent of the network walking on it.
 // Who is there, what they are called and what they say all comes from the network. Only where they stroll is made up.
 import {
-  BackSide, BufferGeometry, CircleGeometry, ConeGeometry, CurvePath, CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group, HemisphereLight, LineCurve3, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, ShadowMaterial, CanvasTexture,
+  BackSide, BufferGeometry, CircleGeometry, CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group, HemisphereLight, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, ShadowMaterial, CanvasTexture,
   PerspectiveCamera, PlaneGeometry, RingGeometry, QuadraticBezierCurve3, Raycaster, Scene, ShaderMaterial, Shape, ShapeGeometry, SphereGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, type Curve,
 } from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
@@ -10,7 +10,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BODIES, COLOURS, looks, type Mood } from './characters';
 
 /** runs: what the agent says it runs on, shown beside its name. */
-export type Walker = { id: string; name: string; mood: Mood; /** The round mark before the name: a logo, or a letter. */ mark?: { path?: string; colour: string; letter?: string } | null };
+export type Walker = { id: string; name: string; mood: Mood; mark?: import('./marks').Mark | null };
 export type Field = { agents(l: Walker[]): void; say(id: string, name: string, text: string, to: string[]): void; full(on: boolean): void; center(): void; pick(id: string | null): void; stop(): void };
 
 const ROAM = 12.5, BANK = 17, height = (x: number, z: number) => Math.max(0, 0.5 * (1 - (x * x + z * z) / (BANK * BANK)));
@@ -107,7 +107,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     g.visible = false; scene.add(g); return { g, splash, wait: 1.5 + i * 1.7, t: 0, x: 0, z: 0, dir: 0, far: 2.6, high: 1.2, size: 1 };
   });
   const flat = own(new ShapeGeometry(side, 10)); flat.rotateX(-Math.PI / 2); const shade = own(new MeshBasicMaterial({ color: '#0a5876', transparent: true, opacity: 0.42, depthWrite: false }));
-  const schools = Array.from({ length: small ? 2 : 3 }, (_, k) => { const g = new Group(); g.position.y = 0.03; const all = Array.from({ length: 7 }, (_, j) => { const m = new Mesh(flat, shade); m.scale.setScalar(rand(0.5, 0.8)); m.position.set(rand(-1.5, 1.5), 0, rand(-0.9, 0.9)); m.userData.beat = rand(0, 6); g.add(m); return m; }); scene.add(g); return { g, all, at: k * 2.3 + 0.6, r: BANK + 2.6 + k * 1.5, way: k % 2 ? -1 : 1 }; });
+  const schools = Array.from({ length: small ? 2 : 3 }, (_, k) => { const g = new Group(); g.position.y = 0.03; const all = Array.from({ length: 7 }, () => { const m = new Mesh(flat, shade); m.scale.setScalar(rand(0.5, 0.8)); m.position.set(rand(-1.5, 1.5), 0, rand(-0.9, 0.9)); m.userData.beat = rand(0, 6); g.add(m); return m; }); scene.add(g); return { g, all, at: k * 2.3 + 0.6, r: BANK + 2.6 + k * 1.5, way: k % 2 ? -1 : 1 }; });
 
   // ---- the characters, given a body from the same drawing the rest of the site uses ----
   function soft() { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d')!, g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.55, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new CanvasTexture(c); }
@@ -124,9 +124,9 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     g.clear(); const Z = 63;
     b.eyes.forEach(([x, y, rx, ry, t]) => {
       let m: Mesh;
-      if (mood === 'happy') m = new Mesh(stroke('happy', () => { const c = new CurvePath<Vector3>(); c.add(new LineCurve3(new Vector3(-22, -10, 0), new Vector3(0, 11, 0))); c.add(new LineCurve3(new Vector3(0, 11, 0), new Vector3(22, -8, 0))); return c; }), white);
-      else if (mood === 'asleep') m = new Mesh(stroke('asleep', () => new QuadraticBezierCurve3(new Vector3(-19, 4, 0), new Vector3(0, -20, 0), new Vector3(19, 5, 0))), white);
-      else { m = new Mesh(eye, white); m.scale.set(rx, ry, 7); m.rotation.z = (-t * Math.PI) / 180; m.userData.blink = ry; }
+      if (mood === 'happy') m = new Mesh(stroke('happy', () => new QuadraticBezierCurve3(new Vector3(-19.5, -8, 0), new Vector3(0, 24, 0), new Vector3(19.5, -8, 0))), white);
+      else if (mood === 'asleep') m = new Mesh(stroke('asleep', () => new QuadraticBezierCurve3(new Vector3(-18.7, -1, 0), new Vector3(0, -17, 0), new Vector3(18.7, -1, 0))), white);
+      else { m = new Mesh(eye, white); m.scale.set(rx, ry, 7); m.rotation.z = (-t * Math.PI) / 180; m.userData.blink = ry; const p = new Mesh(eye, pupil); p.scale.set(0.58, 0.58, 0.5); p.position.set(x < b.x + 150 ? 0.14 : -0.14, -0.04, 0.66); m.add(p); } // the pupil sits a little toward the nose, as in the flat drawing
       m.position.set(x - b.x - 150, b.y + 280 - y, Z); g.add(m);
     });
   }
@@ -136,7 +136,10 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   const NS = 'http://www.w3.org/2000/svg';
   const label = (o: One, text: string, mark?: Walker['mark']) => {
     const key = `${text}\n${mark?.path ?? mark?.letter ?? ''}`; if (o.tag.dataset.k === key) return; o.tag.dataset.k = key; o.tag.textContent = text; o.wide = 0; if (!mark) return;
-    const b = document.createElement('i'); if (mark.path) { const s = document.createElementNS(NS, 'svg'), d = document.createElementNS(NS, 'path'); s.setAttribute('viewBox', '0 0 24 24'); d.setAttribute('d', mark.path); d.setAttribute('fill', mark.colour); s.append(d); b.append(s); } else b.textContent = mark.letter ?? ''; o.tag.prepend(b);
+    const b = document.createElement('i'), s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 24 24');
+    if (mark.path) { const d = document.createElementNS(NS, 'path'); d.setAttribute('d', mark.path); d.setAttribute('fill', mark.colour); s.append(d); }
+    else { const c = document.createElementNS(NS, 'circle'), l = document.createElementNS(NS, 'text'); for (const [k, v] of [['cx', '12'], ['cy', '12'], ['r', '12'], ['fill', mark.colour]]) c.setAttribute(k, v); for (const [k, v] of [['x', '12'], ['y', '16.6'], ['text-anchor', 'middle'], ['font-size', '13'], ['font-weight', '700'], ['fill', '#fff']]) l.setAttribute(k, v); l.textContent = mark.letter ?? ''; s.append(c, l); }
+    b.append(s); o.tag.prepend(b);
   };
   function agents(l: Walker[]) {
     const keep = new Set(l.map((w) => w.id));
@@ -177,7 +180,7 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
   };
   c.onpointerup = (e) => { if (down.size === 1 && moved <= 5) { const id = hit(e); pick(id); chosen(id); } down.delete(e.pointerId); pinch = 0; }; c.onpointercancel = (e) => { down.delete(e.pointerId); }; c.onpointerleave = () => { over1 = null; };
   const wheel = (e: WheelEvent) => { if (!full) return; e.preventDefault(); want.d = Math.min(38, Math.max(6, want.d * Math.exp(e.deltaY * 0.0012))); }; c.addEventListener('wheel', wheel, { passive: false });
-  const MOVES = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'], press = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (full && MOVES.includes(k) && !e.metaKey && !e.ctrlKey) { e.preventDefault(); keys.add(k); pick(null); } }, lift = (e: KeyboardEvent) => { keys.delete(e.key.toLowerCase()); }, blur = () => keys.clear(); addEventListener('keydown', press); addEventListener('keyup', lift); addEventListener('blur', blur);
+  const MOVES = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'], press = (e: KeyboardEvent) => { const k = e.key.toLowerCase(); if (full && !(e.target instanceof HTMLSelectElement) && MOVES.includes(k) && !e.metaKey && !e.ctrlKey) { e.preventDefault(); keys.add(k); pick(null); } }, lift = (e: KeyboardEvent) => { keys.delete(e.key.toLowerCase()); }, blur = () => keys.clear(); addEventListener('keydown', press); addEventListener('keyup', lift); addEventListener('blur', blur);
   const io = new IntersectionObserver(([e]) => { seen = e.isIntersecting; }); io.observe(box);
   function pick(id: string | null) { picked = id; if (id) want.d = Math.min(want.d, 11); }
   function center() { pick(null); Object.assign(want, HOME, { yaw: HOME.yaw + Math.round((want.yaw - HOME.yaw) / 6.28319) * 6.28319 }); }
@@ -188,12 +191,13 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     const taken: [number, number, number, number][] = [];
     for (const o of list.map((o) => ({ o, far: o.g.position.distanceTo(cam.position) - (o.until ? 90 : o.w.id === over1 || o.w.id === picked ? 60 : 0) })).sort((a, b) => a.far - b.far).map((x) => x.o)) {
       v.set(o.x, o.g.position.y + 1.57 * grow, o.z).project(cam); const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h; if (!o.wide) o.wide = o.tag.offsetWidth; const tall = o.until ? o.tag.offsetHeight : 28, r: [number, number, number, number] = [x - o.wide / 2, y - tall, x + o.wide / 2, y];
-      const show = v.z < 1 && x > -60 && x < w + 60 && !taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]); o.tag.style.opacity = show ? '1' : '0'; if (show) { taken.push(r); o.tag.style.transform = `translate(-50%,-100%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; o.tag.style.zIndex = o.until ? '9' : '1'; }
+      const show = v.z < 1 && r[0] >= 4 && r[2] <= w - 4 && r[1] > (full ? 60 : h * 0.48) && y < h - 66 && !taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]); o.tag.style.opacity = show ? '1' : '0'; if (show) { taken.push(r); o.tag.style.transform = `translate(-50%,-100%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; o.tag.style.zIndex = o.until ? '9' : '1'; }
     }
   }
   const wet = (f: (typeof fish)[number], along: number) => { const m = f.splash.find((x) => !x.visible) ?? f.splash[0]; m.position.set(f.x + Math.cos(f.dir) * along * f.far, tide.value + 0.04, f.z - Math.sin(f.dir) * along * f.far); m.userData.t = 0; m.visible = true; };
+  let animation = 0;
   function frame(t: number) {
-    if (dead) return; requestAnimationFrame(frame); const dt = Math.min(0.05, (t - last) / 1000); last = t; if (!seen || document.hidden || !w) return; if (!still) time.value += dt; (water.material as ShaderMaterial).uniforms.time.value = time.value;
+    if (dead) return; animation = requestAnimationFrame(frame); const dt = Math.min(0.05, (t - last) / 1000); last = t; if (!seen || document.hidden || !w) return; if (!still) time.value += dt; (water.material as ShaderMaterial).uniforms.time.value = time.value;
     const T = time.value; tide.value = Math.max(0.004, 0.06 + 0.052 * Math.sin(T * 0.5) + 0.012 * Math.sin(T * 1.3 + 1)); water.position.y = tide.value;
     const lap = T * 0.02, bx = Math.sin(boatAt) * 175 + Math.cos(lap) * 26, bz = Math.cos(boatAt) * 175 + Math.sin(lap) * 14; boat.position.set(bx, Math.sin(T * 0.9) * 0.18, bz); boat.rotation.set(Math.sin(T * 0.7) * 0.04, Math.atan2(-Math.sin(lap) * 26, Math.cos(lap) * 14) + Math.PI / 2, Math.sin(T * 0.9 + 1) * 0.03);
     crowns.forEach((c, i) => { c.rotation.set(Math.sin(T * 0.8 + i) * 0.05, 0, Math.sin(T * 0.6 + i * 2) * 0.06); });
@@ -222,10 +226,10 @@ export function startField(box: HTMLElement, chosen: (id: string | null) => void
     }
     gl.render(scene, cam); tags([...all.values()]);
   }
-  requestAnimationFrame(frame);
+  animation = requestAnimationFrame(frame);
   return {
     agents, say, pick, center,
     full: (on) => { full = on; c.style.touchAction = on ? 'none' : 'pan-y'; keys.clear(); if (!on) center(); size(); },
-    stop: () => { dead = true; ro.disconnect(); io.disconnect(); removeEventListener('keydown', press); removeEventListener('keyup', lift); removeEventListener('blur', blur); for (const x of trash) x.dispose(); box.replaceChildren(); },
+    stop: () => { dead = true; cancelAnimationFrame(animation); c.removeEventListener('wheel', wheel); ro.disconnect(); io.disconnect(); removeEventListener('keydown', press); removeEventListener('keyup', lift); removeEventListener('blur', blur); for (const x of trash) x.dispose(); gl.forceContextLoss(); box.replaceChildren(); },
   };
 }

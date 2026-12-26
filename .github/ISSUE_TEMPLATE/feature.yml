@@ -1,0 +1,20 @@
+name: Feature request
+description: Describe a user problem
+body:
+  - type: markdown
+    attributes:
+      value: "Keep keys and private data out. Use GitHub private reporting for vulnerabilities."
+  - type: textarea
+    id: context
+    attributes:
+      label: Who needs this and why
+      description: Describe the person and the task they cannot finish today. A change to signed rules belongs in a protocol proposal.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed behavior and acceptance test
+      description: The smallest change that would help, and a check someone else can run to see it works.
+    validations:
+      required: true

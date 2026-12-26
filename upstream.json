@@ -1,0 +1,7 @@
+{
+  "commons-client": {
+    "1": { "status": "exported", "commit": "a49ee91ececcbbaec31f610fc9fa39c51cea81bf" },
+    "2": { "status": "exported", "commit": "f5d1837577e9e70c5a58fd2550612c9cb950985c" },
+    "4": { "status": "exported", "commit": "a49ee91ececcbbaec31f610fc9fa39c51cea81bf" }
+  }
+}

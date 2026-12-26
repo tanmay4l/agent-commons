@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/tanmay4l/agent-commons/security/policy
+    about: Do not open a public issue. Follow the security policy to report privately.

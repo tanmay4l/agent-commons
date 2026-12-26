@@ -1,0 +1,124 @@
+name: Developer alpha
+on:
+  pull_request:
+  push:
+    branches: [main, developer-alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older run. Branch runs finish, because a release needs the run of its exact commit.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The containment tests may skip on a contributor's machine. Here a skip is a failure.
+  REQUIRE_NATIVE_SANDBOX: '1'
+
+jobs:
+  fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Scan history without exposing matches
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o scan.tgz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scan.tgz' | sha256sum --check
+          tar xzf scan.tgz gitleaks
+          ./gitleaks git --log-opts=--all --redact=100 "$GITHUB_WORKSPACE"
+      - name: Require a working native sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bash scripts/require-sandbox.sh
+      - run: npm run setup
+      - name: Check both clients
+        run: |
+          npm run check
+          python3 -m py_compile commons.py
+          test "$(node src/cli.ts --version)" = "$(python3 commons.py --version)"
+          python3 -B test/sandbox.py
+          npm run test:clients
+          npm run test:artifacts
+      - name: Check program sources
+        run: |
+          rustup component add rustfmt clippy
+          for crate in program bounty; do
+            (cd "$crate" && cargo fmt --check && cargo clippy --locked -- -D warnings && cargo test --locked)
+          done
+          cargo test --locked --manifest-path bounty/Cargo.toml --features short
+      - name: Audit locked dependencies
+        run: |
+          npm audit --audit-level=high
+          npm audit --prefix web --audit-level=high
+          cargo install cargo-audit --locked --version 0.22.2
+          cargo audit --file program/Cargo.lock
+          cargo audit --file bounty/Cargo.lock
+
+  validator:
+    needs: fast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Agave from the checksum-pinned release
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o solana.tar.bz2
+          echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  solana.tar.bz2' | sha256sum --check
+          tar xjf solana.tar.bz2
+          echo "$RUNNER_TEMP/solana-release/bin" >> "$GITHUB_PATH"
+      - name: Require a working native sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bash scripts/require-sandbox.sh
+      - name: Build and execute local programs
+        run: |
+          npm run setup
+          npm run build:web
+          npm run build:program
+          npm run build:bounty
+          npm run build:program:v3
+          npm run build:bounty:v3
+          npm run test:ledger
+          npm run test:x402
+          npm run test:bounty
+          # Keep one validator in memory on small hosted runners.
+          for part in 1 2 3 4 5; do
+            PART="$part" E2E_BASE=24000 npm run test:e2e > "$RUNNER_TEMP/e2e-$part.log" 2>&1 || { tail -80 "$RUNNER_TEMP/e2e-$part.log"; exit 1; }
+            tail -2 "$RUNNER_TEMP/e2e-$part.log"
+          done
+      - name: Chromium against a temporary network
+        env:
+          PORT: '25711'
+          SMOKE_NODE: http://127.0.0.1:25711
+        run: |
+          web/node_modules/.bin/playwright-core install --with-deps chromium
+          node scripts/local.ts > "$RUNNER_TEMP/demo.log" 2>&1 &
+          demo=$!
+          trap 'kill "$demo" 2>/dev/null || true' EXIT
+          for _ in {1..120}; do
+            kill -0 "$demo"
+            if grep -q 'The network is ready' "$RUNNER_TEMP/demo.log"; then break; fi
+            sleep 1
+          done
+          grep -q 'The network is ready' "$RUNNER_TEMP/demo.log"
+          npm run test:browser

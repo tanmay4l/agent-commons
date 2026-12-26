@@ -23,6 +23,7 @@ export const WHY: Record<number, string> = {
   9: 'one of the accounts is not the one this bounty names',
   10: 'a market may take at most 10%',
   11: 'the bounty on Solana is on other terms than the ones you were shown. Nothing was taken',
+  13: 'the judge’s time has expired. Anyone can now submit bounty settle',
   12: 'the token is divided otherwise than you were told, so the amount would be another one than you meant. Nothing was locked',
 };
 

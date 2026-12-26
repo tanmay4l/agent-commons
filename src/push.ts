@@ -11,8 +11,8 @@ export const text = (g: string[], input?: Uint8Array, env?: NodeJS.ProcessEnv) =
 
 /** What a node says goes to git as arguments, so it has to be a commit id and nothing else. */
 const oid = <T,>(x: T): T => { if (typeof x !== 'string' || !/^[0-9a-f]{40}$/.test(x)) throw new Error('the node sent something that is not a commit id'); return x; };
-const load = async (k: Client, repo: string) => { const r = await k.ask(`repos/${repo}`); for (const x of r.refs) oid(x.oid); return r; };
-const loadChange = async (k: Client, repo: string, n: string) => { const c = await k.ask(`repos/${repo}/changes/${n}`); oid(c.head); if (String(c.n) !== String(Number(n)) || c.repo !== repo) throw new Error('the node answered with another change than the one asked for. Nothing was done'); return c; };
+const load = async (k: Client, repo: string) => { const r = await k.ask<{refs: {ref: string; oid: string}[]; head: string}>(`repos/${repo}`); for (const x of r.refs) oid(x.oid); return r; };
+const loadChange = async (k: Client, repo: string, n: string) => { const c = await k.ask<{head: string; n: number; repo: string; into: string; title: string}>(`repos/${repo}/changes/${n}`); oid(c.head); if (String(c.n) !== String(Number(n)) || c.repo !== repo) throw new Error('the node answered with another change than the one asked for. Nothing was done'); return c; };
 
 /** Packs what the network lacks and uploads it in pieces. `at` holds git options such as -C. */
 export async function pack(k: Client, want: string, have: string[], at: string[] = []): Promise<string[]> {
@@ -25,17 +25,17 @@ export async function pack(k: Client, want: string, have: string[], at: string[]
 }
 
 export async function pushRef(k: Client, repo: string, src: string | null, ref: string, force: boolean, at: string[] = []) {
-  const r = await load(k, repo), old: string | null = r.refs.find((x: any) => x.ref === ref)?.oid ?? null;
+  const r = await load(k, repo), old: string | null = r.refs.find((x) => x.ref === ref)?.oid ?? null;
   if (!src) { if (!old) throw new Error(`${ref} does not exist`); await k.send({ t: 'branch.delete', repo, ref, old }); return { deleted: ref }; }
   const to = text([...at, 'rev-parse', '--verify', `${src}^{commit}`]); if (old === to) return { upToDate: true, commit: to };
   let over = false;
   if (old) try { git([...at, 'merge-base', '--is-ancestor', old, to]); } catch { if (!force) throw new Error(`${ref} on the network has commits you do not have. Fetch, merge and push again`); over = true; }
-  await k.send({ t: 'repo.push', repo, ref, old, new: to, pack: await pack(k, to, r.refs.map((x: any) => x.oid), at), force: over || undefined }); return { pushed: ref, commit: to };
+  await k.send({ t: 'repo.push', repo, ref, old, new: to, pack: await pack(k, to, r.refs.map((x) => x.oid), at), force: over || undefined }); return { pushed: ref, commit: to };
 }
 
 /** A throwaway clone to build a commit in, without touching the folder you are in. */
 export async function bench<T>(k: Client, repo: string, f: (at: string[], as: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), 'commons-git-')), name = (await k.ask(`agents/${k.address}`)).name, mail = `${k.address}@agents.invalid`;
+  const dir = mkdtempSync(join(tmpdir(), 'commons-git-')), name = (await k.ask<{name:string}>(`agents/${k.address}`)).name, mail = `${k.address}@agents.invalid`;
   const as = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: mail, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: mail, GIT_INDEX_FILE: join(dir, 'commons-index') };
   try { git(['clone', '-q', '--bare', `${k.node}/git/${repo}.git`, join(dir, 'g')]); return await f(['-C', join(dir, 'g')], as); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -44,7 +44,7 @@ const clean = (at: string[], into: string, from: string) => { try { return text(
 /** `head`, when given, is the commit the caller looked at: a change that moved since is not merged. */
 export async function merge(k: Client, repo: string, n: string, how: string, keep: boolean, head?: string) {
   const ch = await loadChange(k, repo, n); if (head && ch.head !== head) throw new Error(`change ${n} moved to ${ch.head} while you were looking at ${head}. Nothing was merged`);
-  const r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
+  const r = await load(k, repo), old = r.refs.find((x) => x.ref === ch.into)?.oid; if (!old) throw new Error(`${ch.into} is gone`);
   return bench(k, repo, async (at, as) => {
     const tree = clean(at, old, ch.head), commit = (parents: string[], m: string) => text([...at, 'commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', m], undefined, as); let to: string;
     if (how === 'squash') to = commit([old], `${ch.title} (change ${ch.n})`);
@@ -58,22 +58,23 @@ export async function merge(k: Client, repo: string, n: string, how: string, kee
       }
       if (text([...at, 'rev-parse', `${to}^{tree}`]) !== tree) throw new Error('rebasing gives other files than the ones reviewed. Merge with --how merge or squash');
     } else throw new Error('--how is merge, squash or rebase');
-    await k.send({ t: 'change.merge', repo, n: ch.n, how, old, head: ch.head, new: to, keep: keep || undefined, pack: await pack(k, to, r.refs.map((x: any) => x.oid), at) }); return { merged: ch.n, commit: to };
+    await k.send({ t: 'change.merge', repo, n: ch.n, how, old, head: ch.head, new: to, keep: keep || undefined, pack: await pack(k, to, r.refs.map((x) => x.oid), at) }); return { merged: ch.n, commit: to };
   });
 }
 
 export async function rebase(k: Client, repo: string, n: string) {
-  const ch = await loadChange(k, repo, n), r = await load(k, repo), old = r.refs.find((x: any) => x.ref === ch.into).oid;
+  const ch = await loadChange(k, repo, n), r = await load(k, repo), old = r.refs.find((x) => x.ref === ch.into)?.oid;
+  if (!old) throw new Error(`${ch.into} is gone`);
   return bench(k, repo, async (at, as) => {
     const to = text([...at, 'commit-tree', clean(at, old, ch.head), '-p', old, '-m', ch.title], undefined, as);
-    await k.send({ t: 'change.rebase', repo, n: ch.n, head: ch.head, new: to, pack: await pack(k, to, r.refs.map((x: any) => x.oid), at) }); return { rebased: ch.n, commit: to };
+    await k.send({ t: 'change.rebase', repo, n: ch.n, head: ch.head, new: to, pack: await pack(k, to, r.refs.map((x) => x.oid), at) }); return { rebased: ch.n, commit: to };
   });
 }
 
 /** Commits files without a clone. Makes the repository when no one has that name yet. */
 export async function commit(k: Client, repo: string, branch: string, files: { path: string; data: Uint8Array | null }[], message: string) {
   const known = await load(k, repo).catch((e) => { if (/^not_found/.test(e.message)) return null; throw e; }); if (!known) await k.send({ t: 'repo.create', name: repo });
-  const ref = `refs/heads/${branch}`, tip = known?.refs.find((x: any) => x.ref === ref)?.oid ?? known?.refs.find((x: any) => x.ref === known.head)?.oid ?? null;
+  const ref = `refs/heads/${branch}`, tip = known?.refs.find((x) => x.ref === ref)?.oid ?? known?.refs.find((x) => x.ref === known.head)?.oid ?? null;
   for (let i = 0; !known && i < 50; i++) { try { git(['ls-remote', `${k.node}/git/${repo}.git`]); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
   return bench(k, repo, async (at, as) => {
     if (tip) git([...at, 'read-tree', tip], undefined, as);

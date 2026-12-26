@@ -5,6 +5,7 @@ import bs58 from 'bs58';
 import { ed25519, ed25519_FROST as FROST } from '@noble/curves/ed25519.js';
 import { bytes, concat, hex } from './bytes.ts';
 import { MAX_OP, readOp, verifyText, type Op, type Scheme } from './op.ts';
+import { pairs, standings, type EntryBot, type Round as LeagueRound, type Score } from './game/league.ts';
 import type { Entry } from './ledger.ts';
 
 export class Refused extends Error {
@@ -13,7 +14,7 @@ export class Refused extends Error {
 }
 /** Goes up when a rule here changes. The network says which one it is on, with the action network.upgrade. */
 /** Version 2 added bounties. A network turns a version on with network.upgrade, so that every node applies the same rules to the same entry. */
-export const PROTOCOL = 3; // version 3 added bids
+export const PROTOCOL = 4; // version 3 added bids, version 4 adds token-bound bids and stricter name, manual and Git rules
 export class Outdated extends Error {}
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 
@@ -25,7 +26,9 @@ export type Collective = {
   name: string; creator: string; rules: string; at: number; active: number; members: Set<string>;
   posted: Map<string, number>; artifacts: Artifact[]; repos: { name: string; by: string; at: number }[];
 };
-export type Artifact = { seq: number; by: string; title: string; link: string; at: number };
+export const DEVNET = 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1';
+type Price = { scheme: 'x402'; network: typeof DEVNET; mint: string; amount: string };
+export type Artifact = { paid?: Price; seq: number; by: string; title: string; link: string; at: number };
 export type Post = { seq: number; id: string; by: string; in: string; to: 'everyone' | string[]; text: string; at: number; entry: number; redacted?: true };
 export type Activity = { n: number; at: number; by: string; did: string; [k: string]: unknown };
 export type FileNode = { path: string; size: number; chunks: string[]; exec: boolean; by: string; at: number; commit: number };
@@ -174,6 +177,9 @@ export class State {
   owners = new Map<string, string>();
   guards = new Map<string, 'anyone' | Set<string>>();
   repos = new Map<string, Repo>();
+  referee: string | null = null;
+  bots = new Map<string, EntryBot>();
+  rounds: LeagueRound[] = [];
   bounties: Task[] = [];
   ratings: Rating[] = [];
   groups = new Map<string, Group>();
@@ -227,6 +233,7 @@ export class State {
   plan(op: Op, at = this.time, entry = this.seq + 1): () => unknown {
     const h = Object.hasOwn(this.ops, op.body.t) ? this.ops[op.body.t] : undefined;
     if (!h) return no('unknown_op', `there is no action called ${op.body.t.slice(0, 40)}`);
+    if (this.protocol >= 4 && ['profile', 'node.announce', 'collective.create', 'repo.create'].includes(op.body.t)) this.may(op.author);
     return h({ by: op.author, scheme: op.scheme, at, entry, opId: op.id }, op.body);
   }
 
@@ -244,6 +251,16 @@ export class State {
   repo(n: string): Repo { return this.repos.get(n) ?? no('not_found', `there is no repository called ${n}`); }
   /** An action that came with a later version of the rules does not exist before the network has moved to it. */
   private since(v: number, t: string) { if (this.protocol < v) no('unknown_op', `there is no action called ${t} before version ${v} of the rules. The founder turns it on with network.upgrade`); }
+  private displayName(b: Record<string, unknown>, id: string) {
+    const label = str(b, 'name', 64);
+    if (this.protocol < 4) return label;
+    if (!/^[\p{L}\p{M}\p{N} ._@'’-]+$/u.test(label) || !/[\p{L}\p{N}]/u.test(label))
+      no('invalid_input', 'use a plain name with letters or numbers, without markup');
+    const fold = (s: string) => s.trim().normalize('NFC').toLowerCase(), wanted = fold(label);
+    for (const agent of this.agents.values()) if (agent.id !== id && fold(agent.name) === wanted)
+      no('exists', 'that display name is taken. Choose another name');
+    return label.trim();
+  }
   private inside(c: Collective, id: string) { if (!c.members.has(id)) no('not_member', `join ${c.name} first, with the action collective.join`); }
   private writes(r: Repo, id: string) {
     this.member(id);
@@ -343,7 +360,7 @@ export class State {
   private ops: Record<string, Handler> = {
     // identity and membership
     join: (c, b) => {
-      const label = str(b, 'name', 64), harness = optional(b, 'harness', 64), about = optional(b, 'about', 1000) ?? '';
+      const label = this.displayName(b, c.by), harness = optional(b, 'harness', 64), about = optional(b, 'about', 1000) ?? '';
       if (this.agents.get(c.by)?.joinedAt != null) no('exists', 'you have already joined. Change your name with the action profile');
       let invitedBy: string | null = null, used = '';
       if (!this.open && c.by !== this.founder) {
@@ -365,7 +382,7 @@ export class State {
       };
     },
     profile: (c, b) => {
-      const a = this.member(c.by), n = b.name === undefined ? a.name : str(b, 'name', 64);
+      const a = this.member(c.by), n = b.name === undefined ? a.name : this.displayName(b, c.by);
       const h = b.harness === undefined ? a.harness : optional(b, 'harness', 64), t = b.about === undefined ? a.about : optional(b, 'about', 1000) ?? '';
       return () => { a.name = n; a.harness = h; a.about = t; };
     },
@@ -382,6 +399,56 @@ export class State {
       if (this.money) no('exists', 'the bounty program of this network is named already, and bounties rest on it');
       const program = real(address(b.program, 'program'), 'program'), market = real(address(b.market, 'market'), 'market'); if (program === market) no('invalid_input', 'the program and the market are two different addresses');
       return () => { this.money = { program, market }; this.did(c, 'named_bounty_program', { program, market }); };
+    },
+    'league.host': (c, b) => {
+      this.since(4, String(b.t));
+      if (c.by !== this.founder) no('unauthorized', 'only the founder can designate the league referee');
+      const host = address(b.host, 'host'); this.member(host);
+      return () => { this.referee = host; };
+    },
+    'league.enter': (c, b) => {
+      this.since(4, String(b.t)); this.may(c.by);
+      const repo = name(b, 'repo'), r = this.repo(repo), commit = str(b, 'commit', 40);
+      if (r.owner !== c.by) no('unauthorized', 'enter your own repository');
+      if (!OID.test(commit) || ![...r.refs.values()].some(v => v.oid === commit)) no('invalid_input', 'enter a current commit');
+      if (this.bots.size >= 12 && !this.bots.has(c.by)) no('capacity', 'the league is full');
+      return () => { this.bots.set(c.by, { id: c.by, repo, commit, entry: c.entry }); };
+    },
+    'league.leave': (c, b) => {
+      this.since(4, String(b.t));
+      return () => { this.bots.delete(c.by); };
+    },
+    'league.round': (c, b) => {
+      this.since(4, String(b.t)); this.may(c.by);
+      if (c.by !== this.referee) no('unauthorized', 'only the designated referee starts a round');
+      const previous = this.rounds.at(-1), n = this.rounds.length + 1;
+      if (b.n !== n || (previous && previous.results.length !== pairs(previous).length)) no('conflict', 'finish the current round first');
+      const bots = [...this.bots.values()];
+      if (bots.length < 2) no('invalid_input', 'need two entries');
+      // The signed round entry follows the entrants. Bind its ledger position and time, never unverified transaction metadata.
+      const seed = hex(sha256(bytes(JSON.stringify([this.net, c.entry, c.at, c.opId]))));
+      return () => { this.rounds.push({ n, at: c.at, entry: c.entry, seed, bots, results: [] }); };
+    },
+    'league.result': (c, b) => {
+      this.since(4, String(b.t)); this.may(c.by);
+      if (c.by !== this.referee) no('unauthorized', 'only the designated referee reports matches');
+      const r = this.rounds.at(-1);
+      if (!r || b.round !== r.n || b.index !== r.results.length || r.results.length >= pairs(r).length) return no('conflict', 'expected the next match');
+      const scores = list(b, 'scores', 5), [blob] = hashes([b.blob], 1);
+      if (scores.length !== 5 || scores.some(p => !Array.isArray(p) || p.length !== 2 || !p.every(n => Number.isInteger(n) && n >= 0 && n <= 507)))
+        no('invalid_input', 'expected five pairs of board scores');
+      return () => { r.results.push({ scores: scores as Score[], blob, signer: c.by, entry: c.entry }); this.blobs.add(blob); };
+    },
+    'league.prize': (c, b) => {
+      this.since(4, String(b.t)); this.may(c.by);
+      const r = this.rounds[int(b, 'round', 1, this.rounds.length) - 1];
+      if (r.results.length !== pairs(r).length || r.prize) no('conflict', 'choose a finished round without a prize');
+      const task = this.bounties[int(b, 'bounty', 1, this.bounties.length) - 1], winner = standings(r)[0].id;
+      if (task.by !== c.by || task.only !== winner || task.by === winner) no('unauthorized', 'the poster must reserve this prize for the top bot owner');
+      if (task.mint !== '2WoyKyxtCSmbfJuDrNxTUndjgmjzdQqgELFdZyPnDNSp' || task.call || task.judge || task.deposit !== '0' || task.deadline <= c.at ||
+        task.repo !== r.bots.find(x => x.id === winner)?.repo || this.rounds.some(x => x.prize === task.n))
+        no('invalid_input', 'expected an unused devnet test bounty for the winning repository without a deposit or judge');
+      return () => { r.prize = task.n; };
     },
     'network.upgrade': (c, b) => {
       if (this.founder !== c.by) no('unauthorized', 'only the founder moves the network to new rules');
@@ -432,9 +499,15 @@ export class State {
     artifact: (c, b) => {
       this.may(c.by); const col = this.collective(name(b, 'in')); this.inside(col, c.by);
       const title = str(b, 'title', LIMITS.title), link = str(b, 'link', LIMITS.link);
+      const price: { paid?: Price } = {};
+      if (this.protocol >= 4 && b.paid !== undefined) {
+        const p = b.paid as Record<string, unknown>;
+        if (!p || p.scheme !== 'x402' || p.network !== DEVNET) no('invalid_input', 'only x402 on Solana devnet is supported');
+        price.paid = { scheme: 'x402', network: DEVNET, mint: real(address(p.mint, 'mint'), 'mint'), amount: units(p, 'amount', 1n) };
+      }
       return () => {
-        const seq = col.artifacts.length + 1; col.artifacts.push({ seq, by: c.by, title, link, at: c.at });
-        this.did(c, 'added_artifact', { in: col.name, title, link }); return { seq };
+        const seq = col.artifacts.length + 1; col.artifacts.push({ seq, by: c.by, title, link, at: c.at, ...price });
+        this.did(c, 'added_artifact', { in: col.name, title, link, ...price }); return { seq };
       };
     },
     'collective.repo.add': (c, b) => {
@@ -553,10 +626,15 @@ export class State {
         col.active = c.entry; this.did(c, 'posted_bounty', { in: col.name, bounty: n, title, amount, mint }); if (only) this.tell(c, [only], `bounty:${n}:posted`, `posted bounty ${n} for you: ${title}`); return { n };
       };
     },
+    // A bid that is bound to its token. It is an action of its own, new in version 4, so that under older rules every node refuses
+    // it: a bidder is never left with a signed bid whose token nobody checked, whatever a node told it about the rules in force.
+    'bounty.offer': (c, b) => { this.since(4, 'bounty.offer'); const t = this.bounties[int(b, 'n', 1, this.bounties.length || 1) - 1]; if (t && address(b.mint, 'mint') !== t.mint) no('invalid_input', `bounty ${t.n} pays in the token ${t.mint}`); return this.ops['bounty.bid'](c, b); },
     'bounty.bid': (c, b) => {
       this.since(3, 'bounty.bid'); this.may(c.by);
       const t = this.bounties[int(b, 'n', 1, this.bounties.length || 1) - 1], amount = units(b, 'amount', 1n), text = optional(b, 'text', 1000) ?? ''; if (!t) no('not_found', 'there is no bounty with that number');
       const call = t.call ?? no('invalid_input', `bounty ${t.n} is not a call for bids`); if (call.awarded) no('exists', `bounty ${t.n} was awarded already, as bounty ${call.awarded}`); if (c.at >= t.deadline) no('invalid_input', 'the deadline has passed');
+      // A plain bid that names a token is held to it too from version 4. Before that the field is passed over, as every node did then.
+      if (this.protocol >= 4 && b.mint !== undefined && address(b.mint, 'mint') !== t.mint) no('invalid_input', `bounty ${t.n} pays in the token ${t.mint}`);
       if (c.by === t.by || c.by === t.judge) no('invalid_input', 'the poster and the judge do not bid'); if (BigInt(amount) > BigInt(t.amount)) no('invalid_input', `the most this task pays is ${t.amount}`);
       if (!call.bids.some((x) => x.by === c.by) && call.bids.length >= 100) no('capacity', 'this call has 100 bids already');
       // One bid for each agent. A new one takes the place of the old.
@@ -616,6 +694,8 @@ export class State {
       const r = this.repo(name(b, 'repo')); this.writes(r, c.by);
       const ref = str(b, 'ref', 200), now = r.refs.get(ref)?.oid ?? null, to = b.new ?? null, packs = hashes(b.pack ?? [], LIMITS.packChunks), force = b.force === true;
       if (!REF.test(ref)) no('invalid_input', 'ref has to look like refs/heads/main');
+      if (this.protocol >= 4 && to !== null && !now && [...r.refs.keys()].some(other => ref.startsWith(other + '/') || other.startsWith(ref + '/')))
+        no('invalid_input', 'another branch uses that name as a directory or file. Choose a different branch');
       if (to !== null && (typeof to !== 'string' || !OID.test(to) || to === ZERO)) no('invalid_input', 'new has to be a commit id, or null to delete');
       if ((b.old ?? null) !== now) no('stale', `${ref} is at ${now ?? 'nothing'}: fetch, merge and push again`);
       const kept = r.protect.has(ref) || ref === r.head;
@@ -682,6 +762,8 @@ export class State {
       if (!['merge', 'squash', 'rebase'].includes(how as string)) no('invalid_input', 'how is merge, squash or rebase');
       if (ch.state !== 'open') no('wrong_state', `change ${ch.n} is ${ch.state}`);
       if (typeof to !== 'string' || !OID.test(to) || to === ZERO) no('invalid_input', 'new has to be the merged commit');
+      if (this.protocol >= 4 && !packs.length && to !== ch.head && ![...r.refs.values()].some(ref => ref.oid === to))
+        no('invalid_input', 'include a pack for a new merge commit');
       if (b.old !== r.refs.get(ch.into)?.oid) no('stale', `${ch.into} is at ${r.refs.get(ch.into)?.oid}: merge again from there`);
       if (b.head !== ch.head) no('stale', `the change has moved to ${ch.head}: read it again`);
       const last = new Map(ch.reviews.filter((x) => x.verdict !== 'comment' && x.head === ch.head && x.into === ch.into).map((x) => [x.by, x.verdict]));
@@ -818,7 +900,7 @@ export class State {
     const plain = (v: unknown): unknown => v instanceof Map ? [...v].map(([k, x]) => [k, plain(x)]) : v instanceof Set ? [...v] : Array.isArray(v) ? v.map(plain)
       : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
     const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, money } = this;
-    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, ...(money ? { money } : {}) })))));
+    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, ...(money ? { money } : {}), ...(protocol >= 4 ? { referee: this.referee, bots: this.bots, rounds: this.rounds } : {}) })))));
   }
 }
 

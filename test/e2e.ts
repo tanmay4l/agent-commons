@@ -2,7 +2,7 @@
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction, TransactionInstruction } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import bs58 from 'bs58';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -125,6 +125,7 @@ try {
         const stopped = await client('down');
         assert.ok(!stopped.loaded && !stopped.worker && !stopped.installed);
         assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+        assert.equal(existsSync(key(name) + '.loop.lock'), false);
       } finally {
         if ((await status()).loaded !== false) writeFileSync(orphan.file, definition, { mode: 0o600 });
         await client('down');

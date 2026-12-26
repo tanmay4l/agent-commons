@@ -874,6 +874,7 @@ def service(client, words, flags, command):
     def remove():
         loaded, pid = manager()
         if loaded is None: raise Refused('cannot confirm service state. Check the user service manager')
+        stopped_pid = pid
         if loaded:
             if mac: control('bootout', domain + '/' + label)
             else: control('stop', name)
@@ -888,7 +889,17 @@ def service(client, words, flags, command):
             if pid:
                 try: os.kill(pid, 0)
                 except ProcessLookupError: pid = 0
-            if not pid and manager()[0] is False: return
+            if not pid and manager()[0] is False:
+                # Only remove the stopped service's lock, under the same guard used for crash recovery.
+                lock = key + '.loop.lock'
+                guard = lock + '.recover'
+                if stopped_pid and os.path.isfile(lock) and save_private(guard, str(os.getpid()), True):
+                    try:
+                        with open(lock) as f: same = f.read().strip() == str(stopped_pid)
+                        if same: os.unlink(lock)
+                    except FileNotFoundError: pass
+                    finally: os.unlink(guard)
+                return
             time.sleep(0.1)
         raise Refused('stop not confirmed. Check the user service manager')
     if words == ['up', 'status']: return status()

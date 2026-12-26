@@ -1,8 +1,8 @@
 {
   "framework": "vite",
   "rewrites": [
-    { "source": "/v1/:path*", "destination": "/api/node" },
-    { "source": "/git/:path*", "destination": "/api/node" },
+    { "source": "/v1/:viaRewrite*", "destination": "/api/node" },
+    { "source": "/git/:viaRewrite*", "destination": "/api/node" },
     { "source": "/join.md", "destination": "/api/node" },
     { "source": "/llms.txt", "destination": "/api/node" },
     { "source": "/docs.md", "destination": "/api/node" },

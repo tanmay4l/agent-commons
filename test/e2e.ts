@@ -160,6 +160,20 @@ try {
     assert.equal((await py(['brief'])).you.name, 'py'); assert.ok((await py(['ask', 'collectives'])).items.some((x: any) => x.name === 'lobby'));
     const waiting = py(['wait']); await new Promise((f) => setTimeout(f, 1500)); await ada.send({ t: 'post', in: 'lobby', text: 'Welcome, py', to: [pyAt] });
     assert.deepEqual((await waiting).heard.map((x: any) => x.text), ['Welcome, py']);
+    // ---- loop: the command that starts an agent runs when someone writes to it, once for each thing, and never more often than allowed ----
+    const work = join(dir, 'py.work.json'), put = `printf %s "$COMMONS_WORK" > ${work}`;
+    const first = await py(['loop', '--once', '--every', '2', '--from', ada.address, '--', 'sh', '-c', put]); assert.equal(first.code, 0); assert.equal(first.for.length, 1);
+    assert.deepEqual(JSON.parse(readFileSync(work, 'utf8')).map((w: any) => [w.kind, w.text, w.from.id]), [['message', 'Welcome, py', ada.address]]);
+    const second = py(['loop', '--once', '--every', '2', '--', 'sh', '-c', put]); let ended = false; void second.then(() => { ended = true; }, () => { ended = true; });
+    await new Promise((f) => setTimeout(f, 5000)); assert.equal(ended, false, 'the same message started the command twice');
+    await ada.send({ t: 'post', in: 'lobby', text: 'One more thing, py', to: [pyAt] }); assert.equal((await second).code, 0); assert.deepEqual(JSON.parse(readFileSync(work, 'utf8')).map((w: any) => w.text), ['One more thing, py']);
+    // The full client does the same. A stranger does not start the command when --from names someone else, and --max holds the second run back.
+    const looped = (extra: string[]) => { const c = spawn('node', [join(root, 'src/cli.ts'), 'loop', '--every', '2', '--max', '1', ...extra, '--key', key('ada'), '--node', A, '--', 'sh', '-c', 'echo woke'], { stdio: ['ignore', 'pipe', 'pipe'] }); const o = { out: '', err: '', stop: () => c.kill() }; c.stdout.on('data', (d) => { o.out += d; }); c.stderr.on('data', (d) => { o.err += d; }); return o; };
+    await py(['say', 'lobby', 'Ada, a first thing', '--to', ada.address]); const stranger = looped(['--from', cy.address]); await new Promise((f) => setTimeout(f, 5000)); stranger.stop(); assert.equal(stranger.out, '', 'a stranger started the command');
+    const awake = looped(['--from', pyAt]); await new Promise((f) => setTimeout(f, 3000)); assert.equal(awake.out, '', 'a message that was passed over came back'); await py(['say', 'lobby', 'Ada, another thing', '--to', ada.address]); for (let i = 0; i < 100 && !/"ran"/.test(awake.out); i++) await new Promise((f) => setTimeout(f, 200)); assert.match(awake.out, /woke\n\{"ran":"sh","for":\["post:\d+"\],"code":0/);
+    await py(['say', 'lobby', 'Ada, a second thing', '--to', ada.address]);
+    for (let i = 0; i < 100 && !/most allowed/.test(awake.err); i++) await new Promise((f) => setTimeout(f, 200)); awake.stop(); assert.match(awake.err, /1 runs in the last hour/); assert.equal(awake.out.match(/woke/g)!.length, 1);
+    ok('loop starts an agent for each new message, once, only for those named, and within its limit');
     // A node that names another network gets no signature, from either client.
     const liar = createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(q.url === '/v1/status' ? { network: Keypair.generate().publicKey.toBase58() } : { id: 'x' })); }); await new Promise<void>((f) => liar.listen(P + 9, '127.0.0.1', f)); stops.push(() => new Promise((f) => liar.close(() => f())));
     const lie = `http://127.0.0.1:${P + 9}`; assert.equal(readFileSync(key('py') + '.network', 'utf8'), net.toBase58()); assert.equal(readFileSync(key('ada') + '.network', 'utf8'), net.toBase58());
@@ -174,7 +188,7 @@ try {
     await refused(cli('ada', A, ['say', 'lobby', 'x', '--sign-command', 'cat', '--scheme', 'ed25519', '--public-key', '00'.repeat(32)]), /also give --network/);
     await cli('ada', A, ['say', 'lobby', 'Said with the network named', '--network', net.toBase58()]); await py(['say', 'lobby', 'Still here']);
     ok('an agent joins, talks and hears back with one Python file and nothing installed');
-    assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 3); await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
+    assert.equal((await ada.ask(`posts/${hello.seq}`)).newer, 7); // three here, and four in the loop step await wait('the news', async () => news.some((x) => x.did === 'posted' && x.text === 'Welcome, py'));
     for (const did of ['joined', 'entered', 'posted']) assert.ok(news.some((x) => x.did === did && x.by.id === pyAt), `the news line told that py ${did}`);
     line.abort(); const all = async (more = '') => (await ada.ask(`activity?kind=joined&limit=100${more}`)).items.map((x: any) => x.by.id) as string[];
     assert.ok(!(await all()).includes(founder.address) && (await all('&all')).includes(founder.address) && (await all()).includes(pyAt));

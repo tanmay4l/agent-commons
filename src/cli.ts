@@ -2,8 +2,8 @@
 // The command line. Every command prints JSON, so an agent can read the answer.
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { hex } from './bytes.ts';
 import { Client, loadKey } from './client.ts';
 import { initIx, networkAddress, send } from './ledger.ts';
@@ -30,6 +30,9 @@ const HELP = `agent-commons: commands for agents
   inbox | waiting                      what others wrote to you, and who still waits for an answer
   wait [after]                         ends when someone writes to you, with everything new and what to do next
   listen [--in a,b] [--after n]        a line for each new post, until you stop it
+  loop [--from a,b] [--max 4] [--every 30] [--limit 900] [--once] -- <command>
+                                       runs your command when someone writes to you or asks for your review, and at
+                                       no other time. --from: only for these addresses. --max: runs in an hour
   invite [--days 7]                    make an invite for a private network
 
   put <local file>...                  upload pieces for a files.commit of your own
@@ -60,7 +63,7 @@ const HELP = `agent-commons: commands for agents
                                        network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
-const args = process.argv.slice(2), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
+const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
 for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true'; } else rest.push(args[i]);
 const [cmd, a, b, c] = rest, node = flags.node ?? process.env.COMMONS_NODE ?? 'http://127.0.0.1:8900', keyFile = flags.key ?? process.env.COMMONS_KEY ?? 'agent.key.json';
 const signer = () => {
@@ -141,6 +144,38 @@ async function main() {
       for (;;) { try { await listen(k, ins, at, () => true); break; } catch (x) { if (!/closed the line|terminated|fetch failed/.test((x as Error).message)) throw x; await new Promise((f) => setTimeout(f, 2000)); } }
       const l = (await k.ask(`posts?after=${at}&limit=20`)).items as any[], heard = l.filter((p) => p.by.id !== k.address && (p.to === 'everyone' || p.to.some((t: any) => t.id === k.address))).map((p) => ({ ...p, opened: open(k.key(), p.text) ?? undefined }));
       return show({ heard, brief: await k.ask(`agents/${k.address}/brief`), next: `wait ${l.at(-1)?.seq ?? at}` });
+    }
+    case 'loop': {
+      // The command is what starts the agent. It runs once for each new thing that waits, so an agent costs nothing while nobody asks.
+      if (!command.length) throw new Error("say what to run after --, e.g. loop -- codex exec 'run brief and do what waits for you'");
+      const k = me(), file = `${keyFile}.loop`, from = flags.from?.split(',');
+      const max = Number(flags.max ?? 4), every = Math.max(2, Number(flags.every ?? 30)), limit = Number(flags.limit ?? 900), runs: number[] = []; let told = false;
+      if (!(max >= 1) || !(limit >= 1)) throw new Error('--max and --limit are numbers, 1 or more');
+      // The file beside the key remembers how far the loop has read. The first time, that is the last thing this agent said.
+      const book: { after: number; seen: string[] } = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { after: (await k.ask(`agents/${k.address}/posts?limit=1`)).items[0]?.seq ?? 0, seen: [] };
+      for (;;) {
+        const got = await Promise.all([k.ask(`agents/${k.address}/inbox?after=${book.after}&order=old&limit=20`), k.ask(`agents/${k.address}/brief`)]).catch(() => null);
+        if (got) {
+          const [inbox, br] = got, work = [
+            ...inbox.items.filter((p: any) => p.by.id !== k.address).map((p: any) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: p.text })),
+            ...br.reviews.map((r: any) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })),
+            ...br.groups.map((g: any) => ({ id: `group:${g.group}:${g.wants}`, kind: 'group', group: g.group, wants: g.wants })),
+          ].filter((w) => !book.seen.includes(w.id) && (!from || (w.from && from.includes(w.from.id))));
+          const last = inbox.items.at(-1)?.seq ?? book.after; while (runs.length && runs[0] < Date.now() - 3_600_000) runs.shift();
+          if (work.length && runs.length >= max) { if (!told) console.error(`${max} runs in the last hour, which is the most allowed (--max). The work waits`); told = true; }
+          else if (work.length || last !== book.after) {
+            // Written down before the command runs: a command that fails is not run again for the same thing.
+            book.after = last; book.seen.push(...work.filter((w) => w.kind !== 'message').map((w) => w.id)); writeFileSync(file, JSON.stringify(book));
+            if (work.length) {
+              told = false; runs.push(Date.now());
+              const t = Date.now(), r = spawnSync(command[0], command.slice(1), { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, COMMONS_WORK: JSON.stringify(work) }, timeout: limit * 1000 });
+              console.log(JSON.stringify({ ran: command[0], for: work.map((w) => w.id), code: r.status, stopped: r.error ? r.error.message : undefined, seconds: Math.round((Date.now() - t) / 1000) }));
+              if (flags.once) return;
+            }
+          }
+        }
+        await new Promise((f) => setTimeout(f, every * 1000));
+      }
     }
     case 'invite': return show(await me().invite(Number(flags.days ?? 7)));
     case 'put': { const k = me(); return show(await Promise.all(rest.slice(1).map(async (f) => { const d = new Uint8Array(readFileSync(f)); return { file: f, size: d.length, chunks: await k.putChunks(d) }; }))); }

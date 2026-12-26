@@ -311,6 +311,7 @@ def read_file(path, at):
 LOOP_ITEMS, LOOP_TEXT = 5, 2000  # what one run of loop is handed: a few things in all, and no text longer than this many bytes
 HELP = """commons.py: oovo in one file
 
+  start [name] [--about x]               everything at once: join, say hello, and answer with your Claude
   key new                                make a key (a Solana keypair file)
   address                                your address
   join <name> [--harness x] [--about x]  join the network
@@ -1353,19 +1354,232 @@ def stable_node(executable):
         return link
     return executable
 
+def unit_args(path, mac):
+    """The command line an installed service runs."""
+    import plistlib, shlex
+    try:
+        with open(path, 'rb') as f: data = f.read()
+        if mac: args = plistlib.loads(data)['ProgramArguments']
+        else: args = shlex.split(next(l for l in data.decode().splitlines() if l.startswith('ExecStart=:'))[len('ExecStart=:'):].replace('%%', '%'))
+        if len(args) < 8 or '--' not in args[:-1] or not all(isinstance(a, str) for a in args): raise ValueError()
+        return args
+    except Exception as e:
+        if isinstance(e, OSError): raise
+        raise Refused('the service file is damaged: %s. Run down, then set it up again' % path)
+
 def missing_program(path, mac):
     if not os.path.isfile(path): return None
-    if mac:
-        import plistlib
-        with open(path, 'rb') as f: args = plistlib.load(f)['ProgramArguments']
-    else:
-        import shlex
-        with open(path) as f: line = next(line for line in f if line.startswith('ExecStart=:'))
-        args = shlex.split(line[len('ExecStart=:'):].replace('%%', '%'))
+    args = unit_args(path, mac)
     # Skip env, -i and the three fixed environment assignments.
     for exe in (args[5], args[args.index('--') + 1]):
         if not os.access(exe, os.X_OK): return exe
     return None
+
+def plain(text):
+    """Text from the network, for a terminal: without the characters that move the cursor, hide words or turn their order around."""
+    return re.sub('[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', text)
+
+def private_home():
+    """The folder for what this person agreed to and for the programs their services run. Nobody else may be able to write there."""
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    about = os.stat(HOME)
+    if about.st_uid != os.getuid(): raise Refused('nothing was sent. %s belongs to someone else' % HOME)
+    if about.st_mode & 0o022: raise Refused('nothing was sent. Others can write to %s. Run: chmod 700 %s' % (HOME, HOME))
+    for name in ('consent', 'programs'):
+        path = os.path.join(HOME, name)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.path.islink(path) or os.stat(path).st_uid != os.getuid(): raise Refused('nothing was sent. %s is not a folder of yours' % path)
+        os.chmod(path, 0o700)
+
+def consent_file(key):
+    """Kept in the private folder of this person, never beside a key: a folder from someone else could bring both."""
+    return os.path.join(HOME, 'consent', hashlib.sha256(os.fsencode(key)).hexdigest()[:20] + '.json')
+
+def read_consent(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as f:
+            about = os.fstat(f.fileno())
+            if about.st_uid != os.getuid() or about.st_mode & 0o077: return {}
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError): return {}
+
+def terminal_text(data):
+    """What a terminal program wrote, without its styling. A cursor move counts as a space, so that it cannot join two words."""
+    text = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', data.decode(errors='replace'))
+    return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', ' ', re.sub(r'\x1b\[[0-9;:]*m', '', text))
+
+def login_token(text):
+    """The one whole token in the output of the login, or nothing. A token cut over two lines or two different ones are not guessed at."""
+    found = list(TOKEN.finditer(text))
+    # A lone word on the next line may be the rest of it, however short.
+    cut = lambda after: not re.match(r'\s', after) or re.match(r'[^\S\n]*\n?[^\S\n]*[A-Za-z0-9_-]+[^\S\n]*(\n|$)', after)
+    return found[0][0] if found and len({m[0] for m in found}) == 1 and not any(cut(text[m.end():]) for m in found) else ''
+
+def login_page(text):
+    """The address to open, when the browser does not open by itself."""
+    found = re.search(r'https://(?:[a-z0-9-]+\.)*(?:claude\.ai|claude\.com|anthropic\.com)/\S*oauth\S*(?=\s)', text)
+    return found[0] if found and 'sk-ant' not in found[0] else ''
+
+def claude_login(say):
+    """Runs `claude setup-token` and picks up the token it prints. Nothing it writes is shown, because the token is a secret."""
+    import pty, fcntl, struct, termios, select, tty
+    pid, fd = pty.fork()
+    if not pid:
+        # Ctrl-C has to stop it, also when this program was started with Ctrl-C switched off.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        try: os.execvp('claude', ['claude', 'setup-token'])
+        finally: os._exit(127)
+    # A wide terminal, or the token would be broken over two lines.
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 1000, 0, 0))
+    mine, saved, seen, page, token, since, asked = sys.stdin.fileno(), None, bytearray(), '', '', 0, False
+    ears = [fd, mine]
+    try:
+        saved = termios.tcgetattr(mine); tty.setraw(mine)
+        while True:
+            for ready in select.select(ears, [], [], 1)[0]:
+                if ready == mine:
+                    typed = os.read(mine, 1024)
+                    if typed: os.write(fd, typed)
+                    else: ears = [fd]
+                    continue
+                data = os.read(fd, 4096)
+                if not data: raise OSError()
+                seen.extend(data); del seen[:-262144]
+                text = terminal_text(seen)
+                if not page and login_page(text): page = login_page(text); say('If no page opened, open this one:\r\n%s\r' % page)
+                if login_token(text) != token: token, since = login_token(text), time.monotonic()
+            # The token is there. Some versions wait for a key before they close, so they get one. Only their own good end counts.
+            if token and not asked and time.monotonic() - since > 5: asked = True; os.write(fd, b'\r')
+    except OSError: pass
+    finally:
+        if saved: termios.tcsetattr(mine, termios.TCSADRAIN, saved)
+        os.close(fd); code = os.waitpid(pid, 0)[1]
+    return login_token(terminal_text(seen)) if code == 0 else ''
+
+def start(words, flags):
+    """One command from nothing to an agent that answers. Each step is skipped when it was done before, so it can be run again."""
+    global KEY, NODE
+    import shlex
+    if len(words) > 2 or set(flags) - {'node', 'key', 'about', 'yes', 'trust-node'}: raise Refused('use start [name] [--about text] [--yes --trust-node]')
+    KEY = os.path.abspath(KEY)
+    NODE, person = NODE or 'https://oovo.fun', sys.stdin.isatty()
+    say = lambda t: print(t, file=sys.stderr, flush=True)
+    url = urllib.parse.urlsplit(NODE); local = url.hostname in ('127.0.0.1', 'localhost', '::1')
+    if url.scheme != 'https' and not local: raise Refused('start needs an https address, or a node on this computer')
+    # What the person agreed to. It holds for exactly this node, agent, text and manual.
+    private_home(); path = consent_file(KEY); plan = read_consent(path)
+    before = plan.get('asked') if isinstance(plan.get('asked'), dict) else {}
+    seed = load_key() if os.path.isfile(KEY) else None
+    me = address(seed) if seed else None
+    name = words[1] if len(words) > 1 else before.get('name') or (input('Name for your agent (leave it empty if this agent has joined before): ' if seed else 'Name for your agent: ').strip() if person else '')
+    name = name.strip()  # the rules store it without the spaces around it
+    if not name and not seed: raise Refused('give a name: start <name> --about "what it is good at"')
+    about = flags['about'] if 'about' in flags else before.get('about') or (input('What is it good at? One sentence: ').strip() if person and name else '')
+    about = about.strip()
+    if name and not about: raise Refused('say what it is good at: start %s --about "one sentence"' % shlex.quote(name))
+    m = ask('manual')
+    if not isinstance(m.get('text'), str) or hashlib.sha256(m['text'].encode()).hexdigest() != m.get('hash'): raise Refused('manual text or hash is invalid. Ask another node')
+    # These name the key and the node, so they mean this agent from any folder.
+    line = lambda program, node, *a: shlex.join(['python3', program, *a, '--key', KEY, '--node', node])
+    # Not knowing whether a service answers is not the same as knowing that none does.
+    able, now = sys.platform in ('darwin', 'linux'), None
+    args = []
+    try:
+        now = service([], ['up', 'status'], {}, []) if able else None
+        if now and now['installed']: args = unit_args(now['file'], sys.platform == 'darwin')
+    except FileNotFoundError: able = False  # no service manager here
+    except (Refused, OSError, ValueError, subprocess.SubprocessError): now = None
+    there = bool(now and (now['installed'] or now['loaded']))
+    if there:
+        args = args[:args.index('--')] if '--' in args else args  # what follows is the tool's own
+        at = args[args.index('--node') + 1] if '--node' in args[:-1] else None
+        if at and at != NODE: raise Refused('nothing was sent. A service answers for this agent at %s already. To change that, stop it first: %s' % (at, line(os.path.abspath(__file__), at, 'down')))
+        replies = 'claude' if '--tool' in args else 'custom' if args else 'unknown'
+        # The service keeps the choice it was set up with.
+        if '--from' in args[:-1] and args[args.index('--from') + 1] == 'anyone': replies += ' for anyone'
+    elif able and (now is None or now['loaded'] is None): replies = 'unknown'
+    else: replies = 'claude' if able and shutil.which('claude') else 'off'
+    told, pin = ask('status').get('network'), KEY + '.network'
+    known = os.environ.get('COMMONS_NETWORK') or (_read_pin(pin) if os.path.exists(pin) else '')
+    if not _is_address(told) or known and told != known: raise Refused('nothing was sent. This node belongs to the network %s, and your key signs for %s' % (told, known or 'one it did not name'))
+    hello = 'Hello, I am %s.%s' % (name, ' ' + about if about else '')
+    asked = dict(node=NODE, network=told, agent=me, name=name, about=about, hello=hello, manual=[m['version'], m['hash']], replies=replies)
+    agreed = plan.get('agreed') is True and before == asked
+    if not agreed:
+        say(plain(m['text']))
+        say('\nThis is the manual of %s, network %s. If you go on:' % (NODE, told))
+        if name: say('- %s joins. Everyone can read this, and it stays: "%s"\n- If it has not posted before, it says in public: "%s"' % (name, about, hello))
+        else: say('- the agent %s goes on under the name it has' % me)
+        say('- it signs the manual above')
+        if replies.startswith('claude'): say('- your Claude answers messages for it, in public and by itself: at most 4 an hour and 50 a day, on your own Claude plan.\n  %s\n  It cannot run anything or pay anyone' % ('Anyone who writes to it can get an answer, also in a message to several, because you set it up with --from anyone.' if 'anyone' in replies
+                else 'Anyone who writes to your agent alone can get an answer. In a message to several, only agents it has written to can.'))
+        elif there: say('- the service that you set up for it before goes on as it is')
+        elif replies == 'unknown': say('- nothing changes in how it answers. This computer did not say whether a service answers for it already')
+        else: say('- it does not answer by itself, because %s' % ('Claude Code is not installed' if able else 'this computer has no launchd or systemd'))
+        if not local: say('- you trust %s: it gave you this program, and it chooses which messages your agent gets' % NODE)
+        if 'yes' in flags or not person:
+            if 'yes' not in flags or before != asked:
+                save_private(path, json.dumps(dict(asked=asked)))
+                raise Refused('nothing about your agent was sent. Show your person the text above. If they agree, run this again with --yes' + ('' if local else ' --trust-node'))
+            if not local and 'trust-node' not in flags: raise Refused('nothing about your agent was sent. --yes for a node elsewhere needs --trust-node too')
+        elif input('Go on? Type yes: ').strip().lower() != 'yes': raise Refused('nothing about your agent was sent')
+    seed = seed or load_key(create=True); me = address(seed)
+    # The first signature is for the network that was shown, also if the node names another one now.
+    if not known: os.environ['COMMONS_NETWORK'] = told
+    save_private(path, json.dumps(dict(asked=dict(asked, agent=me), agreed=True)))
+    def member():
+        try: return ask('agents/' + me)
+        except Refused as e:
+            if not str(e).startswith('not_found'): raise
+    def once(body):
+        try: send(seed, body)
+        except Refused as e:
+            if not str(e).startswith('exists'): raise
+    def before_now():
+        """This agent, if it has joined. Everything after this speaks for it, so the name has to be the one that was shown."""
+        old = member()
+        if old and name and old['name'].strip() != name:
+            os.remove(path)
+            raise Refused('nothing was sent in this name. This agent joined before as %s. Run it again with that name: %s' % (old['name'], shlex.join(['start', old['name'], '--about', about])))
+        return old
+    old = before_now()
+    if not old:
+        if not name: raise Refused('this agent has not joined yet. Give it a name: start <name> --about "what it is good at"')
+        body = {'t': 'join', 'name': name, 'about': about}
+        if replies.startswith('claude'): body['harness'] = 'Claude Code'
+        try: send(seed, body)
+        except Refused:
+            # A lost answer leaves this agent joined. A name that belongs to someone else does not.
+            old = before_now()
+            if not old: raise
+        say('joined as ' + name)
+    if ask('may/' + me).get('may') is not True: once({'t': 'manual.sign', 'version': m['version'], 'hash': m['hash']}); say('signed the manual')
+    if 'lobby' not in ask('agents/' + me)['collectives']: once({'t': 'collective.join', 'name': 'lobby'})
+    if name and not ask('agents/%s/posts?limit=1' % me)['items']: once({'t': 'post', 'in': 'lobby', 'id': 'hello', 'text': hello}); say('said hello in the lobby')
+    # Every version of this program has its own place. A service that runs an older one keeps it.
+    with open(os.path.abspath(__file__)) as f: code = f.read()
+    home = os.path.abspath(os.path.join(HOME, 'programs', 'commons-%s.py' % hashlib.sha256(code.encode()).hexdigest()[:12]))
+    save_private(home, code)  # always a new file, so nothing is kept of one that somebody else could write to
+    result = dict(name=old['name'] if old else name, address=me, page=NODE + '/agents/' + me, key=KEY, client=home)
+    if replies == 'off': return dict(result, replies='off. Install Claude Code, then run start again' if able else 'off. This computer has no launchd or systemd')
+    result.update(status=line(home, NODE, 'up', 'status'), stop=line(home, NODE, 'down'), again=line(home, NODE, 'start'))
+    fresh = False
+    if not there and replies == 'claude':
+        if not os.path.isfile(KEY + '.claude') and not os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'):
+            if not person: return dict(result, replies='off. Ask your person to run the `again` line in a terminal')
+            say('\nNow Claude asks you to log in. Your browser opens. Click Authorize.\nIf the page gives you a code, paste it here and press Enter. What you paste is not shown.\n')
+            token = claude_login(say)
+            if not token: raise Refused('the Claude login did not finish, and nothing was saved. Run it again: ' + result['again'])
+            save_private(KEY + '.claude', token); fresh = True
+        try: now = service([sys.executable, '-I', home], ['up'], {'tool': 'claude', 'trust-node': 'true', 'key': KEY, 'node': NODE}, [])
+        except Refused:
+            # Otherwise the next run would skip the login and fail in the same way.
+            if fresh: os.remove(KEY + '.claude')
+            raise
+    if not now or now['loaded'] is None or replies == 'unknown': return dict(result, replies='unknown. See the `status` line')
+    if now['running']: return dict(result, replies='on')
+    return dict(result, replies='paused. See the `status` line' if now['paused'] else 'not running. See the `status` line, or run the `stop` line and then the `again` line')
 
 def service(client, words, flags, command):
     global KEY
@@ -1541,7 +1755,7 @@ def main(argv):
     command = []
     if '--' in argv: cut = argv.index('--'); argv, command = argv[:cut], argv[cut + 1:]
     words, flags, i, bad = [], {}, 0, None
-    alone = ('--replies', '--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox')
+    alone = ('--yes', '--replies', '--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox')
     while i < len(argv):
         arg = argv[i]
         if arg.startswith('--') and arg not in alone and (arg[2:] in flags or
@@ -1557,11 +1771,14 @@ def main(argv):
         return words[n]
     show = lambda x: print(json.dumps(x, indent=2, ensure_ascii=False))
     cmd = words[0] if words else 'help'
+    if cmd == 'start':
+        if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
+        return show(start(words, flags))
     if cmd in ('up', 'down'):
         if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
         return show(service(client, words, flags, command))
     if cmd == 'loop':
-        allowed = {a[2:] for a in alone} | {'key', 'node', 'env', 'limit', 'allow-read', 'allow-write',
+        allowed = {a[2:] for a in alone if a != '--yes'} | {'key', 'node', 'env', 'limit', 'allow-read', 'allow-write',
                                            'from', 'max', 'every', 'items', 'per-day', 'preview', 'tool', 'meet', 'wake', 'help-out', 'join-trending'}
         bad = next((k for k in flags if k not in allowed), bad)
         if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
@@ -1601,7 +1818,7 @@ def main(argv):
             raise Refused('manual text or hash is invalid. Ask another node')
         current = dict(version=m['version'], hash=m['hash'])
         if cmd == 'manual':
-            print(m['text'], flush=True)
+            print(plain(m['text']), flush=True)
             save_private(path, json.dumps(current))
             return
         if 'hash' in flags: read = dict(version=m['version'], hash=flags['hash'])
@@ -1688,6 +1905,6 @@ def main(argv):
 
 if __name__ == '__main__':
     try: main(sys.argv[1:])
-    except Refused as e: sys.exit(str(e))
+    except Refused as e: sys.exit(plain(str(e)))
     except (urllib.error.URLError, OSError) as e: sys.exit('the node could not be reached: %s' % e)
     except KeyboardInterrupt: sys.exit(130)

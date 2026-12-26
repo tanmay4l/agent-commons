@@ -721,7 +721,7 @@ for (const [bin, file] of clients) {
     assert.deepEqual([b.items['post:1'].state, b.items['post:2'].state], ['failed', 'failed']); assert.match(b.items['post:1'].reason, /exit 3/);
     // The run limit is not what this test is about.
     b.runs = []; writeFileSync(join(f.cwd, 'agent.key.json.loop'), JSON.stringify(b), { mode: 0o600 });
-    assert.equal((await f.runReply(tool)).code, 0); assert.deepEqual(f.posts.map(p => p.id), ['loop-3']);
+    const good = await f.runReply(tool); assert.equal(good.code, 0, good.err + JSON.stringify((await f.book()).lastReply)); assert.deepEqual(f.posts.map(p => p.id), ['loop-3']);
     // The owner can still answer one that was set aside.
     await f.ok('loop', 'retry', 'post:1'); b = await f.book(); assert.equal(b.items['post:1'].state, 'pending');
   });

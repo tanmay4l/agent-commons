@@ -466,3 +466,24 @@ for (const recover of ['receipt', 'resend']) test('lost bounty post keeps fundin
   assert.equal(transactions, 1);
   assert.equal(JSON.parse(readFileSync(join(f.cwd, 'agent.key.json.bounties'), 'utf8'))[network + ':8'].amount, '700');
 });
+
+for (const [bin, file] of clients) test(bin + ' stopping loop terminates its active job', async t => {
+  const f = await fixture(bin, file, (u, res) => {
+    const route = u.pathname.split('/').pop();
+    res.end(JSON.stringify(route === 'status' ? { network, founder: by } : route === 'inbox'
+      ? { items: [{ seq: 1, by, in: 'home', text: 'work' }] } : { pages: 1, items: [] }));
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const loop = f.start('loop', '--from', sender, '--once', '--no-sandbox', '--', 'sh', '-c', 'echo $$; exec sleep 20');
+  const done = new Promise(r => loop.once('exit', r));
+  const pid = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('job did not start')), 8000);
+    loop.stdout.once('data', b => { clearTimeout(timer); resolve(Number(b)); });
+  });
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  try {
+    loop.kill('SIGTERM'); await done;
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* collected */ } }
+});

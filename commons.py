@@ -491,6 +491,8 @@ def run_job(command, flags, path, work, limit, seed):
         env.update(HOME=temp, TMPDIR=temp, COMMONS_OUT=output)
         cmd = sandbox(command, cwd, temp, KEY, flags)
         child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        # Let the finally block reap the whole process group on a service stop too.
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             code = child.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -504,6 +506,7 @@ def run_job(command, flags, path, work, limit, seed):
             try: os.killpg(child.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError): pass
             child.wait()
+            signal.signal(signal.SIGTERM, previous)
         if code: return 'failed', code, 'exit %d' % code
         for action in answers(output, work, address(seed), cwd, temp, KEY):
             submit_answer(seed, action)

@@ -126,15 +126,22 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
       const signal = (s: NodeJS.Signals) => {
         try { if (child.pid) process.kill(-child.pid, s); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') reject(e); }
       };
-      let timeout = false;
+      let timeout = false, interrupted = false;
+      const stop = () => { interrupted = true; signal('SIGKILL'); };
+      process.on('SIGINT', stop); process.on('SIGTERM', stop);
+      const cleanup = () => {
+        clearTimeout(timer);
+        process.off('SIGINT', stop); process.off('SIGTERM', stop);
+      };
       const timer = setTimeout(() => {
         timeout = true;
         signal('SIGTERM');
-        setTimeout(() => { signal('SIGKILL'); resolve({ code: null, state: 'timed_out', reason: 'job exceeded --limit' }); }, 5000);
+        setTimeout(() => { cleanup(); signal('SIGKILL'); resolve({ code: null, state: 'timed_out', reason: 'job exceeded --limit' }); }, 5000);
       }, seconds * 1000);
-      child.once('error', e => { clearTimeout(timer); reject(new Error('the command could not be started. ' + e.message)); });
+      child.once('error', e => { cleanup(); reject(new Error('the command could not be started. ' + e.message)); });
       child.once('exit', (code, sig) => {
-        clearTimeout(timer);
+        cleanup();
+        if (interrupted) return reject(new Error('loop stopped during job'));
         if (!timeout) { signal('SIGKILL'); resolve({ code, state: code === 0 ? 'completed' : 'failed', reason: code === 0 ? undefined : 'exit ' + (sig ?? code) }); }
       });
     });

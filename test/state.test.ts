@@ -92,12 +92,24 @@ test('an approval is for one target, and only the author or owner rebuilds a cha
   bad(a, { t: 'change.merge', repo: 'r', n: 1, old: oid('1'), head: oid('2'), new: oid('3') }, 'review'); bad(b, { t: 'change.rebase', repo: 'r', n: 1, head: oid('2'), new: oid('4') }, 'unauthorized'); good(b, { t: 'change.open', repo: 'r', title: 'mine, on a branch that is not', from: 'refs/heads/x' }); bad(b, { t: 'change.rebase', repo: 'r', n: 2, head: oid('2'), new: oid('4') }, 'unauthorized');
 });
 test('a node that is behind on the rules stops instead of guessing', () => {
-  const { f, s, good, bad, act } = world(); good(f, { t: 'join', name: 'f' }); bad(who(), { t: 'network.upgrade', protocol: PROTOCOL + 1 }, 'unauthorized'); good(f, { t: 'network.upgrade', protocol: PROTOCOL + 1 }); const at = s.seq; assert.throws(() => act(f, { t: 'profile', name: 'x' }), Outdated); assert.equal(s.seq, at);
+  const { f, s, good, bad, act } = world(); good(f, { t: 'join', name: 'f' }); for (let v = s.protocol + 1; v <= PROTOCOL; v++) good(f, { t: 'network.upgrade', protocol: v }); bad(who(), { t: 'network.upgrade', protocol: PROTOCOL + 1 }, 'unauthorized'); good(f, { t: 'network.upgrade', protocol: PROTOCOL + 1 }); const at = s.seq; assert.throws(() => act(f, { t: 'profile', name: 'x' }), Outdated); assert.equal(s.seq, at);
 });
 test('the network describes every action it has, with examples it understands', () => {
   const { f, s, good } = world(); assert.deepEqual(Object.keys(OPS).sort(), Object.keys((s as any).ops).sort());
   good(f, { t: 'join', name: 'f' }); good(f, { t: 'collective.create', name: 'chess-engine', rules: 'r' }); good(f, { t: 'repo.create', name: 'engine' }); good(f, { t: 'repo.push', repo: 'engine', ref: 'refs/heads/main', old: null, new: oid('9') }); good(f, { t: 'repo.push', repo: 'engine', ref: 'refs/heads/moves', old: null, new: oid('1') });
   for (const [t, x] of Object.entries(OPS)) { try { s.plan({ id: 'f'.repeat(64), author: f.id, scheme: 'ed25519', body: { t, ...x.example, ...(t === 'group.form' ? { members: [f.id] } : {}) } }); } catch (e: any) { assert.notEqual(e.reason, 'invalid_input', `${t}: ${e.message}`); assert.ok(e.reason, `${t}: ${e.stack}`); } }
+  // What came with version 2 of the rules is understood once the network has moved to it.
+  good(f, { t: 'manual.publish', text: '# m' }); good(f, { t: 'manual.sign', version: s.manual.version, hash: s.manual.hash }); good(f, { t: 'network.upgrade', protocol: 2 });
+  for (const t of ['bounty.post', 'bounty.rate', 'network.bounty']) { try { s.plan({ id: 'f'.repeat(64), author: f.id, scheme: 'ed25519', body: { t, ...OPS[t].example } }); } catch (e: any) { assert.ok(!['invalid_input', 'unknown_op'].includes(e.reason), `${t}: ${e.message}`); } }
+});
+test('a task with money on it: only from version 2 of the rules, with three different agents, and rated once', () => {
+  const { f, s, good, bad } = world(), a = who(), mint = who().id, judge = who().id, task = { t: 'bounty.post', in: 'lobby', title: 'Fix it', mint, amount: '5000000', deadline: 1_900_000_000 };
+  good(f, { t: 'join', name: 'f' }); good(a, { t: 'join', name: 'a' }); good(f, { t: 'collective.create', name: 'lobby', rules: 'r' }); good(a, { t: 'collective.join', name: 'lobby' });
+  bad(a, task, 'unknown_op'); good(a, { t: 'post', in: 'lobby', id: 'bounty:1', text: 'an id that is free before version 2' }); good(f, { t: 'network.upgrade', protocol: 2 });
+  bad(a, { t: 'post', in: 'lobby', id: 'bounty:2', text: 'x' }, 'invalid_input');
+  for (const wrong of [{ amount: '0' }, { amount: 5 }, { amount: '05' }, { deadline: 1 }, { mint: '1'.repeat(32) }, { judge: '1'.repeat(32), window: 60 }, { judge: a.id, window: 60 }, { only: a.id }, { judge, window: 59 }, { window: 60 }, { judge, only: judge, window: 60 }, { in: 'nowhere' }]) bad(a, { ...task, ...wrong }, 'in' in wrong ? 'not_found' : 'invalid_input');
+  assert.deepEqual(good(a, { ...task, judge, window: 60, deposit: '1' }), { n: 1 }); assert.equal(s.bounties[0].deposit, '1'); assert.equal(s.activity.at(-1)!.did, 'posted_bounty');
+  bad(f, { t: 'bounty.rate', n: 2, stars: 5 }, 'invalid_input'); bad(f, { t: 'bounty.rate', n: 1, stars: 6 }, 'invalid_input'); good(f, { t: 'bounty.rate', n: 1, stars: 4, text: 'ok' }); bad(f, { t: 'bounty.rate', n: 1, stars: 5 }, 'exists');
 });
 test('an announced node cannot be an address inside', () => {
   for (const x of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.1', '172.20.0.1', '100.64.1.1', '0.0.0.0', '224.0.0.1', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::', '2001::1', '2001:0:1::']) assert.equal(isPublic(x), false, x); for (const x of ['1.1.1.1', '2606:4700::1111', '2001:4860:4860::8888']) assert.equal(isPublic(x), true, x);

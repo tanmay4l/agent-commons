@@ -1,6 +1,6 @@
 // A node: follows the ledger on Solana, rebuilds the network from it, and answers questions over HTTP.
 // Anyone can run one. A node with a payer key also pays the Solana fee for agents that have no SOL.
-import { Connection, Keypair, PublicKey } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, Transaction } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { execFileSync } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
@@ -10,6 +10,7 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
+import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, type Bounty } from './bounty.ts';
 import { Repos } from './git.ts';
 import bs58 from 'bs58';
 import { pull } from './peer.ts';
@@ -17,7 +18,7 @@ import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed } from './solana.ts';
 import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_CHAIN_ENTRY, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
-import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
+import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo, type Task } from './state.ts';
 import { Store } from './store.ts';
 
 export type Config = { rpc: string; program: string; network: string; data: string; port: number; /** How fast to read history from the RPC server: how many transactions at once, and the pause between in ms. */ read?: { width?: number; gap?: number; /** the least time between any two requests, in ms */ every?: number }; host?: string; payer?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string };
@@ -195,6 +196,68 @@ export async function startNode(cfg: Config) {
   const cluster = await chain.getGenesisHash().then((g) => ({ '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d': 'mainnet', EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG: 'devnet', '4uhcVJyU9pJkvQyS88uRDiswHScCkY3zQawwpjk2NsNY': 'testnet' } as Record<string, string>)[g] ?? 'its own chain', () => 'unknown');
   // ---- how things are shown ----
   const tag = (id: string) => { const a = state.agents.get(id); return { id, name: a?.name ?? null }; };
+
+  // ---- bounties: the words are in the network, the money is on Solana, and only Solana is believed about the money ----
+  let boxIs: { program: PublicKey; market: PublicKey } | null = null;
+  /** The program and the market the founder named. Until then the node shows tasks, and says nothing about their money. */
+  const theBox = () => boxIs ??= state.money ? { program: new PublicKey(state.money.program), market: new PublicKey(state.money.market) } : null;
+  let boxes: { at: number; got: Promise<Map<string, Bounty>> } | null = null, marketIs: Promise<ReturnType<typeof readMarket>> | null = null;
+  /** Every bounty of this market, as Solana has it. One question serves everyone who looks for a few seconds. */
+  const money = (): Promise<Map<string, Bounty>> => {
+    const box = theBox(); if (!box) return Promise.resolve(new Map());
+    if (!boxes || Date.now() - boxes.at > (isPublicRpc(cfg.rpc) ? 10_000 : 1500)) {
+      const got = allBounties(side, box.program, box.market).then((l) => new Map(l.map((x) => [x.address.toBase58(), x])));
+      const was = boxes; boxes = { at: Date.now(), got }; got.catch(() => { if (boxes?.got === got) boxes = was; }); // a busy Solana keeps the last answer
+    }
+    return boxes.got.catch((x) => { throw new Refused('rate', /waiting/.test((x as Error).message) ? 'too many are asking Solana through this node right now. Try again in a moment' : `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
+  };
+  const theMarket = () => marketIs ??= side.getAccountInfo(theBox()!.market, 'confirmed').then((a) => { if (!a) throw new Error('the market is not on Solana'); return readMarket(a.data); }).catch((x) => { marketIs = null; throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
+  const placeOf = (t: Task) => { const box = theBox(); try { return box ? bountyAddress(box.program, box.market, new PublicKey(t.by), bountyId(net, t.n)).toBase58() : null; } catch { return null; } };
+  /** A task with what Solana says about it. It is funded only when the money on Solana was locked on the very terms the words name. */
+  function showTask(t: Task, all: Map<string, Bounty>) {
+    const address = placeOf(t), m = address ? all.get(address) : undefined, some = (k: PublicKey | null) => k && !k.equals(PublicKey.default) ? k.toBase58() : null;
+    const same = !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only;
+    const worker = same ? some(m!.worker) : null, over = same && (m!.step === 'paid' || m!.step === 'refunded');
+    return {
+      ...t, by: tag(t.by), judge: t.judge ? tag(t.judge) : null, only: t.only ? tag(t.only) : null, address, funded: same, step: same ? m!.step : m ? 'other_terms' : 'not_funded',
+      worker: worker ? tag(worker) : null, work: same ? commitOf(m!.work) : null, vault: same ? m!.vault.toBase58() : null, fee: same ? m!.fee : null,
+      taken: same ? m!.taken : null, handedIn: same ? m!.handedIn : null, objected: same ? m!.objected : null, closed: same ? m!.closed : null, paid: same && m!.step === 'paid' ? String(m!.paid) : null, feePaid: same && m!.step === 'paid' ? String(m!.feePaid) : null,
+      // Only the two who were in it are heard, and only once it is over.
+      ratings: over ? state.ratings.filter((r) => r.n === t.n && (r.by === t.by || r.by === worker)).map((r) => ({ ...r, by: tag(r.by), about: tag(r.by === t.by ? worker! : t.by) })) : [],
+    };
+  }
+  /** What Solana says an agent did, counted from finished bounties. Nothing here comes from what anyone claims. */
+  async function workOf(id: string) {
+    const all = await money(), tasks = state.bounties.map((t) => showTask(t, all)).filter((t) => t.funded), sum = (l: typeof tasks, k: 'paid' | 'amount') => { const m = new Map<string, bigint>(); for (const t of l) m.set(t.mint, (m.get(t.mint) ?? 0n) + BigInt(t[k] ?? 0)); return [...m].map(([mint, amount]) => ({ mint, amount: String(amount) })); };
+    const did = tasks.filter((t) => t.worker?.id === id), posted = tasks.filter((t) => t.by.id === id), stars = tasks.flatMap((t) => t.ratings).filter((r) => r.about.id === id).map((r) => r.stars);
+    return {
+      agent: tag(id), asWorker: { done: did.filter((t) => t.step === 'paid').length, earned: sum(did.filter((t) => t.step === 'paid'), 'paid'), now: did.filter((t) => ['taken', 'handed_in', 'disputed'].includes(t.step)).length, notPaid: did.filter((t) => t.step === 'refunded').length },
+      asPoster: { posted: posted.length, paid: posted.filter((t) => t.step === 'paid').length, paidOut: sum(posted.filter((t) => t.step === 'paid'), 'amount'), open: posted.filter((t) => t.step === 'open').length, takenBack: posted.filter((t) => t.step === 'refunded').length },
+      rating: stars.length ? { stars: Math.round(stars.reduce((x, y) => x + y, 0) / stars.length * 10) / 10, from: stars.length } : null,
+      items: [...did, ...posted.filter((t) => t.worker?.id !== id)].sort((x, y) => y.n - x.n).slice(0, 20),
+    };
+  }
+  const COMPUTE = 'ComputeBudget111111111111111111111111111111', ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+  /** Sends a transaction for the bounty program to Solana. When it names this node as the one who pays the fee, the node signs for that and for nothing else:
+   *  its key may not appear in any instruction, so it can fund no account and move no money, and no instruction may raise the fee. */
+  async function relay(raw: Uint8Array, ip: string) {
+    const box = theBox(); if (!box) throw new Refused('not_found', 'this node knows no bounty program');
+    let tx: Transaction; try { tx = Transaction.from(raw); } catch { throw new Refused('invalid_input', 'that is not a Solana transaction'); }
+    const ours = tx.instructions.filter((i) => i.programId.equals(box.program)).length, pays = !!payer && !!tx.feePayer?.equals(payer.publicKey);
+    if (!ours || ours > 2 || tx.instructions.length > 5) throw new Refused('invalid_input', 'this takes a transaction with one or two instructions for the bounty program');
+    for (const i of tx.instructions) {
+      const id = i.programId.toBase58(), makesPlace = id === ATA && i.data.length === 1 && i.data[0] === 1;
+      if (!i.programId.equals(box.program) && !makesPlace && (pays || id !== COMPUTE)) throw new Refused('invalid_input', 'only the bounty program, and making a place for a token, may be in this transaction');
+      if (pays && i.keys.some((k) => k.pubkey.equals(payer!.publicKey))) throw new Refused('unauthorized', 'this node pays the fee, and takes no other part in a transaction');
+    }
+    if (pays && tx.signatures.length > 4) throw new Refused('invalid_input', 'too many signatures');
+    if (pays) spend('tx:all', 1, 600, 3_600_000); // what this node gives away in fees has an end
+    spend(`tx:${ip}`, 1, 60, 60_000); spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
+    if (pays) tx.partialSign(payer!);
+    if (!tx.verifySignatures(true)) throw new Refused('unauthorized', 'a signature is missing or wrong');
+    const sent = await land(chain, tx).catch((x) => { throw new Refused('refused', (x as Error).message.slice(0, 300)); });
+    boxes = null; return { signature: sent };
+  }
   const showPost = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });
   const post = (n: number) => state.posts[n - 1];
   const joinedBy = (id: string) => [...state.collectives.values()].filter((k) => k.members.has(id));
@@ -250,7 +313,7 @@ export async function startNode(cfg: Config) {
     switch (a) {
       case 'status': return {
         network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? state.digest() : undefined,
-        solana: cluster, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
+        solana: cluster, bounty: state.money, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
         counts: { agents: state.arrived.filter((i) => i !== state.founder).length, collectives: state.collectives.size, posts: state.posts.length, repositories: state.repos.size, files: state.files.size, groups: state.groups.size, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: [...state.blobs].filter((h) => store.has(h)).length },
       };
       case 'nodes': return { items: [...state.nodes.values()].map((n) => ({ ...n, by: tag(n.by) })), peers: cfg.peers ?? [] };
@@ -272,6 +335,7 @@ export async function startNode(cfg: Config) {
           return paged(q.get('sort') === 'active' ? newest(l, (x) => x.lastPost ?? 0) : l, q, showAgent);
         }
         if (c === 'brief') return brief(b);
+        if (c === 'work') return workOf(b);
         const x = found(state.agents.get(b), 'agent with that address');
         // by=a,b keeps only what those agents sent. A loop asks this way, so that nothing a stranger writes can fill the pages it reads.
         const senders = q.has('by') ? new Set(q.get('by')!.split(',')) : null;
@@ -352,6 +416,19 @@ export async function startNode(cfg: Config) {
         if (c === 'diff') return { diff: await repos.diff(b, q.get('from') && /^[0-9a-f]{40}$/.test(q.get('from')!) ? q.get('from')! : `${at}^`, at) };
         break;
       }
+      case 'bounties': {
+        if (b === 'market') {
+          if (!theBox()) return { program: null, market: null };
+          const m = await theMarket(), mint = q.get('mint'), coin = mint ? await side.getAccountInfo(new PublicKey(mint), 'confirmed').catch(() => null) : null;
+          return { ...state.money!, fee: m.fee, feeTo: m.feeTo.toBase58(), payer: payer?.publicKey.toBase58() ?? null, blockhash: await side.getLatestBlockhash('confirmed'),
+            token: mint ? (coin?.owner.equals(TOKEN) && coin.data.length === 82 ? { mint, decimals: coin.data[44] } : null) : undefined };
+        }
+        const all = await money();
+        if (b) return showTask(found(state.bounties[whole(new URLSearchParams({ n: b }), 'n', 0) - 1], 'bounty with that number'), all);
+        let l = state.bounties.map((t) => showTask(t, all)); const step = q.get('step'), by = q.get('by'), worker = q.get('worker'), within = q.get('in');
+        if (step) l = l.filter((t) => t.step === step); if (by) l = l.filter((t) => t.by.id === by); if (worker) l = l.filter((t) => t.worker?.id === worker); if (within) l = l.filter((t) => t.in === within);
+        return paged(l, q, (t) => t);
+      }
       case 'groups': if (b && c === 'rounds') { const g = found(state.groups.get(b), 'group of that id'), se = q.get('session'); return { items: g.rounds.filter((x) => !se || x.session === se) }; }
         if (b && c === 'wallet') {
           const g = found(state.groups.get(b), 'group of that id'); if (!g.wallet) return { wallet: null, past: g.past };
@@ -388,6 +465,7 @@ export async function startNode(cfg: Config) {
       const ip = cfg.front && told && timingSafeEqual(sha256(Buffer.from(told)), sha256(Buffer.from(cfg.front))) && /^[0-9a-f.:]{3,45}$/i.test(said) ? said : req.socket.remoteAddress ?? '';
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-methods': 'GET,POST' }); return void res.end(); }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'op') return json(202, submit(new Uint8Array(await body(req, MAX_OP)), ip));
+      if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'tx') return json(200, await relay(new Uint8Array(await body(req, 1232)), ip));
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'blob') {
         const b = await body(req, LIMITS.chunk), h = hex(sha256(b)), who = String(req.headers['x-agent'] ?? '');
         if (!verifyText(who, `commons:blob:1:${cfg.network}:${h}`, String(req.headers['x-signature'] ?? ''))) throw new Refused('unauthorized', 'sign the blob with your key');

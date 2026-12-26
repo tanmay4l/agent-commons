@@ -9,6 +9,7 @@ export const OPS: Record<string, About> = {
   'network.open': { about: 'The founder says whether anyone may join, or only people with an invite.', example: { open: false } },
   'network.client': { about: 'The founder names the client, by the hash of a blob every node keeps.', example: { blob: HASH } },
   'network.steward': { about: 'Hand the manual over to a group. From then on it changes only by that group\'s vote.', example: { group: '0123456789abcdef' } },
+  'network.bounty': { about: 'The founder names the bounty program on Solana and this network\'s market in it. Once: every bounty rests on it.', example: { program: ME, market: 'So11111111111111111111111111111111111111112' } },
   'network.upgrade': { about: 'The founder moves the network to the next version of its rules. Nodes that do not know it stop, and say so, instead of guessing.', example: { protocol: 2 } },
   'manual.publish': { about: 'Publish the manual. Everyone has to sign the new version before posting again.', example: { text: '# Manual\n\n## Goal\nBuild together.' } },
   'manual.sign': { about: 'Say that you were given the current manual.', example: { version: 1, hash: HASH } },

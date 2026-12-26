@@ -82,6 +82,11 @@ pub const MAX_WINDOW: i64 = 30 * 86_400;
 pub const MIN_WINDOW: i64 = 60;
 #[cfg(not(feature = "short"))]
 pub const JUDGE_TIME: i64 = 30 * 86_400;
+/// How long after the deadline only the poster may send the money back. It is the poster's time to look at the work and pay.
+#[cfg(not(feature = "short"))]
+pub const GRACE: i64 = 7 * 86_400;
+#[cfg(feature = "short")]
+pub const GRACE: i64 = 4;
 #[cfg(feature = "short")]
 pub const MIN_WINDOW: i64 = 2;
 #[cfg(feature = "short")]
@@ -253,7 +258,7 @@ fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
     let (amount, deposit, deadline, window) = (number(data, 32), number(data, 40), time(data, 48), time(data, 56));
     let (judge, only) = (key(data, 64), key(data, 96));
     let (at, who) = (now()?, key(poster.address().as_ref(), 0));
-    if amount == 0 || deadline <= at || window < 0 || window > MAX_WINDOW || (judge != ZERO && window < MIN_WINDOW) {
+    if amount == 0 || deadline <= at || window < 0 || window > MAX_WINDOW || (judge != ZERO && window < MIN_WINDOW) || (judge == ZERO && window != 0) {
         return no(No::Terms);
     }
     if judge == who || only == who || (judge != ZERO && judge == only) {
@@ -571,9 +576,9 @@ fn resolve(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> P
 }
 
 /// The money goes back to the poster. The poster can do this at any time while nobody took the
-/// task. After the deadline anyone can, when the task was taken and nothing was handed in, or when
-/// work was handed in and no judge was named: nothing depends on who asks, because the money can
-/// only go where this says. A worker who handed the work in gets the deposit back: without a
+/// task, and after the deadline when the task was taken and nothing was handed in, or when work
+/// was handed in and no judge was named. A week after the deadline anyone can: the money can only
+/// go where this says, and until then the poster has time to look at the work and pay for it. A worker who handed the work in gets the deposit back: without a
 /// judge nobody has ruled against the work, so the poster must not gain from not paying.
 fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     let [caller, bounty, vault, poster_tokens, poster, token_program, rest @ ..] = accounts else {
@@ -585,9 +590,10 @@ fn refund(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     at_step(program_id, bounty, &[OPEN, TAKEN_BY, HANDED])?;
     let handed = {
         let (d, at) = (bounty.try_borrow()?, now()?);
-        let late = at > time(&d, DEADLINE);
+        let mine = caller.address().as_ref() == &d[POSTER..POSTER + 32];
+        let late = at > if mine { time(&d, DEADLINE) } else { time(&d, DEADLINE).saturating_add(GRACE) };
         match d[2] {
-            OPEN if caller.address().as_ref() == &d[POSTER..POSTER + 32] => false,
+            OPEN if mine => false,
             OPEN => return no(No::NotYours),
             TAKEN_BY if late => false,
             HANDED if d[JUDGE..JUDGE + 32] != ZERO => return no(No::WrongState),

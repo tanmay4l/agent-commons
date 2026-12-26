@@ -42,7 +42,7 @@ try {
 
   // ---- terms that are not allowed ----
   const t0 = await now();
-  for (const bad of [{ amount: 0n }, { deadline: t0 - 5 }, { judge: poster.publicKey, window: 10 }, { judge: judge.publicKey, window: 1 }, { judge: judge.publicKey, window: 31 * 86400 }, { only: poster.publicKey }]) await refused(open(bad), /not allowed|three different/);
+  for (const bad of [{ amount: 0n }, { deadline: t0 - 5 }, { judge: poster.publicKey, window: 10 }, { judge: judge.publicKey, window: 1 }, { judge: judge.publicKey, window: 31 * 86400 }, { window: 10 }, { only: poster.publicKey }]) await refused(open(bad), /not allowed|three different/);
   // A vault that someone else can reach is refused: here, one that belongs to the poster and not to the bounty.
   { const id = bountyId(label, ++count), [, o] = ins.open(poster.publicKey, { id, mint, amount: 1n, deadline: t0 + 60 }); o.keys[4].pubkey = tokensOf(poster.publicKey, mint); await refused(send([o], poster), /plain token account/); }
   // The poster is part of a bounty's address: another agent cannot open one in the poster's place, under the same number.
@@ -102,7 +102,8 @@ try {
   await send(ins.take(worker.publicKey, await get(h)), worker); await refused(send(ins.refund(await get(h)), poster), /too early/);
   await send(ins.take(worker.publicKey, await get(j)), worker); await send(ins.handIn(worker.publicKey, await get(j), work), worker); await refused(send(ins.refund(await get(j)), poster), /too early/);
   await until(soon); await refused(send(ins.take(worker.publicKey, await get(i)), worker), /too late/); await refused(send(ins.handIn(worker.publicKey, await get(h), work), worker), /too late/);
-  // After the deadline anyone can send the money back: it can only go where the bounty says.
+  // For a while after the deadline only the poster can send the money back: that is the poster's time to look at the work. After it, anyone can.
+  await refused(send(ins.refund(await get(j), other.publicKey), other), /too early/); await until(soon + 4);
   for (const id of [h, j]) await send(ins.refund(await get(id), other.publicKey), other);
   await refused(send(ins.refund(await get(i), other.publicKey), other), /someone else/); await send(ins.refund(await get(i)), poster); // nobody took i, so only its poster decides
   assert.equal(await has(poster), posterHad + 1n + 1_000000n); // everything back, and the deposit of the worker who took h and did not deliver
@@ -111,7 +112,7 @@ try {
 
   // ---- the record, counted from Solana alone ----
   const all = await allBounties(c, program, market), mine = all.filter((x) => x.step === 'paid' && x.worker.equals(worker.publicKey));
-  assert.equal(all.length, count - 7); assert.equal(mine.length, 5); assert.equal(mine.reduce((s, x) => s + x.paid, 0n), 95_000000n + 9_500000n + 3n * 97_000000n);
+  assert.equal(all.length, count - 8); assert.equal(mine.length, 5); assert.equal(mine.reduce((s, x) => s + x.paid, 0n), 95_000000n + 9_500000n + 3n * 97_000000n);
   assert.equal(await has(house), 5_000000n + 500000n + 3n * 5_000000n);
   ok(`the record: ${all.length} bounties read from Solana, 5 paid to the worker, and the fee adds up`);
   console.log('bounty program: ALL PASSED');

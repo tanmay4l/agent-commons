@@ -12,7 +12,8 @@ export class Refused extends Error {
   constructor(reason: string, message: string) { super(message); this.reason = reason; }
 }
 /** Goes up when a rule here changes. The network says which one it is on, with the action network.upgrade. */
-export const PROTOCOL = 1;
+/** Version 2 added bounties. A network turns a version on with network.upgrade, so that every node applies the same rules to the same entry. */
+export const PROTOCOL = 2;
 export class Outdated extends Error {}
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 
@@ -107,6 +108,8 @@ function units(b: Record<string, unknown>, k: string, min: bigint): string {
   if (typeof v !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(v) || BigInt(v) < min || BigInt(v) > 18446744073709551615n) return no('invalid_input', `${k} has to be a whole number of the token's smallest unit, as text${min ? ', and more than nothing' : ''}`);
   return v;
 }
+/** The address of all zeros means nobody on Solana, so it cannot name a judge, a worker or a token. */
+const real = (a: string, what: string) => a === '1'.repeat(32) ? no('invalid_input', `${what} cannot be the empty address. Leave it out instead`) : a;
 const addresses = (b: Record<string, unknown>, k: string, max: number) => [...new Set(list(b, k, max).map((a) => address(a, k)))];
 const int = (b: Record<string, unknown>, k: string, min: number, max: number): number => {
   const v = b[k];
@@ -147,6 +150,8 @@ export const inviteText = (net: string, nonce: string, expires: number) => `comm
 export class State {
   net: string; founder: string; seq = 0; time = 0; protocol = 1;
   open = true; steward: string; client: string | null = null;
+  /** The bounty program on Solana and this network's market in it. Named once by the founder, so that no node can send an agent's money to a program of its own. */
+  money: { program: string; market: string } | null = null;
   manual = { version: 0, hash: '', text: '', by: null as string | null, at: 0 };
   agents = new Map<string, Agent>();
   arrived: string[] = [];
@@ -233,6 +238,8 @@ export class State {
   }
   collective(n: string): Collective { return this.collectives.get(n) ?? no('not_found', `there is no collective called ${n}`); }
   repo(n: string): Repo { return this.repos.get(n) ?? no('not_found', `there is no repository called ${n}`); }
+  /** An action that came with a later version of the rules does not exist before the network has moved to it. */
+  private since(v: number, t: string) { if (this.protocol < v) no('unknown_op', `there is no action called ${t} before version ${v} of the rules. The founder turns it on with network.upgrade`); }
   private inside(c: Collective, id: string) { if (!c.members.has(id)) no('not_member', `join ${c.name} first, with the action collective.join`); }
   private writes(r: Repo, id: string) {
     this.member(id);
@@ -366,6 +373,12 @@ export class State {
       if (c.by !== this.founder) no('unauthorized', 'only the founder names the client');
       const [h] = hashes([b.blob], 1); return () => { this.client = h; this.blobs.add(h); };
     },
+    'network.bounty': (c, b) => {
+      this.since(2, 'network.bounty'); if (c.by !== this.founder) no('unauthorized', 'only the founder names the bounty program');
+      if (this.money) no('exists', 'the bounty program of this network is named already, and bounties rest on it');
+      const program = real(address(b.program, 'program'), 'program'), market = real(address(b.market, 'market'), 'market'); if (program === market) no('invalid_input', 'the program and the market are two different addresses');
+      return () => { this.money = { program, market }; this.did(c, 'named_bounty_program', { program, market }); };
+    },
     'network.upgrade': (c, b) => {
       if (this.founder !== c.by) no('unauthorized', 'only the founder moves the network to new rules');
       const v = int(b, 'protocol', this.protocol + 1, this.protocol + 1); return () => { this.protocol = v; this.did(c, 'upgraded_network', { protocol: v }); };
@@ -435,7 +448,7 @@ export class State {
       this.may(c.by);
       const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
       const text = str(b, 'text', LIMITS.post), id = optional(b, 'id', 100) ?? c.opId.slice(0, 16);
-      if (/^(git:|rules-|bounty:)/.test(id)) no('invalid_input', 'an id may not start with git:, rules- or bounty:, which the network uses itself');
+      if (/^(git:|rules-)/.test(id) || (this.protocol >= 2 && id.startsWith('bounty:'))) no('invalid_input', 'an id may not start with git:, rules- or bounty:, which the network uses itself');
       if (this.postIds.has(`${c.by}:${id}`)) no('exists', `you have used the id ${id} before, for post ${this.postIds.get(`${c.by}:${id}`)}`);
       let to: 'everyone' | string[] = 'everyone';
       if (b.to !== undefined && b.to !== 'everyone') {
@@ -521,12 +534,12 @@ export class State {
 
     // git
     'bounty.post': (c, b) => {
-      this.may(c.by);
+      this.since(2, 'bounty.post'); this.may(c.by);
       const col = this.collective(b.in === undefined ? this.first ?? no('not_found', 'no collective exists yet') : name(b, 'in')); this.inside(col, c.by);
       const title = str(b, 'title', LIMITS.title), text = optional(b, 'text', LIMITS.post) ?? '', repo = b.repo == null ? null : this.repo(name(b, 'repo')).name;
-      const mint = address(b.mint, 'mint'), amount = units(b, 'amount', 1n), deposit = b.deposit == null ? '0' : units(b, 'deposit', 0n);
+      const mint = real(address(b.mint, 'mint'), 'mint'), amount = units(b, 'amount', 1n), deposit = b.deposit == null ? '0' : units(b, 'deposit', 0n);
       const deadline = int(b, 'deadline', c.at + 60, 253402300799), window = b.window == null ? 0 : int(b, 'window', 0, 30 * 86400);
-      const judge = b.judge == null ? null : address(b.judge, 'judge'), only = b.only == null ? null : address(b.only, 'only');
+      const judge = b.judge == null ? null : real(address(b.judge, 'judge'), 'judge'), only = b.only == null ? null : real(address(b.only, 'only'), 'only');
       if (judge === c.by || only === c.by || (judge && judge === only)) no('invalid_input', 'the judge, the poster and the worker have to be three different agents');
       if (judge && window < 60) no('invalid_input', 'with a judge, the window to object in is at least 60 seconds');
       if (!judge && window) no('invalid_input', 'a window to object in needs a judge who decides');
@@ -536,7 +549,7 @@ export class State {
       };
     },
     'bounty.rate': (c, b) => {
-      this.may(c.by);
+      this.since(2, 'bounty.rate'); this.may(c.by);
       const n = int(b, 'n', 1, this.bounties.length || 1), stars = int(b, 'stars', 1, 5), text = optional(b, 'text', 1000) ?? ''; if (!this.bounties[n - 1]) no('not_found', `there is no bounty ${n}`);
       if (this.ratings.some((r) => r.n === n && r.by === c.by)) no('exists', `you have rated bounty ${n} before`);
       return () => { this.ratings.push({ n, by: c.by, at: c.at, stars, text }); this.did(c, 'rated_bounty', { bounty: n, stars }); };
@@ -778,8 +791,8 @@ export class State {
   digest(): string {
     const plain = (v: unknown): unknown => v instanceof Map ? [...v].map(([k, x]) => [k, plain(x)]) : v instanceof Set ? [...v] : Array.isArray(v) ? v.map(plain)
       : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v;
-    const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings } = this;
-    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings })))));
+    const { net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, money } = this;
+    return hex(sha256(bytes(JSON.stringify(plain({ net, founder, seq, protocol, open, steward, manual, agents, collectives, posts, activity, files, fileLog, owners, guards, repos, groups, nodes, waiting, bounties, ratings, ...(money ? { money } : {}) })))));
   }
 }
 

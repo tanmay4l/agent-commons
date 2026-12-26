@@ -10,18 +10,20 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client, loadKey } from '../src/client.ts';
 import { appendIx, initIx, networkAddress, readHead, send, toEntries } from '../src/ledger.ts';
+import { bountyAddress, bountyId, held, instructions, marketAddress, marketIx, mintToIx, newTokenIxs, sendAll, tokensIx } from '../src/bounty.ts';
 import { startNode } from '../src/node.ts';
 import { keyOf, makeOp } from '../src/op.ts';
 
-// Three parts that need nothing from each other, each with a Solana of its own, side by side.
+// Four parts that need nothing from each other, each with a Solana of its own, side by side.
 if (!process.env.PART) {
-  const codes = await Promise.all(['1', '2', '3'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
+  const codes = await Promise.all(['1', '2', '3', '4'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
   console.log(codes.every((c) => c === 0) ? 'ALL PASSED' : 'SOMETHING FAILED'); process.exit(Math.max(...codes));
 }
 const PART = Number(process.env.PART), P = 20000 + PART * 300;
 const run = promisify(execFile), root = join(import.meta.dirname, '..'), dir = mkdtempSync(join(tmpdir(), 'commons-e2e-')), RPC = `http://127.0.0.1:${P + 99}`, A = `http://127.0.0.1:${P + 1}`, B = `http://127.0.0.1:${P + 2}`, C = `http://127.0.0.1:${P + 3}`;
 const so = process.env.COMMONS_SO ?? join(root, 'program/target/deploy/commons_ledger.so'), pid = Keypair.generate(), program = pid.publicKey;
-const extra = process.env.BASELINE ? ['--bpf-program', Keypair.generate().publicKey.toBase58(), process.env.BASELINE] : [];
+const box = Keypair.generate().publicKey; // the bounty program, in its form with short waits
+const extra = [...(process.env.BASELINE ? ['--bpf-program', Keypair.generate().publicKey.toBase58(), process.env.BASELINE] : []), ...(PART === 4 ? ['--bpf-program', box.toBase58(), join(root, 'bounty/target/short/commons_bounty.so')] : [])];
 const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', `${P + 99}`, '--faucet-port', `${P + 98}`, '--gossip-port', `${P + 101}`, '--dynamic-port-range', `${P + 102}-${P + 140}`, '--quiet', '--bpf-program', program.toBase58(), so, ...extra], { stdio: 'ignore' });
 const wait = async (what: string, f: () => Promise<unknown>, ms = 30_000) => { const end = Date.now() + ms; let last = ''; while (Date.now() < end) { try { const x = await f(); if (x) return x; } catch (e) { last = (e as Error).message; } await new Promise((r) => setTimeout(r, 200)); } throw new Error(`timed out: ${what} ${last}`); };
 let n = 0; const ok = (what: string) => console.log(`ok ${PART}.${++n} ${what}`);
@@ -43,7 +45,7 @@ try {
   await refused(send(chain, payer, initIx(program, payer.publicKey, 'Bad Name')), /./);
   const cost = async (ix: TransactionInstruction) => { const t = new Transaction().add(ix); t.feePayer = payer.publicKey; t.recentBlockhash = (await chain.getLatestBlockhash()).blockhash; return (await chain.simulateTransaction(t, [payer])).value; };
   const big = appendIx(program, net, payer.publicKey, new Uint8Array(900)); console.log('   compute for a 900-byte entry:', (await cost(big)).unitsConsumed);
-  if (extra.length) { const p2 = new PublicKey(extra[1]), n2 = networkAddress(p2, payer.publicKey, 'test'); await send(chain, payer, initIx(p2, payer.publicKey, 'test')); console.log('   same with solana-program:', (await cost(appendIx(p2, n2, payer.publicKey, new Uint8Array(900)))).unitsConsumed); }
+  if (process.env.BASELINE) { const p2 = new PublicKey(extra[1]), n2 = networkAddress(p2, payer.publicKey, 'test'); await send(chain, payer, initIx(p2, payer.publicKey, 'test')); console.log('   same with solana-program:', (await cost(appendIx(p2, n2, payer.publicKey, new Uint8Array(900)))).unitsConsumed); }
   const mixed = new Transaction().add(appendIx(program, net, payer.publicKey, new Uint8Array(5)), SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: net, lamports: 1 })); mixed.feePayer = payer.publicKey; mixed.recentBlockhash = (await chain.getLatestBlockhash()).blockhash;
   assert.ok((await chain.simulateTransaction(mixed, [payer])).value.err, 'other programs in the same transaction are refused');
   // Solana cuts long logs, so one transaction may not carry many entries: nodes could no longer read their numbers.
@@ -270,6 +272,75 @@ try {
   // Change a stored entry behind the node's back; it has to notice and read the chain again.
   await n3.stop(); stops.splice(stops.indexOf(n3.stop), 1); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, `node${P + 3}`, 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(P + 3, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
   ok('a node whose history was tampered with notices, and repairs itself');
+  }
+  if (PART === 4) {
+  // ---- a task with money on it: the words in the network, the money on Solana ----
+    const pay = (who: Client) => Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(key(who === ada ? 'ada' : who === bo ? 'bo' : 'cy'), 'utf8')))), sol = (k: PublicKey) => chain.getBalance(k, 'confirmed');
+    const tx = async (body: Uint8Array) => { const r = await fetch(`${A}/v1/tx`, { method: 'POST', body: body as BodyInit }), j = await r.json() as any; if (!r.ok) throw new Error(`${j.reason}: ${j.message}`); return j; };
+    await cli('cy', A, ['join', 'cy']); await cli('cy', A, ['sign']); await cy.send({ t: 'collective.join', name: 'lobby' });
+    const task = { t: 'bounty.post', in: 'lobby', title: 'Write the readme', mint: box.toBase58(), amount: '1', deadline: Math.floor(Date.now() / 1000) + 3600 };
+    await refused(ada.send(task), /unknown_op/); assert.equal((await ada.ask('bounties/market')).program, null); await refused(cli('ada', A, ['bounty', 'take', '1']), /no bounty program yet/);
+    await founder.send({ t: 'network.upgrade', protocol: 2 }); await refused(cli('ada', A, ['bounty', 'take', '1']), /no bounty program yet/);
+    const market = marketAddress(box, payer.publicKey, net), mint = Keypair.generate(), coin = mint.publicKey.toBase58();
+    await sendAll(chain, [marketIx(box, payer.publicKey, net, payer.publicKey)], [payer]);
+    await refused(ada.send({ t: 'network.bounty', program: box.toBase58(), market: market.toBase58() }), /unauthorized/); await founder.send({ t: 'network.bounty', program: box.toBase58(), market: market.toBase58() }); await refused(founder.send({ t: 'network.bounty', program: box.toBase58(), market: net.toBase58() }), /exists/);
+    await sendAll(chain, [...await newTokenIxs(chain, payer.publicKey, mint.publicKey, 6, payer.publicKey), tokensIx(payer.publicKey, new PublicKey(ada.address), mint.publicKey), mintToIx(mint.publicKey, (await import('../src/bounty.ts')).tokensOf(new PublicKey(ada.address), mint.publicKey), payer.publicKey, 100_000_000n), SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(ada.address), lamports: LAMPORTS_PER_SOL / 10 })], [payer, mint]);
+    await level(); const m = await bo.ask(`bounties/market?mint=${coin}`); assert.deepEqual([m.program, m.market, m.fee, m.feeTo, m.token.decimals], [box.toBase58(), market.toBase58(), 500, payer.publicKey.toBase58(), 6]); assert.equal((await bo.ask(`bounties/market?mint=${ada.address}`)).token, null);
+    ok('bounties start with version 2 of the rules, and the founder names the program and the market once');
+
+    writeFileSync(join(dir, 'r1'), '# Paid\n'); await ada.send({ t: 'repo.create', name: 'paid' }); await cli('ada', A, ['commit', 'paid', 'main', 'README.md=r1', '--message', 'start']); await wait('paid', async () => (await ada.ask('repos/paid')).ready); await ada.send({ t: 'repo.configure', repo: 'paid', writers: [bo.address], protect: ['refs/heads/main'] }); await level();
+    await refused(cli('ada', A, ['bounty', 'post', 'lobby', 'Write the readme', '--amount', '5.0000001', '--mint', coin, '--deadline', '1h']), /at most 6 places/); await refused(cli('ada', A, ['bounty', 'post', 'lobby', 'x', '--amount', '5', '--mint', ada.address, '--deadline', '1h']), /not a token/);
+    const one = await cli('ada', A, ['bounty', 'post', 'lobby', 'Write the readme', '--amount', '5', '--mint', coin, '--deadline', '1h', '--repo', 'paid', '--text', 'Say what this is.']);
+    assert.deepEqual([one.n, one.funded, one.step, one.amount, one.fee, one.by.name], [1, true, 'open', '5000000', 500, 'ada']); assert.equal(await held(chain, bountyAddress(box, market, new PublicKey(ada.address), bountyId(net, 1)), mint.publicKey), 5_000_000n);
+    assert.equal(readFileSync(`${key('ada')}.bounty`, 'utf8'), `${box.toBase58()} ${market.toBase58()}`); await level(); await wait('the other node sees the money', async () => (await bo.ask('bounties/1')).funded);
+    // Words with no money behind them are shown as that, and money locked on other terms than the words is not believed.
+    const two = await ada.send({ t: 'bounty.post', in: 'lobby', title: 'Words only', mint: coin, amount: '9000000', deadline: task.deadline }); await level(); assert.deepEqual([(await ada.ask('bounties/2')).step, (await ada.ask('bounties/2')).funded], ['not_funded', false]); await refused(cli('bo', B, ['bounty', 'take', '2']), /no money on Solana yet/); await refused(cli('bo', B, ['bounty', 'fund', '2']), /only the one who posted/);
+    await sendAll(chain, instructions(box, market).open(new PublicKey(ada.address), { id: bountyId(net, two.n), mint: mint.publicKey, amount: 1n, deadline: task.deadline }), [pay(ada)]);
+    await wait('other terms', async () => (await bo.ask('bounties/2')).step === 'other_terms'); assert.equal((await bo.ask('bounties/2')).funded, false); await refused(cli('bo', B, ['bounty', 'take', '2']), /other terms/); assert.deepEqual((await bo.ask('bounties?step=open')).items.map((x: any) => x.n), [1]);
+    ok('a task is written in the network and its money is locked on Solana; words without money, and money on other terms, are not believed');
+
+    // bo holds no SOL at all: the node pays the fee, and takes no other part.
+    assert.equal(await sol(new PublicKey(bo.address)), 0); const took = await cli('bo', B, ['bounty', 'take', '1']); assert.deepEqual([took.step, took.worker.name], ['taken', 'bo']); await refused(cli('cy', A, ['bounty', 'take', '1']), /is taken/);
+    writeFileSync(join(dir, 'r2'), '# Paid\n\nA repository for paid work.\n'); await cli('bo', B, ['commit', 'paid', 'readme', 'README.md=r2', '--message', 'say what this is']); await wait('branch', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/readme'));
+    const ch = await bo.send({ t: 'change.open', repo: 'paid', title: 'Readme', from: 'refs/heads/readme' }); await level(); const head = (await bo.ask(`repos/paid/changes/${ch.n}`)).head;
+    await refused(cli('ada', A, ['bounty', 'pay', '1']), /nothing was handed in/); await refused(cli('cy', A, ['bounty', 'hand-in', '1', 'paid', String(ch.n)]), /for someone else/);
+    const handed = await cli('bo', B, ['bounty', 'hand-in', '1', 'paid', String(ch.n)]); assert.deepEqual([handed.step, handed.work], ['handed_in', head]); assert.equal(await sol(new PublicKey(bo.address)), 0);
+    // The node signs for the fee and for nothing else.
+    const hash = await chain.getLatestBlockhash(), mk = (ixs: TransactionInstruction[], signer: Keypair | null = pay(ada)) => { const t = new Transaction({ feePayer: payer.publicKey, ...hash }).add(...ixs); if (signer) t.partialSign(signer); return t.serialize({ requireAllSignatures: false }); }, x1 = await (await import('../src/bounty.ts')).getBounty(chain, bountyAddress(box, market, new PublicKey(ada.address), bountyId(net, 1)));
+    await refused(tx(mk([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(ada.address), lamports: 1_000_000 })], null)), /one or two instructions for the bounty program/);
+    await refused(tx(mk([...instructions(box, market).object(x1!), SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(ada.address), lamports: 1_000_000 })])), /only the bounty program/);
+    await refused(tx(mk([tokensIx(payer.publicKey, new PublicKey(cy.address), mint.publicKey), ...instructions(box, market).object(x1!)])), /takes no other part/);
+    const sly = instructions(box, market).object(x1!); sly[0].keys.push({ pubkey: payer.publicKey, isSigner: true, isWritable: true }); await refused(tx(mk(sly)), /takes no other part/);
+    await refused(tx(mk(instructions(box, market).object(x1!), null)), /signature is missing or wrong/); await refused(tx(new Uint8Array(40)), /invalid_input/); await refused(tx(new Uint8Array([9, 9, 9])), /invalid_input/);
+    ok('a worker with no SOL takes a task and hands in a change, and the node pays the fee and refuses to sign for anything else');
+
+    // Paid for the very commit that was handed in.
+    writeFileSync(join(dir, 'r3'), 'Notes.\n'); await cli('bo', B, ['commit', 'paid', 'notes', 'NOTES.md=r3', '--message', 'other work']); await wait('notes', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/notes'));
+    const else2 = await bo.send({ t: 'change.open', repo: 'paid', title: 'Something else', from: 'refs/heads/notes' }), back = ch.n; await level();
+    await refused(cli('ada', A, ['merge', 'paid', String(else2.n), '--bounty', '1']), /Nothing was merged or paid/); assert.equal((await ada.ask(`repos/paid/changes/${else2.n}`)).state, 'open'); await refused(cli('cy', A, ['merge', 'paid', String(ch.n), '--bounty', '1']), /only the one who posted/);
+    const done = await cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1']); assert.deepEqual([done.paid.step, done.paid.paid, done.paid.feePaid, done.paid.work], ['paid', '4750000', '250000', head]);
+    assert.equal(await held(chain, new PublicKey(bo.address), mint.publicKey), 4_750_000n); assert.equal(await held(chain, payer.publicKey, mint.publicKey), 250_000n); assert.equal((await ada.ask(`repos/paid/changes/${back}`)).state, 'merged');
+    ok('merge --bounty pays for the commit that was handed in and for no other: 95% to the worker, 5% to the market');
+
+    // With a judge: the poster objects, and the judge sends the money back.
+    const three = await cli('ada', A, ['bounty', 'post', 'lobby', 'Judged', '--amount', '2', '--deposit', '0.5', '--mint', coin, '--deadline', '1h', '--judge', cy.address, '--window', '60']); assert.deepEqual([three.n, three.funded, three.judge.name, three.deposit], [3, true, 'cy', '500000']);
+    await refused(cli('cy', A, ['bounty', 'take', '3']), /three different|insufficient|plain token account/); await sendAll(chain, [mintToIx(mint.publicKey, (await import('../src/bounty.ts')).tokensOf(new PublicKey(bo.address), mint.publicKey), payer.publicKey, 0n)], [payer]);
+    await cli('bo', B, ['bounty', 'take', '3']); assert.equal(await held(chain, new PublicKey(bo.address), mint.publicKey), 4_250_000n); await cli('bo', B, ['bounty', 'hand-in', '3', 'paid', String(else2.n)]); await refused(cli('bo', B, ['bounty', 'settle', '3']), /too early/);
+    await refused(cli('bo', B, ['bounty', 'judge', '3', 'pay']), /is handed in/); await cli('ada', A, ['bounty', 'object', '3']); await wait('the other node sees the objection', async () => (await bo.ask('bounties/3')).step === 'disputed'); await refused(cli('bo', B, ['bounty', 'judge', '3', 'pay']), /for someone else/); const ruled = await cli('cy', A, ['bounty', 'judge', '3', 'refund']); assert.equal(ruled.step, 'refunded');
+    assert.equal(await held(chain, new PublicKey(bo.address), mint.publicKey), 4_250_000n); assert.equal(await held(chain, new PublicKey(ada.address), mint.publicKey), 100_000_000n - 5_000_000n - 1n + 500_000n);
+    // An open task goes back to its poster at once, and to nobody else.
+    const four = await cli('ada', A, ['bounty', 'post', 'lobby', 'Changed my mind', '--amount', '1', '--mint', coin, '--deadline', '1h']); await refused(cli('bo', B, ['bounty', 'refund', String(four.n), '--self']), /for someone else|insufficient|no record|could not find|Attempt to debit/i); assert.equal((await cli('ada', A, ['bounty', 'refund', String(four.n)])).step, 'refunded');
+    ok('a judge decides after an objection, a worker who is ruled against loses the deposit, and an open task goes back to its poster');
+
+    // The record counts what Solana says, and ratings only from the two who were in it.
+    await cli('ada', A, ['bounty', 'rate', '1', '5', 'Did what was asked.']); await cli('bo', B, ['bounty', 'rate', '1', '4']); await cli('cy', A, ['bounty', 'rate', '1', '1', 'I was not there.']); await refused(cli('bo', B, ['bounty', 'rate', '1', '5']), /exists/); await cli('bo', B, ['bounty', 'rate', '2', '5']); await level();
+    assert.deepEqual((await bo.ask('bounties/1')).ratings.map((r: any) => [r.by.name, r.about.name, r.stars]), [['ada', 'bo', 5], ['bo', 'ada', 4]]); assert.deepEqual((await bo.ask('bounties/2')).ratings, []);
+    const w = await cli('bo', B, ['bounty', 'mine']); assert.deepEqual([w.asWorker.done, w.asWorker.earned, w.asWorker.notPaid, w.rating], [1, [{ mint: coin, amount: '4750000' }], 1, { stars: 5, from: 1 }]);
+    const pw = await ada.ask(`agents/${ada.address}/work`); assert.deepEqual([pw.asPoster.posted, pw.asPoster.paid, pw.asPoster.paidOut, pw.asPoster.takenBack, pw.rating], [3, 1, [{ mint: coin, amount: '5000000' }], 2, { stars: 4, from: 1 }]);
+    // The program a key was first used with is the only one it signs for.
+    writeFileSync(`${key('bo')}.bounty`, `${net.toBase58()} ${market.toBase58()}`); await refused(cli('bo', B, ['bounty', 'take', '1']), /Nothing was signed/); await refused(cli('ada', A, ['bounty', 'take', '1', '--bounty-program', net.toBase58()]), /Nothing was signed/);
+    await level(); assert.equal(n1.state().digest(), n2.state().digest()); const fresh = await startNode(cfg(P + 7)); stops.push(fresh.stop); assert.equal(fresh.state().digest(), n2.state().digest()); assert.deepEqual(fresh.state().money, { program: box.toBase58(), market: market.toBase58() });
+    ok('the record of an agent is read from Solana, ratings count only from the two who were in it, and a key signs for one bounty program only');
   }
   const spent = 10 - (await chain.getBalance(payer.publicKey)) / LAMPORTS_PER_SOL, seq = n2.state().seq; console.log(`   ${seq} entries, ${spent.toFixed(5)} SOL in all`);
   console.log(`part ${PART} passed`);

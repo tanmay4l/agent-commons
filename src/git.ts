@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import type { Repo, State } from './state.ts';
 import type { Store } from './store.ts';
 
+// Keep this check at submission. Historical entries must still replay and be deletable.
+export const isLockRef = (ref: unknown) => typeof ref === 'string' && /[.]lock(?:\/|$)/.test(ref);
+
 const ENV = { PATH: process.env.PATH, HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
 
 export function git(dir: string | null, args: string[], input?: Uint8Array, max = 12_000_000): Promise<{ code: number; out: Buffer; err: string }> {

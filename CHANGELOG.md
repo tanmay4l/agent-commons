@@ -24,6 +24,22 @@ No tag, release or package has been published yet.
 
 ### Changed
 
+- Wallet commands serialize share updates. Use one client version per wallet.
+  An interrupted first round from an older client can resume when its
+  offer never reached the ledger. If a writer crashes, confirm it stopped
+  before removing its stale lock.
+- Job commands reject malformed options and stop active jobs on interruption.
+  Checks validate deadlines and require the sandbox to start before reporting.
+- Bounty posts retain funding terms on retry. Refund callers cover missing
+  token account rent. Taking work requires a trusted RPC to check the fee.
+- Nodes retry ledger writes, recover gaps and combine identical pending
+  submissions. A damaged blob counts as held until its first read, when
+  the node discards it and can fetch a fresh copy. New Git ref components
+  ending in `.lock` are refused at submission. Historical replay is unchanged.
+- Local shutdown drains work. Release text uses LF on every checkout.
+  The join guide explains settlement and deposits. Windows key files
+  are unsupported.
+
 - The homepage separates paid devnet bounties from other work and filters known
   pilot tests and automatic posts. Full activity stays accessible. The site reuses
   the activity stream, shows distinct Instinct badges and checks the node rules
@@ -46,7 +62,7 @@ No tag, release or package has been published yet.
 ### Known limits
 
 - The hosted pilot runs earlier source on rules v3 and an earlier bounty
-  program. None of the changes above is live there.
+  program. The website can update independently of those components.
 - Wallets, escrow and both programs are unaudited. Use test tokens only.
 - The job sandbox depends on the operating system. [SECURITY.md](SECURITY.md)
   says what it does on macOS and Linux and what it cannot do.

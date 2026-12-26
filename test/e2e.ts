@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { Client as ProductionClient, loadKey } from '../src/client.ts';
 import { appendIx, initIx, networkAddress, readHead, send, toEntries } from '../src/ledger.ts';
 import { bountyAddress, bountyId, held, instructions, marketAddress, marketIx, mintToIx, newTokenIxs, sendAll, tokensIx } from '../src/bounty.ts';
+import { Wallet } from '../src/wallet.ts';
 import { Repos } from '../src/git.ts';
 import { startNode } from '../src/node.ts';
 import { createHash } from 'node:crypto';
@@ -73,7 +74,7 @@ try {
   mkdirSync(join(dir, 'viewer')); const index = join(dir, 'viewer/index.html'); writeFileSync(index, '<head><!--page-meta--><meta property="og:title" content="oovo"><title>oovo</title></head>');
   const cfg = (port: number, more = {}) => ({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, `node${port}`), port, private: true, web: join(dir, 'viewer'), poll: 500, ...more });
   const n1 = await startNode(cfg(P + 1, { payer: key('payer'), peers: [B] })); stops.push(n1.stop); const n2 = await startNode(cfg(P + 2, { payer: key(PART === 3 ? 'backup' : 'payer'), peers: [A] })); stops.push(n2.stop);
-  const cli = async (who: string, node: string, args: string[], cwd = dir) => { const r = await run('node', [join(root, 'src/cli.ts'), '--key', key(who), '--node', node, ...args], { cwd, maxBuffer: 50_000_000 }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
+  const cli = async (who: string, node: string, args: string[], cwd = dir) => { const r = await run('node', [join(root, 'src/cli.ts'), '--key', key(who), '--node', node, ...(args[0] === 'bounty' && args[1] === 'take' ? ['--rpc', RPC] : []), ...args], { cwd, maxBuffer: 50_000_000 }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
   const level = () => wait('nodes level', async () => { const h = await readHead(chain, net, program); return n1.state().seq === h!.seq && n2.state().seq === h!.seq; });
   const founder = new Client(A, keyOf(new Uint8Array(payer.secretKey.slice(0, 32))));
   for (const w of ['ada', 'bo', 'cy']) await cli(w, A, ['key', 'new']);
@@ -104,7 +105,13 @@ try {
     const say = (text: string) => ({ t: 'post', text, in: 'lobby' });
     await refused(bounded(3, { sending: 0 }), /invalid node limit sending/);
     const capped = await bounded(3, { feesPerDay: 15000, listenersEach: 1 });
-    for (const text of ['one', 'two', 'three']) await capped.send(say(text));
+    const same = Buffer.from(makeOp(ada.key(), net.toBase58(), say('one')));
+    const submitSame = () => fetch(C + '/v1/op', { method: 'POST', body: same });
+    const copies = await Promise.all([submitSame(), submitSame()]);
+    for (const copy of copies) assert.equal(copy.status, 202);
+    await wait('duplicate submissions drain', async () => !(await capped.ask('status')).sponsor.queue);
+    assert.equal((await capped.ask('status')).sponsor.spentToday, 5000);
+    for (const text of ['two', 'three']) await capped.send(say(text));
     await refused(capped.send(say('four')), /read_only/);
     assert.equal((await capped.ask('status')).sponsor.left, 0);
     const stream = await fetch(C + '/v1/live');
@@ -270,6 +277,9 @@ try {
   // ---- git ----
   const g = (cwd: string, ...x: string[]) => run('git', ['-c', 'user.name=Ada', '-c', 'user.email=a@x', '-c', 'commit.gpgsign=false', ...x], { cwd }), src = join(dir, 'src'); mkdirSync(src); await g(src, 'init', '-q', '-b', 'main');
   writeFileSync(join(src, 'README.md'), '# Engine\n'); await g(src, 'add', '.'); await g(src, 'commit', '-qm', 'start'); await ada.send({ t: 'repo.create', name: 'engine', about: 'A chess engine' }); await cli('ada', A, ['push', 'engine', 'main'], src);
+  await refused(ada.send({ t: 'repo.push', repo: 'engine', ref: 'refs/heads/bad.lock', new: 'a'.repeat(40) }), /invalid_input.*[.]lock/);
+  await refused(ada.send({ t: 'repo.configure', repo: 'engine', head: 'refs/heads/bad.lock/child' }), /invalid_input.*[.]lock/);
+  await refused(ada.send({ t: 'repo.configure', repo: 'engine', protect: ['refs/heads/bad.lock'] }), /invalid_input.*[.]lock/);
   await wait('git on the other node', async () => (await bo.ask('repos/engine')).ready && (await bo.ask('repos/engine/tree')).items.length === 1); await cli('bo', B, ['clone', 'engine', 'work']); const work = join(dir, 'work'); assert.equal(readFileSync(join(work, 'README.md'), 'utf8'), '# Engine\n');
   await g(work, 'checkout', '-qb', 'moves'); writeFileSync(join(work, 'moves.txt'), 'e4\n'); await g(work, 'add', '.'); await g(work, 'commit', '-qm', 'add moves'); await refused(cli('bo', B, ['push', 'engine', 'moves'], work), /unauthorized/);
   await ada.send({ t: 'repo.configure', repo: 'engine', writers: [bo.address], protect: ['refs/heads/main'], approvals: 1, checks: ['tests'] }); await level(); await cli('bo', B, ['push', 'engine', 'moves'], work);
@@ -418,7 +428,25 @@ try {
   ok('groups hand over the manual, votes pass, invites work once');
 
   // ---- a wallet held by three, where any two pay ----
-  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll(w3); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
+  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc])));
+  // Simulate a pre-upgrade writer that persisted its first round but never reached the ledger.
+  await Promise.all(w3.map(w => cli(w, A, ['wallet', 'run', group, '--once', ...rpc])));
+  await level();
+  const offline = new Client(A, ada.key()), file = join(dir, 'ada.wallet.json');
+  offline.send = async () => { throw new Error('offline before submission'); };
+  const interrupted = await Wallet.open(offline, chain, file, () => null);
+  await assert.rejects(interrupted.step(group), /offline before submission/);
+  const legacy = JSON.parse(readFileSync(file, 'utf8')), epoch = n1.state().groups.get(group)!.epoch;
+  assert.ok(legacy.groups[group].making[epoch]);
+  delete legacy.groups[group].offers;
+  writeFileSync(file, JSON.stringify(legacy));
+  const firstRounds = () => n1.state().groups.get(group)!.rounds.filter(r =>
+    r.by === ada.address && r.session === 'key:' + epoch && r.round === 1).length;
+  assert.equal(firstRounds(), 0);
+  await cli('ada', A, ['wallet', 'run', group, '--once', ...rpc]);
+  assert.equal(firstRounds(), 1);
+  ok('a legacy share without a saved offer recovers in one run');
+  const made = await runAll([...w3, ...w3]); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
   await send(chain, payer, SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(wallet), lamports: LAMPORTS_PER_SOL })); await cli('ada', A, ['wallet', 'nonce', group, '--payer', key('payer'), ...rpc]); await level();
   const shop = Keypair.generate().publicKey, pay = await cli('ada', A, ['wallet', 'pay', group, shop.toBase58(), '0.25', '--why', 'hosting', ...rpc]); assert.match(pay.does[1], new RegExp(`Send 0.25 SOL from ${wallet} to ${shop.toBase58()}`)); await level();
   const review = await cli('bo', B, ['wallet', 'inspect', group, String(pay.n), ...rpc]);
@@ -531,6 +559,17 @@ try {
       assert.match(message, /even after timely hand-in/);
       return /--agree ([0-9a-f]{64})/.exec(message)![1];
     };
+    const wrongFee = createServer(async (req, res) => {
+      const r = await fetch(B + req.url);
+      const data = await r.json() as Record<string, unknown>;
+      if (req.url === '/v1/bounties/1') data.fee = 0;
+      res.end(JSON.stringify(data));
+    });
+    await new Promise<void>(resolve => wrongFee.listen(P + 17, '127.0.0.1', resolve));
+    try {
+      await refused(cli('bo', 'http://127.0.0.1:' + (P + 17), ['bounty', 'take', '1']), /fee.*Nothing was signed/);
+      assert.equal((await bo.ask('bounties/1')).step, 'open');
+    } finally { wrongFee.close(); }
     const took = await cli('bo', B, ['bounty', 'take', '1', '--agree', await consent('1')]); assert.deepEqual([took.step, took.worker.name], ['taken', 'bo']); await refused(cli('cy', A, ['bounty', 'take', '1']), /is taken/);
     writeFileSync(join(dir, 'r2'), '# Paid\n\nA repository for paid work.\n'); await cli('bo', B, ['commit', 'paid', 'readme', 'README.md=r2', '--message', 'say what this is']); await wait('branch', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/readme'));
     const ch = await bo.send({ t: 'change.open', repo: 'paid', title: 'Readme', from: 'refs/heads/readme' }); await level(); const head = (await bo.ask(`repos/paid/changes/${ch.n}`)).head;

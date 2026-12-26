@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
 import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, type Bounty } from './bounty.ts';
-import { Repos } from './git.ts';
+import { isLockRef, Repos } from './git.ts';
 import bs58 from 'bs58';
 import { pull } from './peer.ts';
 import { clientArchive } from './release.ts';
@@ -96,6 +96,7 @@ export async function startNode(cfg: Config) {
     if (running) return;
     running = true;
     try {
+      store.flush(); // A failed write must succeed before memory can move any further.
       const now = await readHead(chain, net, program);
       if (!now) throw new Error('the network account cannot be read');
       // An RPC server that is behind shows an older network for a while. That is no reason to throw anything away,
@@ -110,9 +111,10 @@ export async function startNode(cfg: Config) {
         // Each batch is applied and saved as it comes. A request that fails later costs only what was not read yet,
         // which matters on a busy RPC server: a node with a long history to read still gets there.
         if (unsure && lastTx) { if (!(await holdsEntry(chain, program, net, lastTx, state.seq))) { log('the place to read on from was not what Solana holds. Reading from the start'); lastTx = undefined; } unsure = false; }
-        let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { store.add(good); any ||= good.length > 0; } };
+        let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { any ||= good.length > 0; store.add(good); } };
         try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
+      store.flush(); // Copying from a peer can also have failed after applying entries.
       const again = now.seq === state.seq ? now : await readHead(chain, net, program); // nothing new: the first look is the check
       if (again && again.seq === state.seq) {
         if (again.head !== hex(head)) { store.forget(); reset(); throw new Error('the entries read do not match the fingerprint on Solana'); }
@@ -284,11 +286,16 @@ export async function startNode(cfg: Config) {
     const n = (map.get(key) ?? 0) + delta;
     if (n) map.set(key, n); else map.delete(key);
   };
+  const inFlight = new Set<string>();
   async function submit(raw: Uint8Array, ip: string) {
     const op = readOp(cfg.network, raw);
     if (!op) throw new Refused('invalid_input', 'this is not an op signed for this network');
-    if (state.receipts.has(op.id)) return { id: op.id };
+    if (state.receipts.has(op.id) || inFlight.has(op.id)) return { id: op.id };
     state.plan(op, Math.max(state.time, Math.floor(Date.now() / 1000))); // refuses now what the network would refuse later
+    const b = op.body;
+    if ((b.t === 'repo.push' && b.new != null && isLockRef(b.ref)) ||
+        (b.t === 'repo.configure' && (isLockRef(b.head) || (Array.isArray(b.protect) && b.protect.some(isLockRef)))))
+      throw new Refused('invalid_input', 'Git ref components cannot end in .lock');
     if (!payer) throw new Refused('read_only', 'this node pays no Solana fees. Send the op to another node, or to Solana yourself');
     // Off-ledger escrow state can govern sponsorship, never deterministic replay.
     if (op.body.t === 'league.prize') {
@@ -301,16 +308,22 @@ export async function startNode(cfg: Config) {
       if (!['paid', 'refunded'].includes(t.step) || !t.worker || (op.author !== t.by.id && op.author !== t.worker.id))
         throw new Refused('unauthorized', 'only the poster and worker of a finished bounty can rate each other');
     }
+    // Escrow checks above can yield while a second copy arrives.
+    if (state.receipts.has(op.id) || inFlight.has(op.id)) return { id: op.id };
     if (closing) throw new Refused('read_only', 'this node is stopping. Send the op again in a moment, or to another node');
     const parts = toEntries(raw);
     if ((byAuthor.get(op.author) ?? 0) >= LIM.queueAuthor || (byIp.get(ip) ?? 0) >= LIM.queueAddress)
       throw new Refused('rate', 'too many operations waiting from this author or address. Try again shortly');
     if (waitingOps >= LIM.queue) throw new Refused('rate', `this node has ${waitingOps} ops waiting to go to Solana, and takes no more until some are through. Try again in a moment, or send it to another node`);
     spend(`op:${op.author}`, parts.length, 300, 60_000); spend(`ip:${ip}`, parts.length, 1200, 60_000);
-    pay(parts.length);
+    pay(parts.length); inFlight.add(op.id);
     const charged = day(); count(byAuthor, op.author, 1); count(byIp, ip, 1); failed.delete(op.id); waitingOps++;
     const job = async () => {
       try {
+        if (state.receipts.has(op.id)) {
+          if (day() === charged) unpay(parts.length);
+          return;
+        }
         let unsent = parts.length;
         const results = await Promise.allSettled(parts.map(p => slot(() =>
           send(chain, payer, appendIx(program, net, payer.publicKey, p), () => { unsent--; }))));
@@ -325,7 +338,7 @@ export async function startNode(cfg: Config) {
         for (let i = 0; i < 6 && !state.receipts.has(op.id); i++) { await new Promise((r) => setTimeout(r, 2000)); await follow().catch(() => {}); }
         if (state.receipts.has(op.id)) return;
         failed.set(op.id, `${(x as Error).message.slice(0, 240)}. It is not on Solana after 12 seconds of looking`); if (failed.size > 5000) failed.delete(failed.keys().next().value!);
-      } finally { waitingOps--; count(byAuthor, op.author, -1); count(byIp, ip, -1); }
+      } finally { inFlight.delete(op.id); waitingOps--; count(byAuthor, op.author, -1); count(byIp, ip, -1); }
     };
     // One agent's ops go in the order they were sent. Different agents do not wait for each other.
     const mine = (lanes.get(op.author) ?? Promise.resolve()).then(job);

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from './client.ts';
+import { isLockRef } from './git.ts';
 import { LIMITS } from './state.ts';
 
 export const git = (g: string[], input?: Uint8Array, env?: NodeJS.ProcessEnv) => execFileSync('git', g, { input, env: { ...process.env, ...env }, maxBuffer: 70_000_000, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -25,6 +26,7 @@ export async function pack(k: Client, want: string, have: string[], at: string[]
 }
 
 export async function pushRef(k: Client, repo: string, src: string | null, ref: string, force: boolean, at: string[] = []) {
+  if (src && isLockRef(ref)) throw new Error('Git ref components cannot end in .lock');
   const r = await load(k, repo), old: string | null = r.refs.find((x) => x.ref === ref)?.oid ?? null;
   if (!src) { if (!old) throw new Error(`${ref} does not exist`); await k.send({ t: 'branch.delete', repo, ref, old }); return { deleted: ref }; }
   const to = text([...at, 'rev-parse', '--verify', `${src}^{commit}`]); if (old === to) return { upToDate: true, commit: to };

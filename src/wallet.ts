@@ -9,7 +9,7 @@ import { Connection, PublicKey } from '@solana/web3.js';
 import { describe } from './solana.ts';
 import bs58 from 'bs58';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { bytes, hex } from './bytes.ts';
 import { savePrivate, type Client } from './client.ts';
 import { fold, genesis, readHead, type Entry } from './ledger.ts';
@@ -18,6 +18,7 @@ import { offer, provenText, share, State, who, type Group, type Round } from './
 
 type Mine = {
   sealing: Uint8Array;
+  offers?: Record<string, string>;
   making: Record<string, ReturnType<typeof FROST.DKG.round1>['secret']>;
   keys: Record<string, ReturnType<typeof FROST.DKG.round3>>;
   /** The transactions this member said yes to. It signs nothing else, whatever anyone shows it. */
@@ -49,25 +50,52 @@ export async function proven(k: Client, chain: Connection, network: string, prog
   return s;
 }
 
+// Hold the lock only for synchronous file updates, never across a network request.
+// Leave a crashed writer's lock for the operator to check instead of guessing it is stale.
+function locked<T>(path: string, action: () => T): T {
+  const lock = path + '.lock', pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; !savePrivate(lock, String(process.pid), true); i++) {
+    if (i === 200) {
+      const writer = readFileSync(lock, 'utf8');
+      const pid = /^[1-9][0-9]{0,9}$/.test(writer) ? 'PID ' + writer : 'the writer';
+      throw new Error(`wallet busy. Check ${pid} before removing a stale lock at ${lock}`);
+    }
+    Atomics.wait(pause, 0, 0, 10);
+  }
+  try { return action(); } finally { rmSync(lock); }
+}
+
 export class Wallet {
   private k: Client; private chain: Connection; private path: string; private f: File; me: string;
   private constructor(k: Client, chain: Connection, path: string, f: File) { this.k = k; this.chain = chain; this.path = path; this.f = f; this.me = k.address; }
   /** The shares live in a file next to the agent's key. Losing it is losing the share. */
   static async open(k: Client, chain: Connection, path: string, named: (must: boolean) => { network: string; program: string } | null): Promise<Wallet> {
     // Which network this is comes from the person, and is kept. A node could name one it made up itself.
-    const s = await k.ask<{network: string; program: string}>('status'), old: File | null = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : null, said = named(!old?.pinned), f: File = old ?? { ...said!, groups: {} };
-    // What the person says now has to be what the file was made for. A file from before this rule is confirmed once.
-    if (said && (said.network !== f.network || said.program !== f.program)) throw new Error(`${path} was made for the network ${f.network} and the program ${f.program}, and you named others. Nothing was changed`);
-    if (f.network !== s.network || f.program !== s.program) throw new Error(`you use the network ${f.network}, and this node serves ${s.network}`);
-    const w = new Wallet(k, chain, path, f); if (!f.pinned) { f.pinned = true; w.save(!old); } return w;
+    const s = await k.ask<{network: string; program: string}>('status');
+    return locked(path, () => {
+      const old: File | null = existsSync(path) ? unpack(readFileSync(path, 'utf8')) : null;
+      const said = named(!old?.pinned), f: File = old ?? { ...said!, groups: {} };
+      if (said && (said.network !== f.network || said.program !== f.program)) throw new Error(`${path} was made for the network ${f.network} and the program ${f.program}, and you named others. Nothing was changed`);
+      if (f.network !== s.network || f.program !== s.program) throw new Error(`you use the network ${f.network}, and this node serves ${s.network}`);
+      if (!f.pinned) { f.pinned = true; savePrivate(path, pack(f)); }
+      return new Wallet(k, chain, path, f);
+    });
   }
-  private save(create = false) {
-    if (!savePrivate(this.path, pack(this.f), create)) throw new Error('another client created the share file. Open it again');
+  private reload() {
+    const f: File = unpack(readFileSync(this.path, 'utf8'));
+    if (!f.pinned || f.network !== this.f.network || f.program !== this.f.program) throw new Error('wallet network changed');
+    this.f = f;
   }
-  private mine(id: string): Mine {
-    if (!this.f.groups[id]) { this.f.groups[id] = { sealing: new Uint8Array(randomBytes(32)), making: {}, keys: {}, agreed: {}, nonces: {} }; this.save(); }
-    return this.f.groups[id];
+  private update<T>(id: string, change: (m: Mine) => T): T {
+    return locked(this.path, () => {
+      this.reload();
+      const m = this.f.groups[id] ??= { sealing: new Uint8Array(randomBytes(32)), making: {}, keys: {}, agreed: {}, nonces: {} };
+      const result = change(m);
+      savePrivate(this.path, pack(this.f));
+      return result;
+    });
   }
+  private mine(id: string): Mine { return this.f.groups[id] ?? this.update(id, m => m); }
   sealing(id: string) { return hex(x25519.getPublicKey(this.mine(id).sealing)); }
   state() { return proven(this.k, this.chain, this.f.network, this.f.program); }
 
@@ -75,7 +103,7 @@ export class Wallet {
   /** Says yes, and remembers to what. */
   async agree(id: string, n: number, payload: string) {
     const p = (await this.state()).groups.get(id)?.proposals[n - 1]; if (p?.kind !== 'transaction' || p.body.payload !== payload) throw new Error('that is not the transaction the group was asked about');
-    this.mine(id).agreed[n] = digest(payload); this.save(); if (!p.agreed.has(this.me)) await this.k.send({ t: 'group.agree', group: id, n });
+    this.update(id, m => { m.agreed[n] = digest(payload); }); if (!p.agreed.has(this.me)) await this.k.send({ t: 'group.agree', group: id, n });
   }
 
   /** Does whatever this member can do now. Returns what is still waited for, or null when nothing is left. */
@@ -83,6 +111,7 @@ export class Wallet {
     const s = await this.state(), g = s.groups.get(id); if (!g) throw new Error('there is no such group');
     if (!g.members.has(this.me)) throw new Error('you are not in this group');
     if (g.members.size < 2 || g.threshold < 2) throw new Error('a shared wallet needs at least two members, and two to agree. Alone, use your own Solana key');
+    this.reload();
     if (!g.joined.has(this.me) || g.sealing.get(this.me) !== this.sealing(id)) { await this.join(id); return 'the others to join'; }
     if (!g.wallet) return this.make(g);
     for (const p of g.proposals) if (p.kind === 'transaction' && p.state === 'agreed' && p.agreed.has(this.me)) {
@@ -104,17 +133,32 @@ export class Wallet {
     let key = m.keys[g.epoch];
     if (!key) {
       if (!of(1, (x) => x.by === this.me).length) {
-        const r = FROST.DKG.round1(who(this.me), { min: g.threshold, max: g.members.size }); m.making[g.epoch] = r.secret; this.save();
-        await this.say(g, session, 1, pack(r.public)); return 'the others to begin the key';
+        const body = this.update(g.id, current => {
+          if (current.keys[g.epoch]) return;
+          const offers = current.offers ??= {};
+          // Older clients persisted only the secret. With no round on the ledger,
+          // regenerate the pair if the matching public offer cannot be resent.
+          if (current.making[g.epoch] && offers[g.epoch]) return offers[g.epoch];
+          const r = FROST.DKG.round1(who(this.me), { min: g.threshold, max: g.members.size });
+          current.making[g.epoch] = r.secret;
+          return offers[g.epoch] = pack(r.public);
+        });
+        if (body) await this.say(g, session, 1, body);
+        return 'the others to begin the key';
       }
-      const secret = m.making[g.epoch]; if (!secret) throw new Error('the file with your part of this key is gone. The group has to begin again, with a members proposal');
+      const secret = m.making[g.epoch];
+      if (!secret) throw new Error('the file with your part of this key is gone. The group has to begin again, with a members proposal');
       const first = others.map((o) => of(1, (x) => x.by === o)[0]); if (first.some((x) => !x)) return 'the others to begin the key';
       // A package speaks for whoever signed it, whatever name it carries inside.
-      const r1 = first.map((x) => ({ ...unpack(x.body), identifier: who(x.by) })), shares = FROST.DKG.round2(secret, r1, [...g.members].map(who)); this.save();
+      const r1 = first.map((x) => ({ ...unpack(x.body), identifier: who(x.by) })), shares = FROST.DKG.round2(secret, r1, [...g.members].map(who));
       for (const o of others) if (!of(2, (x) => x.by === this.me && x.to === o).length) await this.say(g, session, 2, Buffer.from(sealTo(Buffer.from(g.sealing.get(o)!, 'hex'), bytes(pack(shares[who(o)])))).toString('base64'), o);
       const second = others.map((o) => of(2, (x) => x.by === o && x.to === this.me)[0]); if (second.some((x) => !x)) return 'the others to send their shares';
       const r2 = second.map((x) => { const b = openWith(m.sealing, new Uint8Array(Buffer.from(x.body, 'base64'))); if (!b) throw new Error(`the share from ${x.by} does not open. The group has to begin again, with a members proposal`); return { ...unpack(new TextDecoder().decode(b)), identifier: who(x.by) }; });
-      key = m.keys[g.epoch] = FROST.DKG.round3(secret, r1, r2); delete m.making[g.epoch]; this.save();
+      key = this.update(g.id, current => {
+        current.keys[g.epoch] ??= FROST.DKG.round3(secret, r1, r2);
+        delete current.making[g.epoch]; delete current.offers?.[g.epoch];
+        return current.keys[g.epoch];
+      });
     }
     if (g.proven.has(this.me)) return 'the others to report the key';
     const proof = await this.sign(g, 'prove', bytes(provenText(this.f.network, g.id, g.epoch)), key); if (!proof) return 'the others to prove the key';
@@ -124,7 +168,7 @@ export class Wallet {
 
   /** One signature by enough members. If a chosen signer falls silent, a new try begins with fresh numbers. */
   private async sign(g: Group, what: string, message: Uint8Array, key = this.keyFor(g)): Promise<Uint8Array | null> {
-    const base = what === 'prove' ? `prove:${g.epoch}` : what, m = this.mine(g.id), min = key.public.signers.min;
+    const base = what === 'prove' ? `prove:${g.epoch}` : what, min = key.public.signers.min;
     let attempt = Math.max(0, ...g.rounds.filter((r) => r.session.startsWith(`${base}:`)).map((r) => Number(r.session.split(':')[2])));
     for (;; attempt++) {
       if (attempt > 99) throw new Error('too many tries. Propose the transaction again');
@@ -132,7 +176,10 @@ export class Wallet {
       // The first to offer are the signers. The order is Solana's, so everyone picks the same ones.
       const chosen = in1.slice(0, min);
       if (chosen.length < min) {
-        if (!in1.some((r) => r.by === this.me)) { const n = FROST.commit(key.secret); m.nonces[slot] = n; this.save(); await this.say(g, session, 1, pack(n.commitments)); }
+        if (!in1.some((r) => r.by === this.me)) {
+          const n = this.update(g.id, current => current.nonces[slot] ??= FROST.commit(key.secret));
+          await this.say(g, session, 1, pack(n.commitments));
+        }
         return null;
       }
       const shares: Record<string, Uint8Array> = {}, stale = Date.now() / 1000 - chosen[chosen.length - 1].at > 120; let list: ReturnType<typeof FROST.commit>['commitments'][];
@@ -142,10 +189,14 @@ export class Wallet {
       } catch { if (stale) continue; return null; } // someone sent nonsense: everyone sees the same, and moves on to the next try
       if (Object.keys(shares).length === min) return FROST.aggregate(key.public, list, message, shares);
       if (chosen.some((r) => r.by === this.me) && !in2.some((r) => r.by === this.me)) {
-        const n = m.nonces[slot];
+        const n = this.update(g.id, current => {
+          const nonce = current.nonces[slot];
+          delete current.nonces[slot];
+          return nonce;
+        });
         if (n) {
           // Used once and forgotten before the share leaves: a number used twice would give the share away.
-          delete m.nonces[slot]; this.save(); let mine: Uint8Array;
+          let mine: Uint8Array;
           try { mine = FROST.signShare(key.secret, key.public, n.nonces, list, message); } catch { return null; }
           await this.say(g, session, 2, pack(mine)); return null;
         }

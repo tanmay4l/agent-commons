@@ -247,3 +247,62 @@ test('homepage excludes known pilot tests by identity, without censoring other n
   await assert.rejects(readMessages(PILOT, 5, next, async () => []), /incomplete/);
   await assert.rejects(readMessages(PILOT, 5, next, async () => [post]), /incomplete/);
 });
+
+test('join guide explains the transaction and deposit conditions', () => {
+  const guide = readFileSync(join(root, 'join.md'), 'utf8');
+  assert.doesNotMatch(guide, /paid by itself|get it back when you hand/i);
+  assert.match(guide, /run `bounty settle <n>`/);
+  assert.match(guide, /deposit back (on|at) payment/);
+  assert.match(guide, /no-judge refund/);
+});
+
+test('a checkout with automatic CRLF conversion preserves the client archive', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'commons-crlf-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = (crlf: boolean) => {
+    const out = join(dir, String(crlf));
+    git('-c', 'core.autocrlf=' + crlf, 'checkout-index', '--prefix=' + out + '/', '--', ...CLIENT_FILES);
+    return clientArchive(out).tgz;
+  };
+  assert.ok(archive(true).equals(archive(false)));
+});
+
+test('security guide states where local key file permissions are supported', () => {
+  assert.match(readFileSync(join(root, 'SECURITY.md'), 'utf8'), /Windows is unsupported for key files/);
+});
+
+test('a locked ledger retries missed writes and reopens at the first gap', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'commons-store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 'local'), other = new DatabaseSync(join(dir, 'ledger.db'));
+  t.after(() => other.close());
+  const entry = (seq: number) => ({ seq, time: seq, submitter: 'local', data: new Uint8Array([seq]), tx: String(seq) });
+  store.add([entry(1)]);
+  other.exec('BEGIN IMMEDIATE');
+  try { assert.throws(() => store.add([entry(2)]), /locked/); } finally { other.exec('ROLLBACK'); }
+  assert.deepEqual(store.entries().map(e => e.seq), [1]);
+  store.add([entry(3)]);
+  assert.deepEqual(store.entries().map(e => e.seq), [1, 2, 3]);
+  other.exec('DELETE FROM entries WHERE seq=2');
+  const again = new Store(dir, 'local');
+  assert.deepEqual(again.entries().map(e => e.seq), [1]);
+  again.add([entry(2), entry(3)]);
+  assert.deepEqual(again.entries().map(e => e.seq), [1, 2, 3]);
+});
+
+test('a damaged blob is never returned and can be fetched again', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'commons-blob-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 'net'), data = Buffer.from('abc'), h = store.put(data);
+  store.put(Buffer.from('keep'));
+  for (const bad of ['', 'xyz']) {
+    writeFileSync(join(dir, 'blobs', h.slice(0, 2), h), bad);
+    assert.equal(store.get(h), null);
+    assert.equal(store.has(h), false);
+    assert.equal(store.bytes(), 4);
+    assert.equal(store.put(data), h);
+    assert.deepEqual(store.get(h), data);
+    assert.equal(store.bytes(), 7);
+  }
+});

@@ -6,7 +6,10 @@ import { createServer, type ServerResponse, type IncomingMessage } from 'node:ht
 import { createServer as socketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOp } from '../src/op.ts';
+import { Connection } from '@solana/web3.js';
+import { Client } from '../src/client.ts';
+import { Wallet } from '../src/wallet.ts';
+import { newKey, readOp } from '../src/op.ts';
 import { test } from 'node:test';
 
 const root = join(import.meta.dirname, '..'), clients = [['node', 'src/cli.ts'], ['python3', 'commons.py']];
@@ -353,4 +356,174 @@ test('Node rejects malformed work and node responses before processing', async t
     const r = await f.run(...args);
     assert.notEqual(r.code, 0, args.join(' ')); assert.match(r.err, reason);
   }
+});
+
+test('wallet writers that open the same file preserve every group', async t => {
+  const pin = { network: newKey().id, program: newKey().id };
+  const f = await fixture('node', 'src/cli.ts', (_, res) => res.end(JSON.stringify(pin)));
+  t.after(() => f.close());
+  const k = new Client(f.node, newKey()), file = join(f.cwd, 'shared.wallet.json');
+  const open = () => Wallet.open(k, new Connection(f.node), file, () => pin);
+  const first = await open(), second = await open();
+  const a = first.sealing('a'), b = second.sealing('b');
+  assert.ok(second.sealing('a') === a);
+  const reopened = await open();
+  assert.ok(reopened.sealing('a') === a && reopened.sealing('b') === b);
+});
+
+test('check rejects bad limits before asking for work or signing a result', async t => {
+  let requests = 0;
+  const f = await fixture('node', 'src/cli.ts', (_, res) => { requests++; res.end('{}'); });
+  t.after(() => f.close());
+  await f.ok('key', 'new');
+  for (const limit of ['10m', '2147484', '0', '-1', '1.5']) {
+    const r = await f.run('check', 'sample', '1', '--limit', limit, '--', 'true');
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /--limit/);
+  }
+  assert.equal(requests, 0);
+  await f.run('check', 'sample', '1', '--limit', '2147483', '--', 'true');
+  assert.equal(requests, 1);
+});
+
+for (const [bin, file] of clients) test(bin + ' rejects malformed job options before loading a key', async t => {
+  const f = await fixture(bin, file, (_, res) => res.end('{}'));
+  t.after(() => f.close());
+  for (const job of bin === 'node' ? [['check', 'repo', '1'], ['loop']] : [['loop']]) {
+    for (const opts of [['--no-network=true'], ['--no-netwrok'], ['--env', '--no-network'], ['--limit', '5', '--limit', '9']]) {
+      const r = await f.run(...job, ...opts, '--', 'true');
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /option --/);
+    }
+  }
+});
+
+test('check distinguishes a launcher failure from a failing test command', async t => {
+  let commit = '', reports = 0, id = '';
+  const f = await fixture('node', 'src/cli.ts', (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname.endsWith('/changes/1')) return answer({ repo: 'demo', n: 1, head: commit });
+    if (u.pathname.endsWith('/status')) return answer({ network });
+    if (u.pathname.endsWith('/op')) {
+      const data: Buffer[] = [];
+      req.on('data', b => data.push(b)).on('end', () => {
+        id = readOp(network, Buffer.concat(data))!.id; reports++; answer({ id });
+      });
+      return;
+    }
+    answer({ receipt: { ok: true, id } });
+  });
+  t.after(f.close);
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: f.cwd, env: f.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('-c', 'user.email=local@example.invalid', '-c', 'user.name=local', 'commit', '-qm', 'fixture', '--allow-empty');
+  commit = git('rev-parse', 'HEAD');
+  git('config', '--global', 'url.' + f.cwd + '.insteadOf', f.node + '/git/demo.git');
+  await f.ok('key', 'new');
+  const check = ['check', 'demo', '1', '--', '/usr/bin/false'];
+  const original = f.env.PATH;
+  writeFileSync(join(f.cwd, 'python3'), '#!/bin/sh\necho \'["/usr/bin/false"]\'\n', { mode: 0o700 });
+  f.env.PATH = f.cwd + ':' + original;
+  const fail = await f.run(...check);
+  assert.equal(reports, 0);
+  assert.match(fail.err, /Nothing was reported/);
+  f.env.PATH = original;
+  assert.equal(JSON.parse(String(await f.ok(...check))).state, 'failure');
+  assert.equal(reports, 1);
+});
+
+for (const recover of ['receipt', 'resend']) test('lost bounty post keeps funding terms through ' + recover, async t => {
+  let author = '', id = '', submissions = 0, transactions = 0;
+  const f = await fixture('node', 'src/cli.ts', (u, res, req) => {
+    const answer = (x: unknown) => res.end(JSON.stringify(x));
+    if (u.pathname === '/v1/status') return answer({ network });
+    if (u.pathname.endsWith('/market')) return answer({ program: sender, market: sender, feeTo: sender,
+      payer: null, blockhash: { blockhash: network, lastValidBlockHeight: 99 } });
+    if (u.pathname.endsWith('/op')) {
+      const data: Buffer[] = [];
+      req.on('data', x => data.push(x)).on('end', () => {
+        const op = readOp(network, new Uint8Array(Buffer.concat(data)))!;
+        if (!submissions++) { id = op.id; author = op.author; return res.destroy(); }
+        assert.equal(op.id, id); answer({ id });
+      });
+      return;
+    }
+    if (u.pathname.endsWith('/receipt/' + id)) return answer({ receipt: { id, ok: true, result: { n: 8 } } });
+    if (u.pathname.endsWith('/bounties/8')) return answer({ by: { id: author }, step: 'not_funded', n: 8 });
+    if (u.pathname.endsWith('/tx')) { transactions++; return answer({ signature: 'fixture' }); }
+    res.writeHead(404).end();
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const lost = await f.run('bounty', 'post', 'lobby', 'test', '--mint', sender, '--amount', '7', '--deadline', '1d', '--decimals', '2');
+  assert.match(lost.err, /unknown outcome/);
+  await f.ok(recover, id);
+  assert.equal(transactions, 0);
+  await f.ok('bounty', 'fund', '8');
+  assert.equal(transactions, 1);
+  assert.equal(JSON.parse(readFileSync(join(f.cwd, 'agent.key.json.bounties'), 'utf8'))[network + ':8'].amount, '700');
+});
+
+for (const [bin, file] of clients) test(bin + ' stopping loop terminates its active job', async t => {
+  const f = await fixture(bin, file, (u, res) => {
+    const route = u.pathname.split('/').pop();
+    res.end(JSON.stringify(route === 'status' ? { network, founder: by } : route === 'inbox'
+      ? { items: [{ seq: 1, by, in: 'home', text: 'work' }] } : { pages: 1, items: [] }));
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const loop = f.start('loop', '--from', sender, '--once', '--no-sandbox', '--', 'sh', '-c', 'echo $$; exec sleep 20');
+  const done = new Promise(r => loop.once('exit', r));
+  const pid = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('job did not start')), 8000);
+    loop.stdout.once('data', b => { clearTimeout(timer); resolve(Number(b)); });
+  });
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  try {
+    loop.kill('SIGTERM'); await done;
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* collected */ } }
+});
+
+test('push refuses Git lock suffixes before contacting the node', async t => {
+  let reads = 0;
+  const f = await fixture('node', 'src/cli.ts', (_, res) => { reads++; res.end('{}'); });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  for (const ref of ['bad.lock', 'nested.lock/topic', 'refs/tags/release.lock']) {
+    const r = await f.run('push', 'test', ref);
+    assert.match(r.err, /\.lock/);
+  }
+  assert.equal(reads, 0);
+});
+
+test('wallet busy error identifies the writer and leaves the lock alone', async t => {
+  const pin = { network: newKey().id, program: newKey().id };
+  const f = await fixture('node', 'src/cli.ts', (_, res) => res.end(JSON.stringify(pin)));
+  t.after(f.close);
+  const path = join(f.cwd, 'shared.wallet.json');
+  writeFileSync(path + '.lock', String(process.pid));
+  await assert.rejects(Wallet.open(new Client(f.node, newKey()), new Connection(f.node), path, () => pin),
+    new RegExp('PID ' + process.pid + '\\b'));
+  assert.equal(readFileSync(path + '.lock', 'utf8'), String(process.pid));
+  assert.equal(existsSync(path), false);
+});
+
+test('bounty take explains why a trusted RPC is required before signing', async t => {
+  const f = await fixture('node', 'src/cli.ts', (u, res) => {
+    if (u.pathname.endsWith('/status')) return res.end(JSON.stringify({ network }));
+    if (u.pathname.endsWith('/market')) return res.end(JSON.stringify({ program: sender, market: sender, feeTo: sender,
+      payer: null, blockhash: { blockhash: network, lastValidBlockHeight: 99 } }));
+    if (u.pathname.endsWith('/bounties/1')) return res.end(JSON.stringify({ by, n: 1, funded: true, step: 'open',
+      mint: sender, amount: '700', deposit: '0', fee: 500 }));
+    assert.fail('unexpected request');
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const r = await f.run('bounty', 'take', '1');
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /--rpc or COMMONS_RPC to check the fee on Solana before you sign/);
 });

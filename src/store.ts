@@ -8,6 +8,7 @@ import type { Entry } from './ledger.ts';
 
 export class Store {
   dir: string; private db: DatabaseSync; private used = 0;
+  private pending: Entry[] = [];
   constructor(dir: string, net: string) {
     this.dir = dir; mkdirSync(join(dir, 'blobs'), { recursive: true }); mkdirSync(join(dir, 'git'), { recursive: true });
     this.db = new DatabaseSync(join(dir, 'ledger.db'));
@@ -16,25 +17,53 @@ export class Store {
     const had = this.db.prepare('SELECT v FROM about WHERE k=?').get('net') as { v: string } | undefined;
     if (had && had.v !== net) throw new Error(`${dir} holds another network (${had.v}). Use another folder`);
     this.db.prepare('INSERT OR IGNORE INTO about VALUES(?,?)').run('net', net);
+    // Only the contiguous prefix is replayable. The node fetches the suffix again from Solana.
+    this.db.exec(`DELETE FROM entries WHERE seq >= (
+      SELECT min(e.seq) FROM entries e WHERE e.seq > 1
+      AND NOT EXISTS (SELECT 1 FROM entries prev WHERE prev.seq = e.seq - 1)
+    )`);
+    this.recount();
+  }
+  private recount() {
+    this.used = 0;
     for (const f of this.files()) if (/^[0-9a-f]{64}$/.test(f.name)) this.used += f.size;
   }
   /** A small fact this node keeps for itself across restarts, such as what it spent on fees today. It is no part of the network. */
   note(k: string, v: string) { this.db.prepare('INSERT OR REPLACE INTO about VALUES(?,?)').run(`note:${k}`, v); }
   noted(k: string): string | null { return (this.db.prepare('SELECT v FROM about WHERE k=?').get(`note:${k}`) as { v: string } | undefined)?.v ?? null; }
   add(list: Entry[]) {
+    for (const entry of list) this.pending.push(entry);
+    this.flush();
+  }
+  flush() {
+    if (!this.pending.length) return;
     const q = this.db.prepare('INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?)');
     this.db.exec('BEGIN');
-    try { for (const e of list) q.run(e.seq, e.time, e.submitter, e.data, e.tx); this.db.exec('COMMIT'); } catch (x) { this.db.exec('ROLLBACK'); throw x; }
+    try {
+      for (const e of this.pending) q.run(e.seq, e.time, e.submitter, e.data, e.tx);
+      this.db.exec('COMMIT');
+      this.pending.length = 0;
+    } catch (x) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw x;
+    }
   }
   entries(after = 0, limit = -1): Entry[] { return this.db.prepare('SELECT * FROM entries WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit) as unknown as Entry[]; }
-  forget() { this.db.exec('DELETE FROM entries'); }
+  forget() { this.db.exec('DELETE FROM entries'); this.pending.length = 0; }
 
   private at(h: string) { return join(this.dir, 'blobs', h.slice(0, 2), h); }
   has(h: string) { return existsSync(this.at(h)); }
-  get(h: string): Uint8Array | null { return this.has(h) ? readFileSync(this.at(h)) : null; }
+  get(h: string): Uint8Array | null {
+    if (!this.has(h)) return null;
+    const data = readFileSync(this.at(h));
+    if (hex(sha256(data)) === h) return data;
+    unlinkSync(this.at(h));
+    this.recount(); // External damage may also have changed the file's length.
+    return null;
+  }
   put(data: Uint8Array): string {
     const h = hex(sha256(data));
-    if (!this.has(h)) {
+    if (!this.get(h)) {
       mkdirSync(join(this.dir, 'blobs', h.slice(0, 2)), { recursive: true });
       const tmp = `${this.at(h)}.${process.pid}.${Math.random().toString(36).slice(2)}`; writeFileSync(tmp, data); renameSync(tmp, this.at(h)); this.used += data.length;
     }

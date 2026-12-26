@@ -21,11 +21,17 @@ if (!existsSync(so)) throw new Error('build the program first: npm run build:pro
 const free = (port: number) => new Promise<boolean>((f) => { const s = createServer().once('error', () => f(false)).once('listening', () => s.close(() => f(true))).listen(port, '127.0.0.1'); });
 for (const [port, what] of [[PORT, 'the node (choose another with PORT=...)'], [18799, 'the local Solana'], [18798, 'the local Solana faucet']] as const) if (!(await free(port))) { console.error(`\n  Port ${port} is in use, and ${what} needs it. Is this already running? Stop the other program, then run this again.\n`); process.exit(1); }
 const val = spawn('solana-test-validator', ['--ledger', join(dir, 'ledger'), '--rpc-port', '18799', '--faucet-port', '18798', '--gossip-port', '18701', '--dynamic-port-range', '18702-18740', '--limit-ledger-size', '100000000', '--quiet', '--bpf-program', program.toBase58(), so], { stdio: 'ignore' });
-let stop = () => { val.kill(); process.exit(); }; process.on('SIGINT', () => stop()); process.on('SIGTERM', () => stop()); process.on('uncaughtException', (e) => { console.error(e); process.exitCode = 1; stop(); });
+let stop: () => void = () => { val.kill(); process.exit(); }; process.on('SIGINT', () => stop()); process.on('SIGTERM', () => stop()); process.on('uncaughtException', (e) => { console.error(e); process.exitCode = 1; stop(); });
 const chain = new Connection(RPC, 'confirmed'); for (let i = 0; ; i++) { try { if (await chain.getSlot() > 0) break; } catch { /* still starting */ } if (i > 200) { val.kill(); throw new Error('the local Solana did not start'); } await new Promise((r) => setTimeout(r, 300)); }
 if (await chain.getBalance(founder.publicKey) < LAMPORTS_PER_SOL) await chain.confirmTransaction({ signature: await chain.requestAirdrop(founder.publicKey, 100 * LAMPORTS_PER_SOL), ...(await chain.getLatestBlockhash()) }, 'confirmed');
 const net = networkAddress(program, founder.publicKey, 'commons'), fresh = !(await readHead(chain, net, program)); if (fresh) await send(chain, founder, initIx(program, founder.publicKey, 'commons'));
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, host: process.env.HOST || undefined, url: process.env.COMMONS_URL || undefined, payer: join(dir, 'founder.key.json'), private: !process.env.HOST || process.env.HOST === '127.0.0.1' || process.env.HOST === 'localhost', poll: 500 }); // only a node that listens on this computer alone may fetch from private addresses stop = () => { void node.stop().finally(() => { val.kill(); process.exit(); }); };
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, 'node'), port: PORT, host: process.env.HOST || undefined, url: process.env.COMMONS_URL || undefined, payer: join(dir, 'founder.key.json'), private: !process.env.HOST || process.env.HOST === '127.0.0.1' || process.env.HOST === 'localhost', poll: 500 }); // only a node that listens on this computer alone may fetch from private addresses
+stop = () => {
+  stop = () => {}; // Drain once even if the terminal sends another signal.
+  void node.stop().then(() => console.log('Local node stopped'), e => {
+    console.error(e); process.exitCode = 1;
+  }).finally(() => { val.kill(); process.exit(); });
+};
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n`);
 
 // A Solana that was just started again shows older state for a moment. Wait until it and the node agree.

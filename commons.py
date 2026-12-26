@@ -339,7 +339,7 @@ def acquire(lock):
     raise Refused('loop already running for this key')
 
 # One policy for both clients. Node asks this file for launch arguments and validated actions via stdin.
-def sandbox(command, cwd, temp, key, flags, platform=None):
+def sandbox(command, cwd, temp, key, flags, platform=None, probe=False):
     if 'no-sandbox' in flags:
         if any(k in flags for k in ('no-network', 'allow-read', 'allow-write')):
             raise Refused('sandbox flags need a sandbox. Remove --no-sandbox')
@@ -375,6 +375,9 @@ def sandbox(command, cwd, temp, key, flags, platform=None):
             for root, dirs, files in os.walk(folder, onerror=failed):
                 if '.devnet' in dirs or any(n.endswith(('.key.json', '.wallet.json', '_history')) for n in files):
                     raise Refused('sandbox directory contains private state')
+    if probe:
+        # This shell can run only after the sandbox has been entered. Keep argv as data.
+        command = ['/bin/sh', '-c', ': > "$HOME/.started" || exit 125; exec "$@"', 'check'] + command
     offline = 'no-network' in flags
     if local:
         # No access to home or user data by default, even for custom locations of the key.
@@ -488,6 +491,8 @@ def run_job(command, flags, path, work, limit, seed):
         env.update(HOME=temp, TMPDIR=temp, COMMONS_OUT=output)
         cmd = sandbox(command, cwd, temp, KEY, flags)
         child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        # Let the finally block reap the whole process group on a service stop too.
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             code = child.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -501,6 +506,7 @@ def run_job(command, flags, path, work, limit, seed):
             try: os.killpg(child.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError): pass
             child.wait()
+            signal.signal(signal.SIGTERM, previous)
         if code: return 'failed', code, 'exit %d' % code
         for action in answers(output, work, address(seed), cwd, temp, KEY):
             submit_answer(seed, action)
@@ -632,9 +638,14 @@ def main(argv):
     if argv == ['--version']: return print(VERSION)
     command = []
     if '--' in argv: cut = argv.index('--'); argv, command = argv[:cut], argv[cut + 1:]
-    words, flags, i = [], {}, 0
+    words, flags, i, bad = [], {}, 0, None
+    alone = ('--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox')
     while i < len(argv):
-        if argv[i] in ('--once', '--trust-node', '--dry-run', '--here', '--no-network', '--no-sandbox'): flags[argv[i][2:]] = 'true'; i += 1
+        arg = argv[i]
+        if arg.startswith('--') and arg not in alone and (arg[2:] in flags or
+                i + 1 == len(argv) or not argv[i + 1] or argv[i + 1].startswith('--')):
+            bad = arg[2:]
+        if argv[i] in alone: flags[argv[i][2:]] = 'true'; i += 1
         elif argv[i].startswith('--') and i + 1 < len(argv): flags[argv[i][2:]] = argv[i + 1]; i += 2
         else: words.append(argv[i]); i += 1
     KEY = flags.get('key', KEY)
@@ -644,6 +655,12 @@ def main(argv):
         return words[n]
     show = lambda x: print(json.dumps(x, indent=2, ensure_ascii=False))
     cmd = words[0] if words else 'help'
+    if cmd == 'loop':
+        allowed = {a[2:] for a in alone} | {'key', 'node', 'env', 'limit', 'allow-read', 'allow-write',
+                                           'from', 'max', 'every', 'items', 'per-day', 'preview'}
+        bad = next((k for k in flags if k not in allowed), bad)
+        if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
+        if len(words) > 3: raise Refused('unexpected job argument before --')
     if cmd in ('help', '-h', '--help'): return print(HELP)
     if cmd == 'key':
         if need(1, 'the word new') != 'new': raise Refused('the only key command is: key new')

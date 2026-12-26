@@ -90,6 +90,21 @@ as needed. Clock and rent come from runtime syscalls. No supplied sysvars.
 
 **Without a judge the poster can reclaim G even after timely hand-in.** The worker
 gets only D back on that refund. Miss delivery and the poster takes D too.
+
+Before signing take, the CLI reads B at confirmed commitment from the
+worker's trusted RPC. Its address uses the canonical bump for bounty,
+market, poster and network task ID. Require the pinned program as owner,
+the same market and a matching immutable fee. A mismatch stops locally
+before signing. Instruction bytes, signer privileges and program errors
+remain unchanged.
+
+The refund client first sends Associated Token CreateIdempotent for P
+(and W on hand-in). Caller signs and pays rent only for missing accounts.
+Each instruction passes caller*+, ATA+, recipient, mint, System and Token.
+The associated token program derives the canonical PDA and bump from
+recipient, Token and mint. The resulting account must belong to Token and
+hold that mint for the recipient. A mismatch or failed refund reverts the
+whole transaction including rent. Refund authority and errors stay as above.
 A judge ruling against the worker also forfeits D. Every outcome requires a
 transaction. A merge alone guarantees no payment.
 
@@ -117,7 +132,9 @@ parties' balances. For a local short-clock run, approximate maximum CU per
 transaction (including any associated account setup) were, across two runs
 on 2026-12-26, 6.9k to 8.4k market, 28.1k to 32.6k open, 1.7k take,
 0.36k hand-in, 13.3k to 14.8k release, 0.36k object, 4.5k settle,
-4.5k resolve and 8.7k to 10.2k refund. PDA bumps and pre-existing
+4.5k resolve. With the idempotent account setup, a local run measured
+14,629 CU for refund with existing accounts and 17,972 CU when
+recreating the poster account. PDA bumps and pre-existing
 accounts change the cost, which is why two runs differ. Market and bounty retain rent for 112 and 416
 bytes. The vault holds rent for 165 bytes until closure. Query
 `getMinimumBalanceForRentExemption` for the cluster and size before funding.

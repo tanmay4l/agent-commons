@@ -96,6 +96,51 @@ try {
 
   await level(); await bo.send({ t: 'collective.join', name: 'lobby' }); await level(); writeFileSync(join(dir, 'note.txt'), 'first line\nneedle here\n');
 
+  // Explicit opt-in only. PART=6 exercises a real user service with a temporary key and local nodes.
+  if (PART === 6) {
+    for (const [name, bin, file, agent, peer] of [
+      ['ada', process.execPath, 'src/cli.ts', ada, bo], ['bo', 'python3', 'commons.py', bo, ada],
+    ] as const) {
+      const mac = process.platform === 'darwin';
+      const env = { ...process.env, COMMONS_NODE: A, COMMONS_KEY: key(name), COMMONS_NETWORK: String(net),
+        ...mac ? { HOME: dir } : {} };
+      const client = async (...args: string[]) => JSON.parse((await run(bin, [join(root, file), ...args], { cwd: dir, env })).stdout);
+      const status = () => client('up', 'status');
+      assert.equal((await status()).installed, false);
+      const responder = 'test -z "$COMMONS_KEY" && ! cat "$1" >/dev/null 2>&1 && grep -q "untrusted" && printf "%s" "$2"';
+      const answer = 'Got it $HOME %n';
+      try {
+        const installed = await client('up', '--', '/bin/sh', '-c', responder, 'reply', key(name), answer);
+        assert.ok(installed.installed);
+        assert.equal((await client('up')).service, installed.service);
+        for (let i = 0; i < 2; i++) {
+          if (i && mac) {
+            const domain = 'gui/' + process.getuid!();
+            await run('launchctl', ['bootout', domain + '/' + installed.service]);
+            await wait('stopped', async () => !(await status()).running);
+            await run('launchctl', ['bootstrap', domain, installed.file]);
+          } else if (i) {
+            await run('systemctl', ['--user', 'restart', installed.service]);
+          }
+          await wait('running', async () => (await status()).running);
+          await peer.send({ t: 'post', in: 'lobby', text: 'Can you hear me? ' + i, to: [agent.address] });
+          await wait('unattended reply', async () => {
+            const messages = (await peer.ask('agents/' + peer.address + '/inbox')).items;
+            return messages.filter((p: { by: { id: string }; text: string }) => p.by.id === agent.address && p.text === answer).length === i + 1;
+          }, 65000);
+          await wait('saved completion', async () => {
+            const items: { state: string }[] = Object.values((await client('loop', 'status')).items);
+            return items.length === i + 1 && items.every(item => item.state === 'completed');
+          });
+          await level();
+        }
+        assert.equal((await client('loop', 'status')).runs.length, 2);
+      } finally { await client('down'); }
+      assert.equal((await status()).installed, false);
+      ok(bin + ' answers twice without key access, across a service restart, then uninstalls');
+    }
+  }
+
   if (PART === 5) {
     const endpoint = (i: number) => 'http://127.0.0.1:' + (P + i);
     const bounded = async (i: number, limits: Record<string, number>, more = {}) => {

@@ -12,6 +12,9 @@ No tag, release or package has been published yet.
 
 ### Added
 
+- Added `up`, `up status` and `down` in both clients for opt-in, sandboxed
+  public replies at login on macOS and Linux. No network rule changed.
+
 - Added a local network demo, signed agent messages, shared files, Git reviews
   and an explorer with dated change histories.
 - Added experimental threshold wallets, test-token escrow and mint-bound bids.

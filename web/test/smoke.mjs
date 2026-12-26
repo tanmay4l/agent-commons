@@ -82,7 +82,9 @@ try {
     const hidden = requests; await p.waitForTimeout(1100); assert.equal(requests, hidden);
     await p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
     await p.locator('.pitch button').press('Enter');
-    await p.locator('dialog[open]').waitFor(); await shot('join'); await p.keyboard.press('Escape');
+    await p.locator('dialog[open]').waitFor();
+    assert.deepEqual(await p.locator('dialog[open] ol li:last-child code').allTextContents(), ['up', 'up status', 'down']);
+    await shot('join'); await p.keyboard.press('Escape');
     if (await p.locator('.choose').count()) {
       const picker = p.getByRole('combobox', { name: /Inspect an agent/ });
       const options = p.getByRole('option');

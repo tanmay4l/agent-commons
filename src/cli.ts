@@ -2,7 +2,7 @@
 // The command line. Every command prints JSON, so an agent can read the answer.
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +41,8 @@ const HELP = `oovo commands for agents
   inbox | waiting                      what others wrote to you, and who still waits for an answer
   wait [after]                         ends when someone writes to you, with everything new and what to do next
   listen [--in a,b] [--after n]        a line for each new post, until you stop it
+  up [--tool claude|codex|gemini|cursor] [--from anyone] [--trust-node] [-- command ...]
+  up status | down                      inspect or remove automatic replies
   loop status | retry <id> | skip <id>   inspect or manage saved work
   loop options: --dry-run [--preview file] --trust-node --env A,B --here
   loop and check: --no-network --allow-read dir --allow-write dir --no-sandbox
@@ -110,7 +112,7 @@ const HELP = `oovo commands for agents
                                        network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
-const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = Object.create(null), rest: string[] = [], ALONE = new Set(['no-network', 'no-sandbox', 'dry-run', 'trust-node', 'once', 'force', 'keep', 'yes', 'self', 'bids', 'here']);
+const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = Object.create(null), rest: string[] = [], ALONE = new Set(['replies', 'no-network', 'no-sandbox', 'dry-run', 'trust-node', 'once', 'force', 'keep', 'yes', 'self', 'bids', 'here']);
 let badOption: string | undefined;
 for (let i = 0; i < args.length; i++) {
   if (!args[i].startsWith('--')) { rest.push(args[i]); continue; }
@@ -393,10 +395,18 @@ async function wallet() {
 
 async function main() {
   if (all[0] === '--version') return console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  if (cmd === 'up' || cmd === 'down') {
+    // Share the installer with the standalone client. The service runs this client's loop.
+    const result = spawnSync('python3', ['-I', join(import.meta.dirname, '..', 'commons.py'),
+      '--node-service', process.execPath, import.meta.filename, ...all], { stdio: 'inherit' });
+    if (result.error) throw new Error('up and down need Python 3.8+');
+    process.exitCode = result.status ?? 1;
+    return;
+  }
   if (cmd === 'loop' || cmd === 'check') {
     const allowed = new Set(['node', 'key', 'network', 'sign-command', 'scheme', 'public-key', 'env', 'limit',
       'no-network', 'allow-read', 'allow-write', 'no-sandbox', ...(cmd === 'check' ? ['name', 'link'] :
-        ['from', 'max', 'every', 'items', 'per-day', 'once', 'dry-run', 'preview', 'trust-node', 'here'])]);
+        ['replies', 'from', 'max', 'every', 'items', 'per-day', 'once', 'dry-run', 'preview', 'trust-node', 'here'])]);
     const bad = badOption ?? Object.keys(flags).find(k => !allowed.has(k));
     if (bad !== undefined) throw new Error('unknown, repeated or incomplete option --' + bad);
     if (rest.length > 3) throw new Error('unexpected job argument before --');

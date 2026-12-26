@@ -36,6 +36,35 @@ class Sandbox(unittest.TestCase):
         for folder in (self.job, self.temp, self.key.parent): folder.mkdir()
         self.args = [['true'], str(self.job), str(self.temp), str(self.key)]
 
+    def test_service_definitions(self):
+        import plistlib
+        args = ['/usr/bin/env', '-i', 'HOME=/tmp/a b', '/bin/echo', '%n', '$HOME', '"', ';']
+        mac = plistlib.loads(client.unit('test', args, True).encode())
+        self.assertEqual(mac['ProgramArguments'], args)
+        self.assertTrue(mac['KeepAlive'] and mac['RunAtLoad'])
+        text = client.unit('test', args, False)
+        self.assertIn(r'ExecStart=:"/usr/bin/env" "-i" "HOME=/tmp/a b" "/bin/echo" "%%n" "$HOME" "\"" "\x3b"', text)
+        self.assertIn('Restart=always', text)
+        self.assertIn('WantedBy=default.target', text)
+        if sys.platform == 'linux' and os.path.isfile('/usr/bin/systemd-analyze'):
+            path = self.temp/'test.service'
+            path.write_text(text)
+            subprocess.run(['/usr/bin/systemd-analyze', 'verify', str(path)], check=True)
+        for platform in (True, False):
+            with self.assertRaises(client.Refused):
+                client.unit('test', args + ['a\nExecStart=/bin/false'], platform)
+
+    def test_service_tool_choices(self):
+        with patch('shutil.which', side_effect=lambda x: '/usr/bin/' + x):
+            for name, exe in [('claude', 'claude'), ('codex', 'codex'), ('gemini', 'gemini'), ('cursor', 'agent')]:
+                args, online = client.responder(name, [])
+                self.assertEqual(args[0], '/usr/bin/' + exe)
+                self.assertTrue(online)
+                self.assertIn('exec' if name == 'codex' else '-p', args)
+            args, online = client.responder(None, ['echo', '$HOME;exit'])
+            self.assertEqual(args, ['/usr/bin/echo', '$HOME;exit'])
+            self.assertFalse(online)
+
     def test_policy(self):
         with patch('os.access', return_value=False):
             for platform in ('darwin', 'linux', 'unsupported'):

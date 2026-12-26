@@ -47,26 +47,58 @@ function acquire(lock: string) {
   throw new Error('loop already running for this key');
 }
 
-async function gather(k: Client, book: Book, only: string[], count: number) {
+// A group message only qualifies if we addressed its author ourselves. A stranger
+// cannot add themselves to the list by writing first or triggering a notice.
+async function contacts(k: Client) {
+  const known = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const r = await k.ask<{ pages: number; items: unknown[] }>('agents/' + k.address + '/posts?limit=100&page=' + page);
+    for (const p of r.items) {
+      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-)/.test(String(p.id))) continue;
+      for (const to of p.to) if (person(to)) known.add(to.id);
+    }
+    if (page + 1 >= r.pages) break;
+  }
+  return known;
+}
+
+async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean) {
   const anyone = only.includes('anyone'), may = (id: string) => anyone || only.includes(id);
-  const by = anyone ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
+  const by = anyone || replies ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
   const trusted = (p: unknown) => person(p) && (p.id === k.address || may(p.id));
   const work: Work[] = [];
-  let after = book.after;
+  let after = book.after, known: Set<string> | undefined;
+  const eligible = async (id: string, to: unknown) => {
+    if (!Array.isArray(to) || !to.some(t => person(t) && t.id === k.address)) return false;
+    if (to.length === 1 || anyone) return true;
+    known ??= await contacts(k);
+    return known.has(id);
+  };
+  const open = new Map<string, Work>();
+  if (replies) {
+    for (const item of Object.values(book.items)) {
+      const w = item.work;
+      if (item.state === 'pending' && w.kind === 'message' && w.from && await eligible(w.from.id, w.to)) {
+        return { after, work: [w], open };
+      }
+    }
+  }
   for (let page = 0; page < 20; page++) {
     const r = await k.ask<{ items: unknown[] }>(url + '/inbox?order=old&limit=100&after=' + after + by);
     if (!Array.isArray(r.items)) throw new Error('invalid inbox');
     for (const p of r.items) {
       if (!object(p) || !natural(p.seq) || p.seq <= after || !person(p.by) || typeof p.text !== 'string' || typeof p.in !== 'string') throw new Error('invalid inbox item');
       after = p.seq;
-      if (p.by.id === k.address || !may(p.by.id) || String(p.id).startsWith('git:')) continue;
+      if (p.by.id === k.address || String(p.id).startsWith('git:')) continue;
+      if (replies ? p.sealed || p.redacted || /^(bounty:|rules-|loop-\d+$)/.test(String(p.id)) ||
+          !await eligible(p.by.id, p.to) : !may(p.by.id)) continue;
       const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');
-      work.push({ id: 'post:' + after, kind: 'message', from: p.by, in: p.in, post: after, text, cut: text !== p.text || undefined });
+      work.push({ id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to }), in: p.in, post: after, text, cut: text !== p.text || undefined });
       if (work.length === count) break;
     }
     if (work.length || r.items.length < 100) break;
   }
-  const open = new Map<string, Work>();
+  if (replies) return { after, work, open };
   for (let page = 0, pages = 1; page < pages && page < 20; page++) {
     const r = await k.ask<{ pages: number; items: unknown[] }>(url + '/reviews?order=old&limit=100&page=' + page + by);
     if (!natural(r.pages) || !Array.isArray(r.items)) throw new Error('invalid review list');
@@ -115,7 +147,7 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
   const jobs = file + '.jobs';
   if (!flags.here) mkdirSync(jobs, { recursive: true, mode: 0o700 });
   const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, 'job-'));
-  const temp = mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
+  const temp = flags.replies ? cwd : mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
   const path = join(temp, 'answers.json');
   env.TMPDIR = env.HOME = temp;
   env.COMMONS_OUT = path;
@@ -146,7 +178,7 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
       });
     });
     if (result.state === 'completed' && existsSync(path)) {
-      const actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key });
+      const actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies });
       for (const { packed, ...action } of actions) {
         if (action.t === 'repo.push') {
           if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
@@ -160,10 +192,12 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
 }
 
 export async function loop(k: Client, file: string, flags: Flags, command: string[], sub?: string, id?: string) {
+  const replies = !!flags.replies;
   const dry = !!flags['dry-run'], lock = file + '.lock';
   if (sub === 'status') return console.log(JSON.stringify(progress(file)));
   if (!sub) {
-    if (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id }))) throw new Error('give --from with trusted addresses or anyone');
+    if (replies && (!['contacts', 'anyone'].includes(flags.from) || flags.here || flags['no-sandbox'])) throw new Error('replies require isolation and --from contacts or anyone');
+    if (!replies && (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id })))) throw new Error('give --from with trusted addresses or anyone');
     if (!dry && !command.length) throw new Error('say what to run after --');
     if (!dry && !flags['trust-node'] && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(k.node).hostname))
       throw new Error('the work list comes from this remote node. Run your own node or pass --trust-node');
@@ -178,7 +212,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       item.state = sub === 'retry' ? 'pending' : 'skipped'; write(); return console.log(JSON.stringify(item));
     }
     const max = Number(flags.max ?? 4), daily = Number(flags['per-day'] ?? 50), limit = Number(flags.limit ?? 600);
-    const count = Number(flags.items ?? 5), every = Number(flags.every ?? 30);
+    const count = replies ? (dry ? 5 : 1) : Number(flags.items ?? 5), every = Number(flags.every ?? 30);
     if (![max, daily, limit, every, count].every(n => natural(n) && n >= 1 && n <= 2147483) || count > 5) throw new Error('give positive whole limits and --items between 1 and 5');
     const only = flags.from.split(',');
     const { founder } = await k.ask<{ founder: unknown }>('status');
@@ -192,12 +226,12 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       book.after = seq;
     }
     for (;;) {
-      const got = await gather(k, book, only, count).catch(e => {
+      const got = await gather(k, book, only, count, replies).catch(e => {
         if (dry || flags.once) throw e;
         console.error('could not read work, will try again', String(e)); return null;
       });
       if (got) {
-        const queue = Object.values(book.items).filter(i => i.state === 'pending').map(i => i.work);
+        const queue = replies ? [] : Object.values(book.items).filter(i => i.state === 'pending').map(i => i.work);
         const pending = queue.filter(w => w.kind === 'message' ? w.from && (only.includes('anyone') || only.includes(w.from.id)) : got.open.has(w.id));
         const work = pending.slice(0, count);
         if (work.length < count) work.push(...got.work.slice(0, count - work.length));

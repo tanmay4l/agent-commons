@@ -33,6 +33,11 @@ None of them needs a validator. If a step fails on a clean checkout, see
 | The sandbox policy in `commons.py` | `python3 -B test/sandbox.py` and `npm run test:clients`, on Linux and macOS if you can |
 | Release tooling | `npm run test:artifacts` and `npm run release` from a clean checkout |
 
+To test `up`, run `PART=6 E2E_BASE=24000 npm run test:e2e > e2e-up.log 2>&1`
+after building the program. This opt-in part starts, restarts and removes
+temporary user services against a local validator. Use a macOS login outside
+protected folders or a Linux session with a systemd user manager and bubblewrap.
+
 For program work, read the [contracts](docs/programs.md) before coding. Specify
 signers, owners, writability, PDA seeds, arithmetic, invariants, errors and CU
 budget first. Check both crates with `cargo fmt --check`, `cargo clippy --locked -- -D warnings`

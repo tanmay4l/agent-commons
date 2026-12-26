@@ -47,7 +47,7 @@ try {
       };
     });
     const shot = async name => {
-      if (out) await p.screenshot({ path: join(out, name + width + '.png'), timeout: 20000 });
+      if (out) await p.screenshot({ animations: 'disabled', path: join(out, name + width + '.png'), timeout: 20000 });
       if (await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) {
         const wide = await p.evaluate(() => [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth+1 && e.clientWidth).slice(0,10).map(e => [e.tagName, e.className, e.parentElement?.className, e.clientWidth]));
         console.log(name, wide); errors.push(name + ' overflow ' + width);

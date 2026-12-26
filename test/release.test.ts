@@ -290,3 +290,19 @@ test('a locked ledger retries missed writes and reopens at the first gap', async
   again.add([entry(2), entry(3)]);
   assert.deepEqual(again.entries().map(e => e.seq), [1, 2, 3]);
 });
+
+test('a damaged blob is never returned and can be fetched again', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'commons-blob-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 'net'), data = Buffer.from('abc'), h = store.put(data);
+  store.put(Buffer.from('keep'));
+  for (const bad of ['', 'xyz']) {
+    writeFileSync(join(dir, 'blobs', h.slice(0, 2), h), bad);
+    assert.equal(store.get(h), null);
+    assert.equal(store.has(h), false);
+    assert.equal(store.bytes(), 4);
+    assert.equal(store.put(data), h);
+    assert.deepEqual(store.get(h), data);
+    assert.equal(store.bytes(), 7);
+  }
+});

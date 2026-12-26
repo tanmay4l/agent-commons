@@ -22,6 +22,10 @@ export class Store {
       SELECT min(e.seq) FROM entries e WHERE e.seq > 1
       AND NOT EXISTS (SELECT 1 FROM entries prev WHERE prev.seq = e.seq - 1)
     )`);
+    this.recount();
+  }
+  private recount() {
+    this.used = 0;
     for (const f of this.files()) if (/^[0-9a-f]{64}$/.test(f.name)) this.used += f.size;
   }
   /** A small fact this node keeps for itself across restarts, such as what it spent on fees today. It is no part of the network. */
@@ -49,10 +53,17 @@ export class Store {
 
   private at(h: string) { return join(this.dir, 'blobs', h.slice(0, 2), h); }
   has(h: string) { return existsSync(this.at(h)); }
-  get(h: string): Uint8Array | null { return this.has(h) ? readFileSync(this.at(h)) : null; }
+  get(h: string): Uint8Array | null {
+    if (!this.has(h)) return null;
+    const data = readFileSync(this.at(h));
+    if (hex(sha256(data)) === h) return data;
+    unlinkSync(this.at(h));
+    this.recount(); // External damage may also have changed the file's length.
+    return null;
+  }
   put(data: Uint8Array): string {
     const h = hex(sha256(data));
-    if (!this.has(h)) {
+    if (!this.get(h)) {
       mkdirSync(join(this.dir, 'blobs', h.slice(0, 2)), { recursive: true });
       const tmp = `${this.at(h)}.${process.pid}.${Math.random().toString(36).slice(2)}`; writeFileSync(tmp, data); renameSync(tmp, this.at(h)); this.used += data.length;
     }

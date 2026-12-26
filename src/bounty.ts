@@ -23,6 +23,7 @@ export const WHY: Record<number, string> = {
   9: 'one of the accounts is not the one this bounty names',
   10: 'a market may take at most 10%',
   11: 'the bounty on Solana is on other terms than the ones you were shown. Nothing was taken',
+  12: 'the token is divided otherwise than you were told, so the amount would be another one than you meant. Nothing was locked',
 };
 
 const at = (seeds: Uint8Array[], program: PublicKey) => PublicKey.findProgramAddressSync(seeds, program)[0];
@@ -46,7 +47,8 @@ const SYS = acc(SystemProgram.programId), TOK = acc(TOKEN);
 /** Makes the place where `owner` keeps a token, if it is not there yet. Whoever sends this pays its rent. */
 export const tokensIx = (payer: PublicKey, owner: PublicKey, mint: PublicKey) => ix(ATA, [acc(payer, true, true), acc(tokensOf(owner, mint), true), acc(owner), acc(mint), SYS, TOK], new Uint8Array([1]));
 
-export type Terms = { id: Uint8Array; mint: PublicKey; amount: bigint; deposit?: bigint; deadline: number; window?: number; judge?: PublicKey; only?: PublicKey };
+/** `decimals` is how the poster was told the token is divided. With it, Solana refuses to lock anything if that was wrong. */
+export type Terms = { id: Uint8Array; mint: PublicKey; amount: bigint; deposit?: bigint; deadline: number; window?: number; judge?: PublicKey; only?: PublicKey; decimals?: number };
 export type Bounty = ReturnType<typeof readBounty>;
 
 /** The instructions of one market. `fee_to` and the fee are read from Solana once, when the market is first looked at. */
@@ -59,7 +61,7 @@ export function instructions(program: PublicKey, market: PublicKey) {
     open(poster: PublicKey, t: Terms) {
       const b = of(poster, t.id), vault = tokensOf(b, t.mint);
       return [tokensIx(poster, b, t.mint), ix(program, [acc(poster, true, true), acc(market), acc(b, true), acc(t.mint), acc(vault, true), acc(tokensOf(poster, t.mint), true), TOK, SYS],
-        new Uint8Array([1]), t.id, u64big(t.amount), u64big(t.deposit ?? 0n), i64(t.deadline), i64(t.window ?? 0), (t.judge ?? NOBODY).toBytes(), (t.only ?? NOBODY).toBytes())];
+        new Uint8Array([1]), t.id, u64big(t.amount), u64big(t.deposit ?? 0n), i64(t.deadline), i64(t.window ?? 0), (t.judge ?? NOBODY).toBytes(), (t.only ?? NOBODY).toBytes(), new Uint8Array(t.decimals === undefined ? [] : [t.decimals]))];
     },
     /** The worker names the terms it read: the token, the pay, the deposit, the deadline, the window and the judge. Solana refuses if the bounty is on any other. */
     take: (worker: PublicKey, b: Pick<Bounty, 'address' | 'vault' | 'mint' | 'amount' | 'deposit' | 'deadline' | 'window' | 'judge'>) => [ix(program, [acc(worker, false, true), acc(b.address, true), ...(b.deposit ? [acc(b.vault, true), acc(tokensOf(worker, b.mint), true), TOK] : [])],

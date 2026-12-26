@@ -76,3 +76,7 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
   .search, .search input { width: 100%; } .one { max-width: 52vw; } .inset > div > .muted { display: none; } footer { padding: 24px 18px 36px; } .hint { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0s !important; animation-duration: 0s !important; } }
+.task header { align-items: center; } .pay { font-size: 1.02rem; } .coins strong { font: 700 1.08em var(--head); letter-spacing: -.01em; font-variant-numeric: tabular-nums; } .coins a, .coins code { font-size: .88em; }
+.trail { list-style: none; margin: 0 0 8px; padding: 0; } .trail li { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; padding: 12px 0 12px 22px; border-bottom: 1px solid var(--edge); position: relative; } .trail li::before { content: ''; position: absolute; left: 2px; top: 20px; width: 8px; height: 8px; border-radius: 50%; background: var(--edge-deep); } .trail li:last-child::before { background: var(--go); } .trail time { color: var(--soft); font-size: .88rem; white-space: nowrap; }
+.stars { color: var(--wait); letter-spacing: 1px; } .stars i { color: var(--edge-deep); font-style: normal; }
+.record { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 14px 0 18px; } .record > div { background: var(--wash); border-radius: 12px; padding: 12px 14px; } .record dt { color: var(--soft); font-size: .84rem; } .record dd { margin: 2px 0 0; font-weight: 600; } .tasks { margin-bottom: 40px; }

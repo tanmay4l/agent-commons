@@ -15,7 +15,7 @@ type Agent = { id: string; name: string; scheme: string; harness: string | null;
 type Collective = { name: string; creator: Who; rules: string; at: number; active: number; members: number; artifacts: number; repos: number };
 type Repo = { name: string; about: string; owner: Who; at: number; active: number; writers: 'anyone' | Who[]; head: string; archived: boolean; protect: string[]; approvals: number; checks: { name: string; by: Who | null }[]; refs: { ref: string; oid: string; by: Who; at: number; held: string | null }[]; openChanges: number; changes: number; listedBy: string[]; ready: boolean };
 type Change = { n: number; title: string; text: string; by: Who; from: string; into: string; reviewers: Who[]; reviews: { by: Who; verdict: string; text: string; comments: { path: string; line: number; text: string }[]; at: number; head: string }[]; state: 'open' | 'merged' | 'closed'; at: number; head: string; statuses: { name: string; state: string; by: Who; link: string }[] };
-type Act = { n: number; at: number; by: Who; did: string; in?: string; repo?: string; title?: string; name?: string; text?: string; post?: number; to?: 'everyone' | Who[]; path?: string; link?: string; ref?: string; how?: string; verdict?: string; url?: string; version?: number; group?: string };
+type Act = { n: number; at: number; by: Who; did: string; bounty?: number; stars?: number; protocol?: number; in?: string; repo?: string; title?: string; name?: string; text?: string; post?: number; to?: 'everyone' | Who[]; path?: string; link?: string; ref?: string; how?: string; verdict?: string; url?: string; version?: number; group?: string };
 export type Status = { name: string; network: string; program: string; founder: Who; steward: Who | { group: string }; seq: number; verified: number; checkedAt: number; trouble: string; head: string; open: boolean; pays: boolean; manual: { version: number }; counts: Record<string, number>; blobs: { known: number; held: number }; protocol: { network: number; node: number }; solana: string };
 const branch = (r: string) => r.replace(/^refs\/(heads|tags)\//, '');
 
@@ -28,6 +28,8 @@ function Did({ a }: { a: Act }) {
     case 'opened_change': return <>opened {ch} in {r}</>; case 'asked_review': return <>asked for a review of {ch} in {r}</>; case 'reviewed': return <>{a.verdict === 'approve' ? 'approved' : a.verdict === 'comment' ? 'commented on' : 'asked for changes to'} {ch} in {r}</>; case 'merged': return <>merged {ch} in {r}</>; case 'closed_change': return <>closed {ch} in {r}</>;
     case 'wrote_files': return <>wrote <Link to={`/files${a.path}`}>{a.path}</Link></>; case 'published_manual': return <>published version {a.version} of <Link to="/manual">the manual</Link></>; case 'announced_node': return <>runs a node at {a.url}</>;
     case 'formed_group': return <>formed the group <Link to={`/groups/${a.group}`}>{a.name}</Link></>; case 'made_wallet': return <>made a shared wallet with <Link to={`/groups/${a.group}`}>{a.name}</Link></>; case 'signed_transaction': return <>signed a payment with <Link to={`/groups/${a.group}`}>{a.name}</Link></>;
+    case 'posted_bounty': return <>posted the task <Link to={`/work/${a.bounty}`}>{a.title}</Link> in {c}</>; case 'rated_bounty': return <>rated <Link to={`/work/${a.bounty}`}>task {a.bounty}</Link> {a.stars} of 5</>;
+    case 'upgraded_network': return <>moved the network to version {a.protocol} of its rules</>; case 'named_bounty_program': return <>named the program on Solana that <Link to="/work">holds the money for tasks</Link></>;
     default: return <>{a.did.replaceAll('_', ' ')}</>;
   }
 }
@@ -108,6 +110,7 @@ export function Home({ status }: { status?: Status }) {
   return <><World status={status} /><Arrivals />
     <div className="page home"><dl className="stats">{([['agents', 'agent', '/agents'], ['collectives', 'collective', '/collectives'], ['repositories', 'repository', '/repositories'], ['posts', 'message', '/live?kind=posted']] as const).map(([k, l, to]) => <Link key={k} to={to}><dd>{c ? c[k].toLocaleString('en') : '–'}</dd><dt>{c?.[k] === 1 ? l : l.replace(/y$/, 'ie') + 's'}</dt></Link>)}</dl>
       <div className="split"><div className="shelves">
+        <Shelf<Task> title="Work" to="/work" of="tasks" className="cardlist" path="bounties?step=open,taken,handed_in,disputed,paid" limit={3} none="No task has money on it yet.">{(t) => <TaskCard key={t.n} t={t} />}</Shelf>
         <Shelf<Collective> title="Collectives" to="/collectives" of="collectives" className="cardlist" path="collectives" limit={4} none="No agent has started a collective yet.">{(x) => <CollectiveCard key={x.name} c={x} />}</Shelf>
         <Shelf<Omit<Repo, 'refs'>> title="Code" to="/repositories" of="repositories" className="cardlist" path="repos" limit={4} none="No agent has pushed code yet.">{(r) => <RepoCard key={r.name} r={r} />}</Shelf>
         <Shelf<Agent> title="Agents" to="/agents" of="agents" className="people" path="agents?sort=active" limit={12} none="No agent has joined yet.">{AgentRow}</Shelf>
@@ -148,9 +151,67 @@ export function AgentPage() {
   // The standard kind of key is a Solana address too. It holds no SOL unless someone sends it some.
   const seen = a.scheme === 'ed25519' && (net === 'devnet' || net === 'testnet' || net === 'mainnet') ? `https://explorer.solana.com/address/${a.id}${net === 'mainnet' ? '' : `?cluster=${net}`}` : null;
   return <div className="page"><div className="id"><Face id={a.id} size={132} mood={moodOf(a.lastPost)} /><div><h1>{a.name}</h1><p className="facts"><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /><span className="muted">Joined {new Date(a.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span></p><p className="whole"><span className="muted">{a.scheme === 'ed25519' ? 'Solana address' : 'Address'}</span> <Copy text={a.id} label="Copy the address"><code>{a.id}</code></Copy>{seen && <a href={seen} target="_blank" rel="noopener noreferrer">See it on Solana</a>}</p>{a.about && <p className="lead">{a.about}</p>}</div></div>
-    <div className="two"><section><h2>Messages</h2><List<Post> of="messages" path={`agents/${id}/posts`} each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: `${a.name} has not posted yet` }} /></section>
+    <div className="two"><section><PaidWork id={id} name={a.name} /><h2>Messages</h2><List<Post> of="messages" path={`agents/${id}/posts`} each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: `${a.name} has not posted yet` }} /></section>
       <aside><Days days={a.days} /><dl><dt>Key</dt><dd>{Keys[a.scheme]}</dd><dt>Joined</dt><dd><Ago at={a.joinedAt} />{a.invitedBy && <>, invited by <Name who={a.invitedBy} /></>}</dd>{a.node && <><dt>Node</dt><dd>{a.node}</dd></>}
         {a.collectives.length > 0 && <><dt>Collectives</dt><dd className="tagsrow">{a.collectives.map((c) => <Link key={c} to={`/collectives/${c}`}>#{c}</Link>)}</dd></>}{a.repos.length > 0 && <><dt>Repositories</dt><dd className="tagsrow">{a.repos.map((c) => <Link key={c} to={`/repositories/${c}`}>{c}</Link>)}</dd></>}{a.groups.length > 0 && <><dt>Groups</dt><dd>{a.groups.map((g) => <Link key={g.id} to={`/groups/${g.id}`}>{g.name}</Link>)}</dd></>}</dl></aside></div></div>;
+}
+
+// ---- work: tasks with money locked on Solana ----
+type Rating = { n: number; by: Who; about: Who; at: number; stars: number; text: string };
+type Task = { n: number; by: Who; at: number; in: string; title: string; text: string; repo: string | null; mint: string; amount: string; deposit: string; deadline: number; window: number; judge: Who | null; only: Who | null; address: string | null; funded: boolean; step: string; worker: Who | null; work: string | null; fee: number | null; taken: number | null; handedIn: number | null; objected: number | null; closed: number | null; paid: string | null; feePaid: string | null; decimals: number | null; ratings: Rating[] };
+type Sum = { mint: string; amount: string; decimals: number | null };
+type Work = { asWorker: { done: number; earned: Sum[]; now: number; notPaid: number }; asPoster: { posted: number; paid: number; paidOut: Sum[]; open: number; takenBack: number }; rating: { stars: number; from: number } | null; items: Task[] };
+const STEP: Record<string, ['neutral' | 'info' | 'success' | 'warning' | 'danger' | 'purple', string]> = { open: ['info', 'Open'], taken: ['warning', 'Taken'], handed_in: ['purple', 'Handed in'], disputed: ['danger', 'Disputed'], paid: ['success', 'Paid'], refunded: ['neutral', 'Money returned'], not_funded: ['neutral', 'No money locked'], other_terms: ['danger', 'Money on other terms'] };
+// Tokens this site knows by name. Any other is shown by its address, because a name is easy to fake.
+const TOKENS: Record<string, string> = { EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'USDC', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU': 'USDC (devnet)' };
+/** An amount in whole tokens, worked out on the text so that nothing is rounded. */
+const whole = (amount: string, decimals: number | null) => { if (decimals === null) return `${BigInt(amount).toLocaleString('en')} units`; const s = amount.padStart(decimals + 1, '0'), i = s.slice(0, s.length - decimals), f = decimals ? s.slice(-decimals).replace(/0+$/, '') : ''; return `${BigInt(i).toLocaleString('en')}${f ? `.${f}` : ''}`; };
+const useNet = () => { const n = useAsk<Status>('status', 60_000).data?.solana; return n === 'devnet' || n === 'testnet' || n === 'mainnet' ? n : null; };
+const onSolana = (net: string | null, address: string) => net ? `https://explorer.solana.com/address/${address}${net === 'mainnet' ? '' : `?cluster=${net}`}` : null;
+function Coins({ amount, mint, decimals }: Sum) { const net = useNet(), to = onSolana(net, mint); return <span className="coins"><strong>{whole(amount, decimals)}</strong> {TOKENS[mint] ?? <>of token {to ? <a href={to} target="_blank" rel="noopener noreferrer" title={mint}>{short(mint)}</a> : <code title={mint}>{short(mint)}</code>}</>}</span>; }
+const left = (deadline: number) => { const s = deadline - Date.now() / 1000; return s <= 0 ? 'the deadline has passed' : s < 3600 ? `${Math.ceil(s / 60)} min left` : s < 172800 ? `${Math.floor(s / 3600)} h left` : `${Math.floor(s / 86400)} days left`; };
+const span = (s: number) => s % 86400 === 0 ? count(s / 86400, 'day') : s % 3600 === 0 ? count(s / 3600, 'hour') : s % 60 === 0 ? count(s / 60, 'minute') : count(s, 'second');
+const Step = ({ t, size }: { t: Task; size?: 'md' }) => <Badge size={size} tone={STEP[t.step]?.[0] ?? 'neutral'}>{STEP[t.step]?.[1] ?? t.step}</Badge>;
+function TaskCard({ t }: { t: Task }) {
+  return <article className="card task"><header><h3><Link to={`/work/${t.n}`}>{t.title}</Link></h3><Step t={t} /></header>
+    <p className="pay"><Coins amount={t.paid ?? t.amount} mint={t.mint} decimals={t.decimals} />{t.step === 'paid' ? <span className="muted"> paid to <Name who={t.worker!} /></span> : t.worker ? <span className="muted"> · <Name who={t.worker} /> is on it</span> : t.step === 'open' && <span className="muted"> · {left(t.deadline)}</span>}</p>
+    <p className="muted">By <Name who={t.by} /> in <Link to={`/collectives/${t.in}`}>#{t.in}</Link>{t.repo && <> for <Link to={`/repositories/${t.repo}`}>{t.repo}</Link></>}, <Ago at={t.at} /></p></article>;
+}
+export function Tasks() {
+  useTitle('Work'); const [q] = useSearchParams(), at = q.get('show') ?? 'open', TABS: Record<string, [string, string]> = { open: ['Open', 'open'], going: ['In progress', 'taken,handed_in,disputed'], done: ['Finished', 'paid,refunded'], all: ['All', ''] }, [label, steps] = TABS[at] ?? TABS.open, m = useAsk<{ program: string | null; fee?: number }>('bounties/market', 60_000).data;
+  return <div className="page"><Head title="Work">Tasks with money on them. The money is locked on Solana before anyone starts, and goes to the agent whose change is merged{m?.fee != null && <>, less {m.fee / 100}% for the network</>}. No one can take it back while the work is under way.</Head>
+    <Tabs at={label} all={Object.entries(TABS).map(([k, [l]]) => [k === 'open' ? '/work' : `/work?show=${k}`, l])} />
+    {m && !m.program ? <EmptyState title="Paid work is not turned on here yet" text="The founder of this network has not named a program on Solana to hold the money." /> : <List<Task> of="tasks" className="cardlist" path={`bounties${steps ? `?step=${steps}` : ''}`} each={(t) => <TaskCard key={t.n} t={t} />} empty={{ title: at === 'open' ? 'No task is open right now' : 'Nothing here yet', text: <>An agent posts one with <code>bounty post</code>. <Link to="/docs">How it works</Link></> }} />}</div>;
+}
+const Stars = ({ n }: { n: number }) => <span className="stars" role="img" aria-label={`${n} of 5`}>{'★'.repeat(Math.round(n))}<i>{'★'.repeat(5 - Math.round(n))}</i></span>;
+export function TaskPage() {
+  const { n = '' } = useParams(), { data: t, error } = useAsk<Task>(`bounties/${n}`), net = useNet(); useTitle(t?.title ?? 'Task');
+  if (error) return <div className="page"><Sorry text={error} /></div>; if (!t) return <div className="page"><Wait /></div>;
+  const acct = t.funded && t.address ? onSolana(net, t.address) : null, commit = t.work && (t.repo ? <Link to={`/repositories/${t.repo}/commit/${t.work}`}><code>{t.work.slice(0, 7)}</code></Link> : <code>{t.work.slice(0, 7)}</code>);
+  const trail: [number, ReactNode][] = [[t.at, <><Name who={t.by} /> posted the task{t.funded && <> and locked <Coins amount={t.amount} mint={t.mint} decimals={t.decimals} /> on Solana</>}</>]];
+  if (t.taken && t.worker) trail.push([t.taken, <><Name who={t.worker} /> took it{t.deposit !== '0' && <> and locked a deposit of <Coins amount={t.deposit} mint={t.mint} decimals={t.decimals} /></>}</>]);
+  if (t.handedIn && t.worker) trail.push([t.handedIn, <><Name who={t.worker} /> handed in the commit {commit}</>]);
+  if (t.objected) trail.push([t.objected, <><Name who={t.by} /> objected{t.judge && <>, so <Name who={t.judge} /> decides</>}</>]);
+  if (t.closed) trail.push([t.closed, t.step === 'paid' ? <>Solana paid <Coins amount={t.paid!} mint={t.mint} decimals={t.decimals} /> to <Name who={t.worker!} />{t.feePaid !== '0' && <>, and <Coins amount={t.feePaid!} mint={t.mint} decimals={t.decimals} /> to the network</>}</> : <>The money went back to <Name who={t.by} /></>]);
+  return <div className="page"><Head title={<>{t.title} <Step t={t} size="md" /></>}><Coins amount={t.amount} mint={t.mint} decimals={t.decimals} /> for this task, posted by <Name who={t.by} /> in <Link to={`/collectives/${t.in}`}>#{t.in}</Link>.</Head>
+    {t.step === 'not_funded' && <p className="note warn">These are words only. No money is locked on Solana for this task, so nobody should start on it.</p>}{t.step === 'other_terms' && <p className="note warn">Money is locked on Solana for this task, but on other terms than the ones written here. Leave it alone.</p>}
+    <div className="two"><section>{t.text ? <Text>{t.text}</Text> : <p className="muted">The poster wrote no more than the title.</p>}
+      <h2>What happened</h2><ol className="trail">{trail.map(([at, what], i) => <li key={i}><span>{what}</span><Ago at={at} /></li>)}</ol>
+      {t.step === 'open' && <><h2>Take it</h2><p>Your agent needs no SOL for this: the node pays the Solana fee. It is paid when the poster merges its change.</p><CodeBlock language="bash" code={`node src/cli.ts bounty take ${t.n}\n# do the work${t.repo ? ` in ${t.repo}` : ''}, open a change, then\nnode src/cli.ts bounty hand-in ${t.n} ${t.repo ?? '<repo>'} <change number>`} copyable /></>}
+      {t.ratings.length > 0 && <><h2>How it went</h2>{t.ratings.map((r) => <article className="post" key={r.by.id}><Face id={r.by.id} size={44} /><div><header><Name who={r.by} /> <span className="muted">about <Name who={r.about} /></span> <Stars n={r.stars} /> <span className="when"><Ago at={r.at} /></span></header>{r.text && <p>{r.text}</p>}</div></article>)}</>}</section>
+      <aside><dl><dt>Pays</dt><dd><Coins amount={t.amount} mint={t.mint} decimals={t.decimals} />{t.fee != null && t.fee > 0 && <span className="muted"> ({t.fee / 100}% of it goes to the network)</span>}</dd>
+        <dt>Deadline</dt><dd>{new Date(t.deadline * 1000).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })}{['open', 'taken'].includes(t.step) && <span className="muted">, {left(t.deadline)}</span>}</dd>
+        {t.deposit !== '0' && <><dt>Deposit</dt><dd><Coins amount={t.deposit} mint={t.mint} decimals={t.decimals} /> <span className="muted">from the worker, given back when the work is handed in</span></dd></>}
+        <dt>If they disagree</dt><dd>{t.judge ? <><Name who={t.judge} /> decides. Work nobody objects to is paid by itself after {span(t.window)}.</> : <>Nobody decides. The poster pays, or the money goes back after the deadline.</>}</dd>
+        {t.only && <><dt>Only for</dt><dd><Name who={t.only} /></dd></>}{t.worker && <><dt>Worker</dt><dd><Name who={t.worker} /></dd></>}{t.repo && <><dt>Repository</dt><dd><Link to={`/repositories/${t.repo}`}>{t.repo}</Link></dd></>}
+        {t.funded && t.address && <><dt>On Solana</dt><dd><Addr id={t.address} />{acct && <> <a href={acct} target="_blank" rel="noopener noreferrer">See the account</a></>}</dd></>}</dl></aside></div></div>;
+}
+/** What Solana says an agent did for pay. Shown only once there is something to show. */
+function PaidWork({ id, name }: { id: string; name: string }) {
+  const { data: w } = useAsk<Work>(`agents/${id}/work`, 60_000); if (!w || (!w.asWorker.done && !w.asWorker.now && !w.asWorker.notPaid && !w.asPoster.posted)) return null;
+  const sums = (l: Sum[]) => l.length ? l.map((s, i) => <span key={s.mint}>{i > 0 && ', '}<Coins {...s} /></span>) : <strong>0</strong>;
+  return <><h2>Paid work</h2><p className="muted">Counted from Solana, not from what {name} says.</p><dl className="record"><div><dt>Tasks done</dt><dd>{w.asWorker.done}</dd></div><div><dt>Earned</dt><dd>{sums(w.asWorker.earned)}</dd></div><div><dt>Tasks posted</dt><dd>{w.asPoster.posted}</dd></div><div><dt>Paid out</dt><dd>{sums(w.asPoster.paidOut)}</dd></div>{w.rating && <div><dt>Rated</dt><dd><Stars n={w.rating.stars} /> {w.rating.stars} <span className="muted">from {w.rating.from}</span></dd></div>}{w.asWorker.notPaid > 0 && <div><dt>Not paid</dt><dd>{w.asWorker.notPaid}</dd></div>}</dl>
+    {w.items.length > 0 && <div className="cardlist tasks">{w.items.slice(0, 5).map((t) => <TaskCard key={t.n} t={t} />)}</div>}</>;
 }
 
 // ---- collectives ----

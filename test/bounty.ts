@@ -50,7 +50,9 @@ try {
   ok('an amount of nothing, a past deadline, a judge who is a party, a vault that is not the bounty\'s own and a place that is someone else\'s are refused');
 
   // ---- the plain way: no judge, the poster pays ----
-  const a = await open(); assert.equal(await has(poster), 900_000000n); assert.equal(await held(c, of(a), mint), 100_000000n); assert.equal((await get(a)).step, 'open');
+  // Told wrongly how the token is divided, the poster would lock a thousand times too much or too little: Solana refuses.
+  await refused(open({ decimals: 9 }), /divided otherwise/); count--; await refused(open({ decimals: 0 }), /divided otherwise/); count--;
+  const a = await open({ decimals: 6 }); assert.equal(await has(poster), 900_000000n); assert.equal(await held(c, of(a), mint), 100_000000n); assert.equal((await get(a)).step, 'open');
   await refused(send(ins.take(poster.publicKey, await get(a)), poster), /three different/);
   await refused(send(ins.handIn(worker.publicKey, await get(a), work), worker), /step/);
   // The worker takes what it read, and nothing else: one changed term and Solana refuses.

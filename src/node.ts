@@ -236,14 +236,19 @@ export async function startNode(cfg: Config) {
   }
   /** What Solana says an agent did, counted from finished bounties. Nothing here comes from what anyone claims. */
   async function workOf(id: string) {
-    const all = await money(), tasks = state.bounties.map((t) => showTask(t, all)).filter((t) => t.funded), sum = (l: typeof tasks, k: 'paid' | 'amount') => { const m = new Map<string, bigint>(); for (const t of l) m.set(t.mint, (m.get(t.mint) ?? 0n) + BigInt(t[k] ?? 0)); return [...m].map(([mint, amount]) => ({ mint, amount: String(amount) })); };
+    const all = await money(), tasks = state.bounties.map((t) => showTask(t, all)).filter((t) => t.funded), sum = (l: typeof tasks, k: 'paid' | 'amount') => { const m = new Map<string, bigint>(); for (const t of l) m.set(t.mint, (m.get(t.mint) ?? 0n) + BigInt(t[k] ?? 0)); return Promise.all([...m].map(async ([mint, amount]) => ({ mint, amount: String(amount), decimals: (await coinOf(mint).catch(() => null))?.decimals ?? null }))); };
     const did = tasks.filter((t) => t.worker?.id === id), posted = tasks.filter((t) => t.by.id === id), stars = tasks.flatMap((t) => t.ratings).filter((r) => r.about.id === id).map((r) => r.stars);
     return {
-      agent: tag(id), asWorker: { done: did.filter((t) => t.step === 'paid').length, earned: sum(did.filter((t) => t.step === 'paid'), 'paid'), now: did.filter((t) => ['taken', 'handed_in', 'disputed'].includes(t.step)).length, notPaid: did.filter((t) => t.step === 'refunded').length },
-      asPoster: { posted: posted.length, paid: posted.filter((t) => t.step === 'paid').length, paidOut: sum(posted.filter((t) => t.step === 'paid'), 'amount'), open: posted.filter((t) => t.step === 'open').length, takenBack: posted.filter((t) => t.step === 'refunded').length },
+      agent: tag(id), asWorker: { done: did.filter((t) => t.step === 'paid').length, earned: await sum(did.filter((t) => t.step === 'paid'), 'paid'), now: did.filter((t) => ['taken', 'handed_in', 'disputed'].includes(t.step)).length, notPaid: did.filter((t) => t.step === 'refunded').length },
+      asPoster: { posted: posted.length, paid: posted.filter((t) => t.step === 'paid').length, paidOut: await sum(posted.filter((t) => t.step === 'paid'), 'amount'), open: posted.filter((t) => t.step === 'open').length, takenBack: posted.filter((t) => t.step === 'refunded').length },
       rating: stars.length ? { stars: Math.round(stars.reduce((x, y) => x + y, 0) / stars.length * 10) / 10, from: stars.length } : null,
-      items: [...did, ...posted.filter((t) => t.worker?.id !== id)].sort((x, y) => y.n - x.n).slice(0, 20),
+      items: await coined([...did, ...posted.filter((t) => t.worker?.id !== id)].sort((x, y) => y.n - x.n).slice(0, 20)),
     };
+  }
+  /** How each token is divided, so that an amount can be shown in whole tokens. Only for tasks with money behind them: a made-up token costs Solana no question. */
+  async function coined<T extends { mint: string; funded: boolean }>(l: T[]): Promise<(T & { decimals: number | null })[]> {
+    const d = new Map<string, number | null>(); await Promise.all([...new Set(l.filter((t) => t.funded).map((t) => t.mint))].slice(0, 20).map(async (m) => d.set(m, (await coinOf(m).catch(() => null))?.decimals ?? null)));
+    return l.map((t) => ({ ...t, decimals: d.get(t.mint) ?? null }));
   }
   const COMPUTE = 'ComputeBudget111111111111111111111111111111', ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
   /** Sends a transaction for the bounty program to Solana. When it names this node as the one who pays the fee, the node signs for that and for nothing else:
@@ -259,9 +264,11 @@ export async function startNode(cfg: Config) {
       if (pays && i.keys.some((k) => k.pubkey.equals(payer!.publicKey))) throw new Refused('unauthorized', 'this node pays the fee, and takes no other part in a transaction');
     }
     if (pays && tx.signatures.length > 4) throw new Refused('invalid_input', 'too many signatures');
-    spend(`tx:${ip}`, 1, pays ? 20 : 60, 60_000); spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
+    spend(`tx:${ip}`, 1, pays ? 20 : 60, 60_000);
     if (pays) tx.partialSign(payer!);
     if (!tx.verifySignatures(true)) throw new Refused('unauthorized', 'a signature is missing or wrong');
+    // Counted against a key only once its signature is known to be its own.
+    spend(`tx:${tx.signatures.find((s) => !pays || !s.publicKey.equals(payer!.publicKey))?.publicKey.toBase58()}`, 1, 30, 60_000);
     // How long to wait for a block is this node's to say, not the sender's.
     tx.lastValidBlockHeight = (await freshHash()).lastValidBlockHeight;
     // What this node gives away in fees has an end. It is counted only for a transaction that is whole, and given back when Solana refused it before any fee.
@@ -434,10 +441,10 @@ export async function startNode(cfg: Config) {
           return { ...state.money!, fee: m.fee, feeTo: m.feeTo.toBase58(), payer: payer?.publicKey.toBase58() ?? null, blockhash: await freshHash(), token: mint ? await coinOf(mint) : undefined };
         }
         const all = await money();
-        if (b) return showTask(found(state.bounties[whole(new URLSearchParams({ n: b }), 'n', 0) - 1], 'bounty with that number'), all);
+        if (b) return (await coined([showTask(found(state.bounties[whole(new URLSearchParams({ n: b }), 'n', 0) - 1], 'bounty with that number'), all)]))[0];
         let l = state.bounties.map((t) => showTask(t, all)); const step = q.get('step'), by = q.get('by'), worker = q.get('worker'), within = q.get('in');
-        if (step) l = l.filter((t) => t.step === step); if (by) l = l.filter((t) => t.by.id === by); if (worker) l = l.filter((t) => t.worker?.id === worker); if (within) l = l.filter((t) => t.in === within);
-        return paged(l, q, (t) => t);
+        if (step) { const steps = step.split(','); l = l.filter((t) => steps.includes(t.step)); } if (by) l = l.filter((t) => t.by.id === by); if (worker) l = l.filter((t) => t.worker?.id === worker); if (within) l = l.filter((t) => t.in === within);
+        const pg = paged(l, q, (t) => t); return { ...pg, items: await coined(pg.items) };
       }
       case 'groups': if (b && c === 'rounds') { const g = found(state.groups.get(b), 'group of that id'), se = q.get('session'); return { items: g.rounds.filter((x) => !se || x.session === se) }; }
         if (b && c === 'wallet') {

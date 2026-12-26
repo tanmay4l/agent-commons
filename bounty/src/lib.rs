@@ -106,6 +106,7 @@ enum No {
     WrongAccount = 9,   // an account that is not the one the bounty names
     Fee = 10,           // a fee above the highest allowed
     OtherTerms = 11,    // the bounty is on other terms than the worker agreed to
+    Decimals = 12,      // the token is divided otherwise than the poster was told
 }
 fn no<T>(why: No) -> Result<T, ProgramError> {
     Err(ProgramError::Custom(why as u32))
@@ -240,11 +241,19 @@ fn open(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
     if !poster.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if data.len() != 128 {
+    if data.len() != 128 && data.len() != 129 {
         return Err(ProgramError::InvalidInstructionData);
     }
     if *token_program.address() != TOKEN || !mint.owned_by(&TOKEN) {
         return Err(ProgramError::IncorrectProgramId);
+    }
+    // The poster can name how the token is divided, as it was told. If that was wrong, the amount
+    // would be another one than the poster meant, and nothing is locked.
+    if data.len() == 129 {
+        let m = mint.try_borrow()?;
+        if m.len() != 82 || m[44] != data[128] {
+            return no(No::Decimals);
+        }
     }
     let fee = {
         if !market.owned_by(program_id) {

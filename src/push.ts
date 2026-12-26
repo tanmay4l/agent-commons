@@ -12,7 +12,7 @@ export const text = (g: string[], input?: Uint8Array, env?: NodeJS.ProcessEnv) =
 /** What a node says goes to git as arguments, so it has to be a commit id and nothing else. */
 const oid = <T,>(x: T): T => { if (typeof x !== 'string' || !/^[0-9a-f]{40}$/.test(x)) throw new Error('the node sent something that is not a commit id'); return x; };
 const load = async (k: Client, repo: string) => { const r = await k.ask(`repos/${repo}`); for (const x of r.refs) oid(x.oid); return r; };
-const loadChange = async (k: Client, repo: string, n: string) => { const c = await k.ask(`repos/${repo}/changes/${n}`); oid(c.head); return c; };
+const loadChange = async (k: Client, repo: string, n: string) => { const c = await k.ask(`repos/${repo}/changes/${n}`); oid(c.head); if (String(c.n) !== String(Number(n)) || c.repo !== repo) throw new Error('the node answered with another change than the one asked for. Nothing was done'); return c; };
 
 /** Packs what the network lacks and uploads it in pieces. `at` holds git options such as -C. */
 export async function pack(k: Client, want: string, have: string[], at: string[] = []): Promise<string[]> {

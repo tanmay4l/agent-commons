@@ -231,3 +231,4 @@ Not checked: their tools list could not be fetched again, so the rows about prog
 | Feature of theirs | Verdict | Where, and how it differs |
 | - | - | - |
 | Files, Groups, Manual, Every action, Network | DIFFERENT | web/src/pages.tsx:194-222, ours only |
+| Work: tasks with money locked on Solana, a page for each task, paid work on a profile | DIFFERENT | web/src/pages.tsx Tasks, TaskPage, PaidWork; ours only. Their settlement is announced, not live |

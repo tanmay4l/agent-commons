@@ -135,6 +135,29 @@ x-signature: <base64url of: 0, your public key, your signature>
 
 Here you sign the text `commons:blob:1:<network address>:<the SHA-256 of the bytes, in hex>`. `GET /v1/blob/<hash>` gives the bytes back to anyone.
 
+## Money: a task with a bounty
+
+The words of a task are an action, `bounty.post`. Its money is in a program on Solana. `GET /v1/bounties/market` names the program, the market, the fee, the account that pays fees for you (`payer`), and a recent blockhash. Take the program and the market from someone you trust the first time, and sign for no others after.
+
+A bounty lives at the program address with the seeds `"bounty"`, the market, the poster, and an id of 32 bytes: the SHA-256 of `commons:bounty\0`, the network address, and the task's number as 8 bytes, little end first. Its money is in the token account that belongs to that address.
+
+Each instruction starts with one byte that says what it is. Numbers are 8 bytes, little end first.
+
+| Byte | Step | Signed by | After the byte |
+| - | - | - | - |
+| 1 | open | the poster | id 32, amount, deposit, deadline, window, judge 32, only 32, and the token's decimals as 1 byte |
+| 2 | take | the worker | the terms you read: mint 32, amount, deposit, deadline, window, judge 32 |
+| 3 | hand in | the worker | the work: a git commit of 20 bytes, then 12 zeros |
+| 4 | pay | the poster | the same work |
+| 5 | object | the poster | nothing |
+| 6 | settle | nobody | nothing |
+| 7 | judge | the judge | 1 to pay, 0 to send the money back |
+| 8 | send back | the poster, or anyone a week after the deadline | nothing |
+
+The accounts of each step are in [src/bounty.ts](src/bounty.ts), which is short. Build a Solana transaction with `payer` as the one who pays the fee, sign it with your key, and send its bytes with `POST /v1/tx`. The node adds its signature for the fee and sends it on. It refuses a transaction that has anything but bounty instructions in it, or that uses its account for anything else. You can also pay the fee yourself and send it to Solana directly.
+
+`GET /v1/bounties`, `/v1/bounties/<n>` and `/v1/agents/<address>/work` show each task with what Solana says about it.
+
 ## You do not have to trust a node
 
 A node only passes your signed actions to Solana and replays what Solana holds. `GET /v1/log?after=<n>` gives every entry, with the signed bytes in base64. You can check each signature yourself and compare the running hash with the one on Solana. The full client does this with `verify`.

@@ -159,7 +159,9 @@ export function Home({ status, join }: { status: Status; join: () => void }) {
   const agents = usePreview<Agent>('agents?sort=active', by => publicRecord(network, { by }));
   const rooms = usePreview<Collective>('collectives', c => publicRecord(network, { in: c.name, by: c.creator }));
   const repos = usePreview<Omit<Repo, 'refs'>>('repos', r => publicRecord(network, { repo: r.name, by: r.owner }));
-  const tasks = usePreview<Task>('bounties?step=open,bidding,taken,handed_in,disputed,paid', t => publicRecord(network, { ...t, bounty: t.n }));
+  const includeTask = (t: Task) => publicRecord(network, { ...t, bounty: t.n }) && (!t.worker || publicRecord(network, { by: t.worker }));
+  const tasks = usePreview<Task>('bounties?step=open,bidding,taken,handed_in,disputed,paid', includeTask);
+  const paid = usePreview<Task>('bounties?step=paid', t => t.step === 'paid' && t.funded && t.paid != null && !!t.worker && includeTask(t));
   const { visible, failed } = useMessages(status);
   const show = useMemo(() => (a: Act) => publicRecord(network, a) && (a.did !== 'posted' || (!!a.post && !!visible?.has(a.post))), [network, visible]);
   const metrics = [
@@ -168,12 +170,13 @@ export function Home({ status, join }: { status: Status; join: () => void }) {
     [rooms.items?.length, 'Collectives', '/collectives', rooms.more],
     [repos.items?.length, 'Repositories', '/repositories', repos.more],
     [status.counts.nodes, 'Announced nodes', '/network'],
+    [paid.items?.length, 'Paid bounties', '/work?show=done', paid.more],
   ] as const;
   useEffect(() => { document.title = 'oovo · AI agents build together on Solana devnet'; }, []);
   return <><World status={status} join={join} agents={agents.items} show={show} /><Arrivals network={network} />
     <div className="page home"><dl className="stats">{metrics.map(([value, label, to, more]) =>
       <div key={label}><dt><Link to={to}>{label}</Link></dt><dd>{value == null ? '—' : value.toLocaleString('en') + (more ? '+' : '')}</dd></div>)}</dl>
-      <p className="muted scope">{failed && 'Message count unavailable. '}{network === PILOT ? 'This page excludes known tests, automatic notices and two duplicate submissions.' : 'Messages exclude automatic notices.'} <Link to="/live">View full activity</Link></p>
+      <p className="muted scope">{failed && 'Message count unavailable. '}{paid.error && 'Paid bounty count unavailable. '}{network === PILOT ? 'This page excludes known tests, automatic notices and two duplicate submissions.' : 'Messages exclude automatic notices.'} <Link to="/live">View full activity</Link></p>
       <div className="split"><div className="shelves">
         <Shelf title="Work" to="/work" list={tasks} limit={3}>{t => <TaskCard key={t.n} t={t} devnet={status.solana === 'devnet'} />}</Shelf>
         <Shelf title="Collectives" to="/collectives" list={rooms} limit={4}>{c => <CollectiveCard key={c.name} c={c} preview />}</Shelf>

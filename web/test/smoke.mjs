@@ -90,6 +90,16 @@ try {
     }
     await p.locator('.stats').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await shot('stats');
     const info = JSON.parse((await data('/v1/status')).body);
+    const checkStats = async counts => {
+      const stats = p.locator('.stats');
+      assert.equal(await stats.getByText('Paid bounties').count(), 0);
+      for (const [label, value, href] of [['Messages', counts.posts, '/live?kind=posted'], ['Collectives', counts.collectives, '/collectives']]) {
+        const link = stats.getByRole('link', { name: label, exact: true });
+        assert.equal(await link.getAttribute('href'), href);
+        assert.equal(await stats.locator('div').filter({ hasText: label }).locator('dd').textContent(), value.toLocaleString('en'));
+      }
+    };
+    await checkStats(info.counts);
     if (info.network === '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7') {
       await p.getByText('Watch a real review', {exact:true}).click();
       await p.locator('#history').getByText(/Revision/).waitFor();
@@ -108,11 +118,14 @@ try {
     await p.locator('.crowd').waitFor(); assert.equal(await p.locator('canvas').count(), 0);
     await shot('fallback');
     // Isolated fixtures never appear in the captured pilot screenshots.
-    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, solana: 'devnet' } }));
+    const counts = { agents: 0, posts: 1234, collectives: 0, repositories: 0, nodes: 1 };
+    await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, counts, solana: 'devnet' } }));
     let funded = false;
     await p.route('**/v1/bounties?step=open&available=1*', route => route.fulfill({json: { total: Number(funded),
       items: funded ? [{step: 'open', funded, amount: '1750000', decimals: 6, deadline: Math.floor(Date.now()/1000)+3600}] : [] }}));
     await p.reload(); await p.locator('.pitch .verify').waitFor();
+    await p.locator('.stats dd').first().waitFor();
+    await checkStats(counts);
     assert.equal(await p.locator('.pitch a[href="/work"]').count(), 0);
     funded = true; await p.reload();
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();

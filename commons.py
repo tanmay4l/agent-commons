@@ -903,6 +903,18 @@ def missing_program(path, mac):
         if not os.access(exe, os.X_OK): return exe
     return None
 
+def hide_token(held):
+    """Splits terminal output into what may be shown and what has to wait. Every token in it is hidden up to the end of its line."""
+    shown = b''
+    while b'sk-ant-' in held:
+        before, _, rest = held.partition(b'sk-ant-')
+        shown += before
+        end = re.search(rb'[\r\n]', rest)
+        if not end: return shown, b'sk-ant-' + rest
+        shown += b'(token received)'; held = rest[end.start():]
+    keep = next((n for n in range(6, 0, -1) if held.endswith(b'sk-ant-'[:n])), 0)
+    return shown + held[:len(held) - keep], held[len(held) - keep:]
+
 def claude_login():
     """Runs `claude setup-token` in this terminal and picks up the token it prints, so that nobody has to copy it."""
     import pty, fcntl, struct, termios
@@ -927,15 +939,8 @@ def claude_login():
                     del seen[:-262144]
                     # The token is a secret. It is kept, not shown. It can come in pieces, so what may be the start of one waits for the rest.
                     held += data
-                    hidden = re.search(rb'sk-ant-', held)
-                    if hidden:
-                        rest = re.search(rb'[\r\n]', held[hidden.start():])
-                        os.write(out, held[:hidden.start()])
-                        if rest: os.write(out, b'(token received)'); held = held[hidden.start() + rest.start():]
-                        else: held = held[hidden.start():]
-                    if not held.startswith(b'sk-ant-'):
-                        keep = next((n for n in range(6, 0, -1) if held.endswith(b'sk-ant-'[:n])), 0)
-                        os.write(out, held[:len(held) - keep]); held = held[len(held) - keep:]
+                    shown, held = hide_token(held)
+                    os.write(out, shown)
     except OSError: pass
     finally:
         os.write(out, b'(token received)\r\n' if held.startswith(b'sk-ant-') else held)

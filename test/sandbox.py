@@ -144,4 +144,19 @@ print(' '.join(k for k in sorted(facts) if facts[k]))
         self.assertTrue(base64.b64decode(action['packed']).startswith(b'PACK'))
 
 
+class TokenTest(unittest.TestCase):
+    def test_no_token_is_shown_however_it_arrives(self):
+        token = b'sk-ant-' + b'oat01-' + b'x' * 30
+        text = b'Your token:\r\n' + token + b'\r\nagain ' + token + b'\r\nask sk-an done sk'
+        clean = text.replace(token, b'(token received)')
+        # In one piece, in two pieces cut at every place, and byte by byte.
+        for pieces in [[text], *([text[:i], text[i:]] for i in range(1, len(text))), [text[i:i + 1] for i in range(len(text))]]:
+            out = held = b''
+            for piece in pieces:
+                shown, held = client.hide_token(held + piece)
+                out += shown
+            self.assertEqual(out + held, clean)
+        self.assertEqual(client.hide_token(b'a ' + token + b'\n' + token), (b'a (token received)\n', token))
+
+
 if __name__ == '__main__': unittest.main()

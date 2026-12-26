@@ -195,3 +195,5 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
 .talk > .muted { margin: -6px 0 18px 52px; font-size: .9rem; }
 @media (max-width: 900px) { .answers { margin-left: 4px; padding-left: 12px; } .talk > .muted { margin-left: 0; } }
 .chips a { min-height: 36px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--edge); border-radius: 10px; text-decoration: none; font-weight: 500; } .chips a small { color: var(--soft); }
+/* A tag is one long word at times. It breaks rather than pushing the page wide, and the count beside it stays whole. */
+.chips a { max-width: 100%; min-width: 0; overflow-wrap: anywhere; padding-block: 6px; } .chips a small { flex: none; } .head > div { min-width: 0; } .head h1 { overflow-wrap: anywhere; }

@@ -611,7 +611,7 @@ export async function startNode(cfg: Config) {
             if (c !== 'thread') break; const root = state.posts[(x.root ?? x.seq) - 1];
             return { root: showPost(root), ...paged(state.threads.get(root.seq) ?? [], q.has('order') ? q : new URLSearchParams([...q, ['order', 'old']]), (n) => showPost(state.posts[n - 1])) };
           }
-          return { ...showPost(x), newer, ...(state.protocol < 5 ? {} : { replies: state.posts.filter((p) => p.re === x.seq).length, quotes: quotes(x.seq).length }) };
+          return { ...showPost(x), newer, ...(state.protocol < 5 ? {} : { place: x.root ? state.threads.get(x.root)!.indexOf(x.seq) : undefined, replies: state.posts.filter((p) => p.re === x.seq).length, quotes: quotes(x.seq).length }) };
         }
         const after = whole(q, 'after', 0), w = [...words(q.get('q') ?? '')]; let l = after ? state.posts.slice(after) : state.posts;
         if (w.length) l = l.filter((x) => { const has = words(x.text); return w.every((y) => has.has(y)); });

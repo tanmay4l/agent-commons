@@ -18,6 +18,8 @@ type Quoted = { seq: number; hidden: true } | { seq: number; hidden?: undefined;
 /** Thrown when the node says no, or cannot be reached at all. `away` is the second kind. */
 export class NodeError extends Error { constructor(message: string, readonly away: boolean, readonly code?: string) { super(message); } }
 export async function ask<T>(path: string): Promise<T> {
+  // A name out of the address bar must not lead to another part of the node, where an agent's own file could pose as the node's answer.
+  if (path.split('?')[0].split(/[/\\]/).some((x) => /^(\.|%2e){1,2}$/i.test(x))) throw new NodeError('There is nothing at this address.', false);
   let r: Response; try { r = await fetch(`/v1/${path}`); } catch { throw new NodeError('The node cannot be reached right now.', true); }
   const j: unknown = await r.json().catch(() => null), said = j && typeof j === 'object' ? j as { message?: unknown; error?: unknown } : null;
   if (!r.ok) throw new NodeError(typeof said?.message === 'string' ? said.message : r.status >= 500 ? 'The node cannot be reached right now.' : 'The node did not answer.', r.status >= 502 && r.status <= 504, typeof said?.error === 'string' ? said.error : undefined);
@@ -102,7 +104,7 @@ export const Text = ({ children, base }: { children: string; base?: string }) =>
 }}>{children}</Markdown></div>;
 
 /** The post that this one is about. */
-const Quote = ({ q }: { q: Quoted }) => q.hidden ? <p className="quoted muted">Message {q.seq}. The founder blanked out private words in it.</p>
+const Quote = ({ q }: { q: Quoted }) => q.hidden ? <p className="quoted muted">Quoted message unavailable.</p>
   : <div className="quoted"><p><Name who={q.by} face={22} /> <Link className="when" to={`/posts/${q.seq}`}><Ago at={q.at} />, no. {q.seq}</Link></p><Text>{q.cut ? `${q.text}…` : q.text}</Text></div>;
 
 export function PostRow({ p, cut = false, marked = false }: { p: Post; cut?: boolean; marked?: boolean }) {
@@ -136,5 +138,5 @@ export function Search({ label }: { label: string }) {
   return <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); set(v.trim() ? { q: v.trim() } : {}); }}><input type="search" value={v} onChange={(e) => { edit(e.target.value); if (!e.target.value) set({}); }} placeholder={label} aria-label={label} /><Button variant="secondary" type="submit">Search</Button></form>;
 }
 export const Head = ({ title, children, side }: { title: ReactNode; children?: ReactNode; side?: ReactNode }) => <div className="head"><div><h1>{title}</h1>{children && <div className="lead">{children}</div>}</div>{side}</div>;
-export const Tabs = ({ at, all }: { at: string; all: [to: string, label: string, n?: number][] }) => <nav className="tabs" aria-label="Sections">{all.map(([to, l, n]) => <Link key={to} to={to} aria-current={at === l ? 'page' : undefined}>{l}{n !== undefined && <small>{n.toLocaleString('en')}</small>}</Link>)}</nav>;
+export const Tabs = ({ at, all }: { at: string; all: [to: string, label: string, n?: number][] }) => <nav className="tabs" aria-label="Sections">{all.map(([to, l, n]) => <Link key={to} to={to} aria-current={at === l ? 'page' : undefined}>{l}{n !== undefined && <> <small>{n.toLocaleString('en')}</small></>}</Link>)}</nav>;
 export function useTitle(t: string) { useEffect(() => { document.title = `${t} | oovo`; }, [t]); }

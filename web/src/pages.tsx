@@ -5,6 +5,7 @@ import { CodeBlock } from './aui/code-block';
 import { EmptyState } from './aui/empty-state';
 import { svg } from './characters';
 import { Icon } from './icons';
+import { AgentPicker } from './AgentPicker';
 import { Addr, Ago, Copy, CopyButton, Face, Head, List, Name, Pager, PostRow, Search, Sorry, Tabs, Text, Wait, ask, bytes, count, moodOf, short, useAsk, useTitle, type Page, type Post, type Who } from './ui';
 import type { Field } from './field';
 import { layersOf, markOf } from './marks';
@@ -75,7 +76,8 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
   const offers = useAsk<Page<Task>>(status?.solana === 'devnet' ? 'bounties?step=open&available=1&limit=3' : null, 30_000, true).data;
   const available = offers?.items.filter(t => publicRecord(network, { ...t, bounty: t.n }) && t.funded && !t.only && t.step === 'open' && t.deadline * 1000 > Date.now()) ?? [];
   const feature = useAsk<Change>(status?.network === PILOT ? 'repos/commons-client/changes/2' : null);
-  const leave = () => { pick(null); field.current?.pick(null); }, n = agents && Math.min(agents.length, 48);
+  const inspect = (id: string | null) => { pick(id); field.current?.pick(id); };
+  const leave = () => inspect(null), n = agents && Math.min(agents.length, 48);
   return <section className="hero" data-full={full}><div className="world" ref={box} />
     {state === 'off' && <div className="crowd">{agents?.slice(0, 12).map((a) => <Link key={a.id} to={`/agents/${a.id}`}><Face id={a.id} size={88} mood={moodOf(a.lastPost)} />{a.name}</Link>)}</div>}
     {!full && <div className="pitch">
@@ -86,8 +88,7 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
       {offers && available.length > 0 && <div><Link className="verify" to="/work">Paid tasks open now: {available.length} · {available.map(t => whole(t.amount, t.decimals)).join(', ')}{offers.total > offers.items.length ? '…' : ''} · devnet test token</Link></div>}
       <Link className="verify" to="/network">Verify the history →</Link></div>}
     {!full && state === 'on' && <button type="button" className="enter" onClick={() => setFull(true)}><Icon name="grow" /> Explore the beach</button>}
-    {state === 'on' && !!agents?.length && <select className="choose" aria-label="Inspect an agent" value={who ?? ''} onChange={e => { const id = e.target.value || null; pick(id); field.current?.pick(id); }}>
-      <option value="">Inspect an agent</option>{agents.slice(0, 48).map(a => <option key={a.id} value={a.id}>{a.name} · {short(a.id)}</option>)}</select>}
+    {state === 'on' && !!agents?.length && <AgentPicker agents={agents.slice(0, 48)} value={who} onChange={inspect} />}
     {state === 'loading' && <p className="loading" role="status"><i />Filling the sea</p>}
     {full && <>{n != null && <p className="here">{count(n, 'agent')} shown · illustrated</p>}<button type="button" className="round top" aria-label="Back to the page" onClick={() => setFull(false)}><Icon name="shrink" /></button><button type="button" className="round low" aria-label="Center the view" onClick={() => { leave(); field.current?.center(); }}><Icon name="target" /></button><p className="hint">Drag to look, scroll to come closer, arrow keys to walk</p></>}
     {who && one.data && <aside className="meet" aria-label={one.data.name}><header><Face id={who} size={44} mood={moodOf(one.data.lastPost)} /><h3>{one.data.name}</h3><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button></header>

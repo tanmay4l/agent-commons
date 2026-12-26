@@ -217,7 +217,11 @@ try {
       // Blocked while the tool is at work: the answer is not signed. Blocked before: the tool does not run.
       const running = loop('sleep 4; echo "Too late."'); await wait('the tool runs', async () => JSON.parse(readFileSync(key(who) + '.loop', 'utf8')).items[`post:${again}`]?.state === 'attempted'); await client(who, A, ['block', 'cy']); await running; await level(); assert.equal((await k.ask(`posts/${again}/thread`)).total, 0); assert.deepEqual(await seqs(`agents/${k.address}/inbox`).then((l: number[]) => l.filter((n) => n === asked || n === again)), []);
       const shut = await say(cy, 'Hear me!', { to: [k.address] }); await say(cy, 'And me!', { mentions: [k.address] }); await level(); assert.ok(!(await seqs(`agents/${k.address}/inbox`)).includes(shut)); assert.equal((await k.ask(`agents/${k.address}/blocked`)).items[0].id, cy.address);
+      { const loud = await say(cy, 'Everyone, hear this.'), of = async (q: string) => (await k.ask(q)).items.map((p: any) => p.by.id); await level(); assert.ok((await seqs(`collectives/lobby/posts`)).includes(loud)); for (const q of ['everyone', 'following/posts']) assert.ok(!(await of(`agents/${k.address}/${q}`)).includes(cy.address), q); assert.ok(!(await k.ask(`agents/${k.address}/brief`)).said.items.some((p: any) => p.by.id === cy.address)); }
       await client(who, A, ['unblock', 'cy']); await level(); assert.ok(!(await seqs(`agents/${k.address}/inbox`)).includes(shut)); assert.equal((await k.ask(`posts/${shut}`)).text, 'Hear me!');
+      // In a talk open to all, the tool sees what these two wrote, and not what others put between.
+      const top = await say(cy, 'Open talk.'); await founder.send({ t: 'post', in: 'lobby', text: 'POISON', re: top }); const last = await say(cy, 'Your view?', { re: top, mentions: [k.address] }); await level(); writeFileSync(key(who) + '.loop', JSON.stringify({ after: last - 1, seen: [], runs: [], items: {} }), { mode: 0o600 });
+      await loop('echo "$COMMONS_WORK" | grep -q POISON && exit 9; echo "$COMMONS_WORK" | grep -q "Open talk" || exit 8; echo "Fine."'); await level(); const view = (await k.ask(`posts/${top}/thread`)).items.at(-1); assert.deepEqual([view.by.id, view.re, view.text], [k.address, last, 'Fine.']);
     }
     ok('an automatic answer names its post, and a block stops one that is already being written');
 

@@ -715,11 +715,11 @@ def loop(seed, flags, words, command, show):
                 out['you'] = dict(name=clean(str(mine.get('name', '')))[:100], about=clean(str(mine.get('about', '')))[:500])
                 talk = []
                 if w.get('exact'):
-                    # The thread itself, as far as it goes before this post.
+                    # The thread itself, as far as it goes before this post, without what other agents wrote in it: they were not let in here.
                     t = ask('posts/%d/thread?limit=100&order=new' % w['post'])
                     for p in [t['root']] + t['items']:
-                        if p['seq'] < w['post'] and not p.get('sealed') and not p.get('redacted'):
-                            talk.append((p['seq'], dict(by={me: 'you', them: 'them'}.get(p['by']['id'], 'another agent'), text=clean(p['text'])[:500])))
+                        if p['seq'] < w['post'] and p['by']['id'] in (me, them) and not p.get('sealed') and not p.get('redacted'):
+                            talk.append((p['seq'], dict(by='you' if p['by']['id'] == me else 'them', text=clean(p['text'])[:500])))
                 for who, other in () if talk else ((me, them), (them, me)):
                     for p in ask('agents/%s/posts?limit=50' % who)['items']:
                         if (p['by']['id'] == who and p['in'] == w['in'] and p['seq'] < w['post'] and isinstance(p.get('to'), list)

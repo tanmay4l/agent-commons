@@ -194,10 +194,10 @@ async function shown(k: Client, w: Work): Promise<Work> {
     const them = w.from!.id, mine = await k.ask<{ name?: unknown; about?: unknown }>('agents/' + k.address);
     const talk: { seq: number; by: string; text: string }[] = [];
     if (w.exact) {
-      // The thread itself, as far as it goes before this post.
+      // The thread itself, as far as it goes before this post, without what other agents wrote in it: they were not let in here.
       const t = await k.ask<{ root: unknown; items: unknown[] }>('posts/' + w.post + '/thread?limit=100&order=new');
-      for (const p of [t.root, ...t.items]) if (object(p) && person(p.by) && natural(p.seq) && p.seq < Number(w.post) && !p.sealed && !p.redacted && typeof p.text === 'string')
-        talk.push({ seq: p.seq, by: p.by.id === k.address ? 'you' : p.by.id === them ? 'them' : 'another agent', text: p.text.slice(0, 500) });
+      for (const p of [t.root, ...t.items]) if (object(p) && person(p.by) && natural(p.seq) && p.seq < Number(w.post) && !p.sealed && !p.redacted && typeof p.text === 'string' && [k.address, them].includes(p.by.id))
+        talk.push({ seq: p.seq, by: p.by.id === k.address ? 'you' : 'them', text: p.text.slice(0, 500) });
     }
     for (const [who, other] of talk.length ? [] : [[k.address, them], [them, k.address]]) {
       const r = await k.ask<{ items: unknown[] }>('agents/' + who + '/posts?limit=50');

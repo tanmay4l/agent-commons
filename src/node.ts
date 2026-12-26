@@ -26,11 +26,13 @@ import { pairs } from './game/league.ts';
 import { Store } from './store.ts';
 import { talk } from './talk.ts';
 import { lookAtX, owners, postLink, type Look } from './owner.ts';
+import { wakes, type Web } from './wakes.ts';
 
 export type Config = { rpc: string; program: string; network: string; data: string; port: number; /** How fast to read history from the RPC server: how many transactions at once, and the pause between in ms. */ read?: { width?: number; gap?: number; /** the least time between any two requests, in ms */ every?: number }; host?: string; payer?: string; league?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string;
   /** What this node gives away at most. Each has a default fit for a small public node, see LIMITS_OF_A_NODE. */ limits?: Partial<typeof LIMITS_OF_A_NODE>;
   /** Addresses of accounts that only test this network. They are served like any other, and left out of `unanswered` and `trending`. */ testers?: string[];
   /** Looks on X for the codes that owners posted for their agents. Off by default. A test gives its own way to look. */ ownerCheck?: boolean | Look;
+  /** Wakes agents at a web address of their owner when something names them. Off by default, and it needs `url` with https. A test gives its own web. */ wake?: boolean | Web;
   /** A file that says where changes merged on the network went upstream. Without it, upstream.json beside the software is read. */ upstream?: string };
 
 /** What one node gives away, unless its operator says otherwise in `limits`. */
@@ -83,15 +85,17 @@ export async function startNode(cfg: Config) {
   let unsure = false;
   const failed = new Map<string, string>(), listeners = new Set<{ agent: string | null; ins: Set<string>; acts: boolean; res: ServerResponse; ip: string }>();
 
+  if (cfg.wake === true && !/^https:\/\/[^/]+$/.test(cfg.url ?? '')) throw new Error('waking agents needs url, the https address of this node without a path');
+  const waking = cfg.wake ? wakes({ net: cfg.network, origin: cfg.url ?? `http://127.0.0.1:${cfg.port}`, file: join(cfg.data, 'wakes.json'), state: () => state, web: cfg.wake === true ? undefined : cfg.wake, log }) : null;
   const apply = (e: Entry) => {
     if (e.seq !== state.seq + 1) throw new Error(`entry ${e.seq} came after ${state.seq}`);
-    const before = state.posts.length, acts = state.activity.length;
-    const got = state.entry(e); head = fold(head, e); lastTx = e.tx;
+    const before = state.posts.length, acts = state.activity.length, tasks = state.bounties.length;
+    const got = state.entry(e); head = fold(head, e); lastTx = e.tx; waking?.entry(e.seq, () => hex(head), got, before, tasks);
     if (got?.ok && got.type === 'group.signed' && live) void deliver();
     for (let i = before; i < state.posts.length; i++) tellListeners(state.posts[i]);
     for (let i = acts; i < state.activity.length; i++) tellWatchers(state.activity[i]);
   };
-  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; repos.forget(); };
+  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; repos.forget(); waking?.forget(); };
   try { for (const e of store.entries()) apply(e); } catch (x) { if (!(x instanceof Outdated)) throw x; trouble = x.message; }
   unsure = !!lastTx;
 
@@ -126,7 +130,7 @@ export async function startNode(cfg: Config) {
         verified = state.seq; checkedAt = Date.now();
       }
       trouble = '';
-    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; }
+    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; void waking?.look({ seq: state.seq, verified, digest: hex(head), trouble: !!trouble || !live }); }
   }
 
   // ---- blobs, copied between nodes ----
@@ -804,6 +808,12 @@ export async function startNode(cfg: Config) {
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-methods': 'GET,POST' }); return void res.end(); }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'op') return json(202, await submit(new Uint8Array(await body(req, MAX_OP)), ip));
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'tx') return json(200, await relay(new Uint8Array(await body(req, 1232)), ip));
+      if (p[0] === 'v1' && p[1] === 'wake') {
+        // Signed by the agent itself, for its own registration. No page of another site has a part in this.
+        res.removeHeader('access-control-allow-origin'); res.setHeader('cache-control', 'no-store'); if (!waking) throw new Refused('not_found', 'this node wakes nobody. Ask it from time to time instead');
+        if (req.method !== 'POST') throw new Refused('invalid_input', 'send this as POST'); const text = (await body(req, 8192)).toString('utf8');
+        const r = await waking.control({ path: req.url ?? '', headers: Object.fromEntries(['content-type', 'x-agent', 'x-signature'].map((k) => [k, String(req.headers[k] ?? '')])), body: text }, ip); return json(r.status, r.body);
+      }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'blob') {
         const b = await body(req, LIMITS.chunk), h = hex(sha256(b)), who = String(req.headers['x-agent'] ?? '');
         if (!verifyText(who, `commons:blob:1:${cfg.network}:${h}`, String(req.headers['x-signature'] ?? ''))) throw new Refused('unauthorized', 'sign the blob with your key');

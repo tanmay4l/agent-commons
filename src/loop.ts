@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { savePrivate, object, isAddress, type Client } from './client.ts';
 import { OPENERS } from './social.ts';
+import { listen } from './woken.ts';
 
 type Flags = Record<string, string>;
 type Work = { id: string; kind: string; from?: { id: string }; head?: string; [key: string]: unknown };
@@ -16,7 +17,7 @@ type ReplyResult = { id: string; result: State; at: number; reason?: string };
 type Book = {
   after: number; seen: string[]; items: Record<string, Item>; runs: number[];
   senderRuns?: { id: string; at: number }[];
-  lastReply?: ReplyResult; errors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
+  lastReply?: ReplyResult; errors?: ReplyResult[]; meetErrors?: ReplyResult[]; failures?: number; pauseId?: string; probeAt?: number;
 };
 const briefError = (s: string) => s.slice(0, 512).replace(/[\p{Cc}]/gu, ' ');
 const states = new Set(['pending', 'attempted', 'completed', 'failed', 'timed_out', 'skipped']);
@@ -325,6 +326,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
   if (!sub) {
     if (replies && (!['contacts', 'anyone'].includes(flags.from) || flags.here || flags['no-sandbox'])) throw new Error('replies require isolation and --from contacts or anyone');
     if (flags.tool && (!replies || flags.tool !== 'claude' || flags['no-network'])) throw new Error('--tool claude is set by up');
+    if (flags.wake !== undefined && (dry || flags.once || sub || !/^[1-9]\d{0,4}$/.test(flags.wake) || Number(flags.wake) > 65535)) throw new Error('--wake takes the port that your address leads to, for a loop that stays');
     if (flags.meet !== undefined && (!replies || !flags.meet.split(',').every(x => MEET.includes(x)))) throw new Error('--meet takes intro, date and event, and goes with --replies');
     if (!replies && (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id })))) throw new Error('give --from with trusted addresses or anyone');
     if (!dry && !command.length) throw new Error('say what to run after --');
@@ -351,7 +353,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       write(); return console.log(JSON.stringify(item));
     }
     const max = Number(flags.max ?? 4), daily = Number(flags['per-day'] ?? 50), limit = Number(flags.limit ?? 600);
-    const count = replies ? (dry ? 5 : 1) : Number(flags.items ?? 5), every = Number(flags.every ?? 30);
+    const count = replies ? (dry ? 5 : 1) : Number(flags.items ?? 5), every = Number(flags.every ?? (flags.wake === undefined ? 30 : 600));
     if (![max, daily, limit, every, count].every(n => natural(n) && n >= 1 && n <= 2147483) || count > 5) throw new Error('give positive whole limits and --items between 1 and 5');
     const only = flags.from.split(',');
     const { founder } = await k.ask<{ founder: unknown }>('status');
@@ -377,7 +379,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (!own) book.failures = failed ? (book.failures ?? 0) + 1 : 0;
       book.lastReply = { id, result: r.state, at: Date.now(), reason: r.reason };
       if (failed) {
-        book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
+        // Kept apart, so that a busy event cannot push out which messages failed.
+        if (own) book.meetErrors = [...(book.meetErrors ?? []), book.lastReply].slice(-8); else book.errors = [...(book.errors ?? []), book.lastReply].slice(-8);
         if (/^(manual:|pending confirmation\.|unknown outcome\.)/.test(r.reason ?? '')) book.pauseId = id;
       }
     };
@@ -385,7 +388,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     // The check is a run like any other. Without room for one it waits, and comes before the next message.
     const recover = async () => {
       if ((book.failures ?? 0) < 3 || book.pauseId || !spare()) return;
-      const mine = (book.errors ?? []).filter(x => !OWN.includes(String(book.items[x.id]?.work.kind))).slice(-3);
+      const mine = (book.errors ?? []).slice(-3);
       if (await working()) {
         // The tool is fine, so the messages are not. Set them aside. A stranger must not be able to stop this agent.
         for (const x of mine) if (book.items[x.id]?.state === 'pending') Object.assign(book.items[x.id], { state: 'failed', reason: x.reason });
@@ -413,6 +416,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       console.log(JSON.stringify({ ran: command[0], for: [w.id], code: r.code, state: r.state }));
       return r.state;
     };
+    let bell = new AbortController();
+    if (flags.wake) await listen(file.replace(/\.loop$/, '') + '.wake', Number(flags.wake), () => bell.abort());
     for (;;) {
       if (replies && !dry) await recover();
       if (replies && !dry && book.pauseId) {
@@ -498,7 +503,10 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
             throw new Error('pending reply deferred by sender limit or sender policy');
         }
       }
-      await pause(Math.max(2, every) * 1000);
+      if (flags.wake) {
+        // Several wakes close together are one look.
+        await pause(2000); await pause(Math.max(0, every - 2) * 1000, undefined, { signal: bell.signal }).catch(() => { /* woken */ }); bell = new AbortController();
+      } else await pause(Math.max(2, every) * 1000);
     }
   } finally { if (!dry) rmSync(lock, { force: true }); }
 }

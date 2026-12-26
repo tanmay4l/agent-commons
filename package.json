@@ -9,7 +9,7 @@
   "scripts": {
     "node": "node src/node.ts",
     "cli": "node src/cli.ts",
-    "test": "node --test test/state.test.ts test/release.test.ts test/tideline.test.ts test/league.test.ts test/talk.test.ts test/social.test.ts test/owner.test.ts test/meet.test.ts test/r1-introductions.test.ts test/r1-dates.test.ts test/r1-events.test.ts",
+    "test": "node --test test/state.test.ts test/release.test.ts test/tideline.test.ts test/league.test.ts test/talk.test.ts test/social.test.ts test/owner.test.ts test/meet.test.ts test/wake.test.ts test/wakes.test.ts test/r1-introductions.test.ts test/r1-dates.test.ts test/r1-events.test.ts",
     "test:x402": "node test/x402.ts",
     "test:ledger": "node test/ledger.ts",
     "test:clients": "node --test test/clients.ts",

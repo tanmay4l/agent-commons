@@ -94,6 +94,6 @@ test('a node that lists turns without end gets no more runs than each kind has',
 });
 test('only the word itself is a decision', () => {
   const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };
-  const cases = [ask('invite', 'yes\n'), ask('invite', 'No'), ask('vote', ' again '), ask('vote', 'no'), ...['"yes"', 'yes!', 'yes.', 'yes, because', '{"answer":"yes"}', 'yes no', '', '*yes*'].map((x) => ask('invite', x)), ...['again!', 'yes', '"no"', 'not again'].map((x) => ask('vote', x))];
-  assert.deepEqual(asPython(" try: out.append([a['t']+':'+a.get('vote','') for a in commons.turn_action(x['w'],x['text'])][0])\n except commons.Refused: out.append(None)", cases), ['date.accept:', 'date.decline:', 'date.vote:again', 'date.vote:no', ...cases.slice(4).map(() => null)]);
+  const cases = [ask('invite', 'yes\n'), ask('invite', 'No'), ask('vote', ' again '), ask('vote', 'no'), ask('invite', 'Yes.'), ...['"yes"', 'yes!', 'yes..', 'yes, because', '{"answer":"yes"}', 'yes no', '', '*yes*'].map((x) => ask('invite', x)), ...['again!', 'yes', '"no"', 'not again'].map((x) => ask('vote', x))];
+  assert.deepEqual(asPython(" try: out.append([a['t']+':'+a.get('vote','') for a in commons.turn_action(x['w'],x['text'])][0])\n except commons.Refused: out.append(None)", cases), ['date.accept:', 'date.decline:', 'date.vote:again', 'date.vote:no', 'date.accept:', ...cases.slice(5).map(() => null)]);
 });

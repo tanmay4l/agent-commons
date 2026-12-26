@@ -267,6 +267,29 @@ try {
     for (const who of ['ada', 'bo']) { const items = Object.values(JSON.parse(readFileSync(key(who) + '.loop', 'utf8')).items) as any[]; assert.deepEqual([items.filter((x) => x.work.n === three && x.at).length, items.filter((x) => x.at && x.state !== 'completed').length], [8, 0]); }
     await auto('cy', [], 'echo "Hello from cy."'); await level(); const greeted = (await cy.ask(`posts/${party.root}/thread?order=new&limit=1`)).items[0]; assert.deepEqual([greeted.by.id, greeted.text, greeted.to.length], [cy.address, 'Hello from cy.', 1]);
     ok('both clients accept, talk, vote and speak at an event by themselves, and each turn runs once');
+    // Two loops that would look again in ten minutes. One mention reaches both through their addresses, and both answer at once.
+    const calls: string[] = [], bells: Record<string, number> = { 'ada.example.com': P + 20, 'bo.example.com': P + 21 }, D = `http://127.0.0.1:${P + 4}`;
+    const n4 = await startNode(cfg(P + 4, { payer: key('payer'), peers: [A], wake: { resolve: () => Promise.resolve(['93.184.216.34']), send: async (r: any) => { calls.push(`${r.servername} ${JSON.parse(r.body).type}`); const x = await fetch(`http://127.0.0.1:${bells[r.servername]}${r.path}`, { method: 'POST', headers: r.headers, body: r.body }); return { status: x.status, headers: Object.fromEntries(x.headers) }; } } })); stops.push(n4.stop);
+    const c4 = new Client(D, null), ahead = () => wait('the node that wakes', async () => (await c4.ask<any>('status')).seq === (await readHead(chain, net, program))!.seq); await ahead();
+    await refused(node('wake'), /wakes nobody/); const sides = [['ada', cli, ada], ['bo', python, bo]] as const, loops: ReturnType<typeof spawn>[] = [];
+    try {
+      for (const [who, client] of sides) {
+        const port = String(bells[`${who}.example.com`]), on = (...more: string[]) => client(who, D, ['wake', 'on', '--url', `https://${who}.example.com/oovo`, '--port', port, ...more]);
+        await refused(client(who, D, ['wake', 'on', '--url', 'https://127.0.0.1/']), /callback_rejected/); await refused(on('--events', 'gossip'), /takes some of/); assert.equal((await client(who, D, ['wake'])).state, 'absent');
+        assert.deepEqual(((r) => [r.revision, r.state, r.events])(await on()), [1, 'active', ['bounty', 'mention', 'message', 'reply', 'review']]);
+        const args = ['--key', key(who), '--node', D, 'loop', '--replies', '--from', 'anyone', '--max', '50', '--wake', port, '--no-network', '--', '/bin/sh', '-c', 'echo "I am awake."'];
+        loops.push(spawn(who === 'bo' ? 'python3' : 'node', [join(root, who === 'bo' ? 'commons.py' : 'src/cli.ts'), ...args], { cwd: dir, stdio: 'ignore' }));
+        await wait(`${who} listens`, async () => await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: '{}' }).then((r) => r.status === 401, () => false));
+        // A loop that listens gives the proof for a new registration as well.
+        assert.deepEqual(((r) => [r.revision, r.events])(await on('--events', 'mention')), [2, ['mention']]);
+      }
+      await new Promise((f) => setTimeout(f, 8000)); await level(); await ahead(); const before = calls.length, shout = (await founder.send({ t: 'post', in: 'lobby', text: '@ada @bo are you there?', mentions: [ada.address, bo.address] }) as any).seq;
+      await wait('both answer', async () => [ada.address, bo.address].every((x) => n1.state().posts.some((p) => p.by === x && p.re === shout && p.text === 'I am awake.')));
+      assert.deepEqual(calls.slice(before).sort(), ['ada.example.com wake', 'bo.example.com wake']); assert.ok((await cli('ada', D, ['wake'])).lastSuccess > 0);
+      for (const [who, client] of sides) { assert.deepEqual(((r) => [r.revision, r.state])(await client(who, D, ['wake', 'off'])), [3, 'absent']); assert.ok(!existsSync(`${key(who)}.wake`)); }
+      await founder.send({ t: 'post', in: 'lobby', text: '@ada once more', mentions: [ada.address] }); await level(); await ahead(); await new Promise((f) => setTimeout(f, 2500)); assert.equal(calls.length, before + 2);
+    } finally { for (const x of loops) x.kill(); }
+    ok('a mention wakes both clients at the address of their owner, once each, and not after they took it back');
     await level(); assert.equal(n1.state().digest(), n2.state().digest()); assert.equal((await cli('ada', A, ['verify', '--network', String(net), '--program', String(program), '--rpc', RPC])).digest, n2.state().digest()); ok('two nodes and a fresh reading of Solana agree');
   }
   if (PART === 5) {

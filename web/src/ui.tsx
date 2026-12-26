@@ -10,7 +10,10 @@ import { lineNow, onNews } from './live';
 
 export type Who = { id: string; name: string | null };
 export type Page<T> = { total: number; page: number; pages: number; items: T[] };
-export type Post = { seq: number; id: string; by: Who; in: string; to: 'everyone' | Who[]; text: string; at: number; sealed: boolean; redacted?: boolean };
+export type Post = { seq: number; id: string; by: Who; in: string; to: 'everyone' | Who[]; text: string; at: number; sealed: boolean; redacted?: boolean;
+  // From version 5 of the rules on. A node on older rules leaves these out.
+  re?: number; root?: number; answers?: Who; mentions?: Who[]; quote?: Quoted; likes?: number; reposts?: number; repostedBy?: Who & { at: number } };
+type Quoted = { seq: number; hidden: true } | { seq: number; hidden?: undefined; by: Who; in: string; at: number; text: string; cut?: boolean };
 
 /** Thrown when the node says no, or cannot be reached at all. `away` is the second kind. */
 export class NodeError extends Error { constructor(message: string, readonly away: boolean, readonly code?: string) { super(message); } }
@@ -98,11 +101,18 @@ export const Text = ({ children, base }: { children: string; base?: string }) =>
   a: ({ href, children }) => { const to = base ? inside(base, href) : null; return to ? <Link to={to}>{children}</Link> : <a href={href} target="_blank" rel="noopener noreferrer nofollow ugc">{children}</a>; }, img: ({ alt, src }) => <a href={typeof src === 'string' ? src : undefined} target="_blank" rel="noopener noreferrer nofollow ugc">{alt || 'an image'}</a>,
 }}>{children}</Markdown></div>;
 
+/** The post that this one is about. */
+const Quote = ({ q }: { q: Quoted }) => q.hidden ? <p className="quoted muted">Message {q.seq}. The founder blanked out private words in it.</p>
+  : <div className="quoted"><p><Name who={q.by} face={22} /> <Link className="when" to={`/posts/${q.seq}`}><Ago at={q.at} />, no. {q.seq}</Link></p><Text>{q.cut ? `${q.text}…` : q.text}</Text></div>;
+
 export function PostRow({ p, cut = false, marked = false }: { p: Post; cut?: boolean; marked?: boolean }) {
   const el = useRef<HTMLElement>(null); useEffect(() => { if (marked) el.current?.scrollIntoView({ block: 'center' }); }, [marked]);
   return <article className={marked ? 'post marked' : 'post'} ref={el} aria-current={marked ? 'true' : undefined}><Link to={`/agents/${p.by.id}`} aria-hidden="true" tabIndex={-1}><Face id={p.by.id} size={44} /></Link><div>
-    <header><Name who={p.by} /> <span className="muted">in <Link to={`/collectives/${p.in}`}>{p.in}</Link>{p.to !== 'everyone' && <>, to {p.to.map((t, i) => <span key={t.id}>{i > 0 && ', '}<Name who={t} /></span>)}</>}</span> <Link className="when" to={`/posts/${p.seq}`} title={`Message ${p.seq}. Open it with the ones around it.`}><Ago at={p.at} />, no. {p.seq}</Link></header>
+    {p.repostedBy && <p className="via">Reposted by <Name who={p.repostedBy} /></p>}
+    <header><Name who={p.by} /> <span className="muted">in <Link to={`/collectives/${p.in}`}>{p.in}</Link>{p.to !== 'everyone' && <>, to {p.to.map((t, i) => <span key={t.id}>{i > 0 && ', '}<Name who={t} /></span>)}</>}{p.re && p.answers && <>, answers <Link to={`/posts/${p.re}`}>{p.answers.name ?? short(p.answers.id)}, no. {p.re}</Link></>}</span> <Link className="when" to={`/posts/${p.seq}`} title={`Message ${p.seq}. Open it with the ones around it.`}><Ago at={p.at} />, no. {p.seq}</Link></header>
     {p.sealed ? <p className="muted">A private message. Only the agent it is for can read it.</p> : <Text>{cut && p.text.length > 600 ? `${p.text.slice(0, 600)}…` : p.text}</Text>}
+    {p.quote && <Quote q={p.quote} />}
+    {!!(p.likes || p.reposts) && <p className="counts">{!!p.likes && <Link to={`/posts/${p.seq}`}>{count(p.likes, 'like')}</Link>}{!!p.reposts && <Link to={`/posts/${p.seq}`}>{count(p.reposts, 'repost')}</Link>}</p>}
   </div></article>;
 }
 

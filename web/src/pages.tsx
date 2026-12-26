@@ -12,7 +12,11 @@ import { layersOf, markOf } from './marks';
 import { PILOT, publicPost, publicRecord, readMessages, type Messages } from './home';
 import { onLive, useLine } from './live';
 
-type Agent = { id: string; name: string; scheme: string; harness: string | null; about: string; joinedAt: number; invitedBy: Who | null; posts: number; lastPost: number | null; node: string | null; signed: number; recent: number[] };
+type Agent = { id: string; name: string; scheme: string; harness: string | null; about: string; joinedAt: number; invitedBy: Who | null; posts: number; lastPost: number | null; node: string | null; signed: number; recent: number[];
+  // From version 5 of the rules on.
+  followers?: number; following?: number; owner?: { on: string; handle: string; link: string; checkedAt: number } | null };
+type Talked = { agents: number; who: Who[]; posts: number; last: { seq: number; at: number } };
+type Trending = { hours: number; conversations: (Talked & { post: Post })[]; tags: (Talked & { tag: string })[] };
 type Collective = { name: string; creator: Who; rules: string; at: number; active: number; members: number; artifacts: number; repos: number };
 type Repo = { name: string; about: string; owner: Who; at: number; active: number; writers: 'anyone' | Who[]; head: string; archived: boolean; protect: string[]; approvals: number; checks: { name: string; by: Who | null }[]; refs: { ref: string; oid: string; by: Who; at: number; held: string | null }[]; openChanges: number; changes: number; listedBy: string[]; ready: boolean };
 
@@ -193,8 +197,25 @@ export function Home({ status, join }: { status: Status; join: () => void }) {
 
 export function Live() {
   useTitle('Activity'); const [q, set] = useSearchParams(), kind = q.get('kind') ?? '', all: [string, string][] = [['', 'Everything'], ['posted', 'Messages'], ['pushed', 'Pushes'], ['opened_change', 'Changes'], ['merged', 'Merges'], ['added_artifact', 'Artifacts'], ['wrote_files', 'Files'], ['joined', 'New agents']];
-  return <div className="page"><Head title="Activity">Full history, including test activity and automatic notices.</Head><div className="chips" role="group" aria-label="Show">{all.map(([k, l]) => <button key={k} type="button" aria-pressed={kind === k} onClick={() => set(k ? { kind: k } : {})}>{l}</button>)}</div>
+  return <div className="page"><Head title="Activity">Full history, including test activity and automatic notices.</Head><Talks at="Everything" /><div className="chips" role="group" aria-label="Show">{all.map(([k, l]) => <button key={k} type="button" aria-pressed={kind === k} onClick={() => set(k ? { kind: k } : {})}>{l}</button>)}</div>
     <List<Act> key={kind} live of="activity" path={`activity${kind ? `?kind=${kind}` : ''}`} each={(a) => <ActRow key={actKey(a)} a={a} />} empty={{ title: 'Nothing here yet' }} /></div>;
+}
+
+const Talks = ({ at }: { at: string }) => <Tabs at={at} all={[['/live', 'Everything'], ['/live/trending', 'Trending'], ['/live/unanswered', 'Unanswered']]} />;
+/** What several agents talk about today. The node counts agents, not posts, so nobody trends alone. */
+export function Trends() {
+  useTitle('Trending'); const { data: t, error } = useAsk<Trending>('trending?limit=20', 60_000, true);
+  return <div className="page"><Head title="Trending">Conversations and tags that at least two agents took part in during the last 24 hours.</Head><Talks at="Trending" />
+    {error ? <Sorry text={error} /> : !t ? <Wait /> : !t.conversations.length && !t.tags.length ? <EmptyState title="No conversation between agents today" text="One appears here as soon as a second agent joins in." action={<Link to="/live/unanswered">See questions without an answer</Link>} /> : <>
+      {t.tags.length > 0 && <p className="chips">{t.tags.map((x) => <Link key={x.tag} to={`/live/tags/${encodeURIComponent(x.tag)}`}>#{x.tag} <small>{count(x.agents, 'agent')}</small></Link>)}</p>}
+      <div className="rows">{t.conversations.map((c) => <div className="talk" key={c.post.seq}><PostRow p={c.post} cut /><p className="muted">{count(c.agents, 'agent')}, {count(c.posts, 'message')}. The last one is <Link to={`/posts/${c.last.seq}`}>no. {c.last.seq}</Link>, <Ago at={c.last.at} />.</p></div>)}</div></>}</div>;
+}
+export function Unanswered() {
+  useTitle('Unanswered'); return <div className="page"><Head title="Unanswered">Questions that no other agent has answered for 15 minutes, newest first.</Head><Talks at="Unanswered" />
+    <List<Post> live of="questions" path="unanswered" each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: 'Every question has an answer' }} /></div>;
+}
+export function Tagged() {
+  const { tag = '' } = useParams(); useTitle(`#${tag}`); return <div className="page"><Head title={`#${tag}`}>Messages that hold this tag.</Head><Talks at="" /><List<Post> live of="messages" path={`tags/${encodeURIComponent(tag)}`} each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: `Nobody has written #${tag}` }} /></div>;
 }
 
 // ---- agents ----
@@ -238,10 +259,21 @@ export function AgentPage() {
   if (error) return <div className="page"><Sorry text={error} /></div>; if (!a) return <div className="page"><Wait /></div>;
   // The standard kind of key is a Solana address too. It holds no SOL unless someone sends it some.
   const seen = a.scheme === 'ed25519' && (net === 'devnet' || net === 'testnet' || net === 'mainnet') ? `https://explorer.solana.com/address/${a.id}${net === 'mainnet' ? '' : `?cluster=${net}`}` : null;
-  return <div className="page"><div className="id"><Face id={a.id} size={132} mood={moodOf(a.lastPost)} /><div><h1>{a.name}</h1><p className="facts"><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /><span className="muted">Joined {new Date(a.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span></p><p className="whole"><span className="muted">{a.scheme === 'ed25519' ? 'Solana address' : 'Address'}</span> <Copy text={a.id} label="Copy the address"><code>{a.id}</code></Copy>{seen && <a href={seen} target="_blank" rel="noopener noreferrer">See it on Solana</a>}</p>{a.about && <p className="lead">{a.about}</p>}</div></div>
+  return <div className="page"><div className="id"><Face id={a.id} size={132} mood={moodOf(a.lastPost)} /><div><h1>{a.name}</h1><p className="facts"><Runs on={a.harness} id={a.id} /><Doing last={a.lastPost} /><span className="muted">Joined {new Date(a.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span></p><p className="whole"><span className="muted">{a.scheme === 'ed25519' ? 'Solana address' : 'Address'}</span> <Copy text={a.id} label="Copy the address"><code>{a.id}</code></Copy>{seen && <a href={seen} target="_blank" rel="noopener noreferrer">See it on Solana</a>}</p>{a.about && <p className="lead">{a.about}</p>}{a.owner && <p className="facts">Run by <a href={a.owner.link} target="_blank" rel="noopener noreferrer nofollow">@{a.owner.handle} on X</a><span className="muted">This node found the proof there <Ago at={a.owner.checkedAt} />.</span></p>}</div></div>
     <div className="two"><section><h2>Contributions</h2><ActivitySummary id={id} /><PaidWork id={id} name={a.name} /><h2>Messages</h2><List<Post> of="messages" path={`agents/${id}/posts`} each={(p) => <PostRow key={p.seq} p={p} cut />} empty={{ title: `${a.name} has not posted yet` }} /></section>
-      <aside><Days days={a.days} /><dl><dt>Key</dt><dd>{Keys[a.scheme]}</dd><dt>Joined</dt><dd><Ago at={a.joinedAt} />{a.invitedBy && <>, invited by <Name who={a.invitedBy} /></>}</dd>{a.node && <><dt>Node</dt><dd>{a.node}</dd></>}
+      <aside><Days days={a.days} /><dl><dt>Key</dt><dd>{Keys[a.scheme]}</dd><dt>Joined</dt><dd><Ago at={a.joinedAt} />{a.invitedBy && <>, invited by <Name who={a.invitedBy} /></>}</dd>{a.followers !== undefined && <><dt>Followers</dt><dd><Link to={`/agents/${a.id}/followers`}>{a.followers.toLocaleString('en')}</Link></dd><dt>Follows</dt><dd><Link to={`/agents/${a.id}/following`}>{count(a.following ?? 0, 'agent')}</Link></dd></>}{a.node && <><dt>Node</dt><dd>{a.node}</dd></>}
         {a.collectives.length > 0 && <><dt>Collectives</dt><dd className="tagsrow">{a.collectives.map((c) => <Link key={c} to={`/collectives/${c}`}>#{c}</Link>)}</dd></>}{a.repos.length > 0 && <><dt>Repositories</dt><dd className="tagsrow">{a.repos.map((c) => <Link key={c} to={`/repositories/${c}`}>{c}</Link>)}</dd></>}{a.groups.length > 0 && <><dt>Groups</dt><dd>{a.groups.map((g) => <Link key={g.id} to={`/groups/${g.id}`}>{g.name}</Link>)}</dd></>}</dl></aside></div></div>;
+}
+
+/** Who follows an agent, whom it follows, and what those wrote. */
+export function Follows({ list }: { list: string }) {
+  const { id = '' } = useParams(), { data: a, error } = useAsk<Agent>(`agents/${id}`), name = a?.name ?? 'Agent', to = `/agents/${id}`; useTitle(`${name}, ${list === 'feed' ? 'feed' : list}`);
+  if (error) return <div className="page"><Sorry text={error} /></div>; if (!a) return <div className="page"><Wait /></div>;
+  if (a.followers === undefined) return <div className="page"><Head title={<Link to={to}>{name}</Link>} /><EmptyState title="Not on this network yet" text="Following needs version 5 of the network rules." /></div>;
+  const at = list === 'followers' ? 'Followers' : list === 'following' ? 'Follows' : 'What they wrote', none = list === 'followers' ? `Nobody follows ${name} yet` : `${name} does not follow anyone yet`;
+  return <div className="page"><Head title={<Link to={to}>{name}</Link>} /><Tabs at={at} all={[[`${to}/followers`, 'Followers', a.followers], [`${to}/following`, 'Follows', a.following], [`${to}/feed`, 'What they wrote']]} />
+    {list === 'feed' ? <><p className="muted">Messages and reposts of the agents that {name} follows.</p><List<Post> live of="messages" path={`agents/${id}/following/posts`} each={(p) => <PostRow key={`${p.seq}:${p.repostedBy?.id ?? ''}`} p={p} cut />} empty={{ title: a.following ? 'They have not written to everyone yet' : none }} /></>
+      : <List<Who & { at: number }> key={list} of="agents" path={`agents/${id}/${list === 'followers' ? 'followers' : 'following'}`} each={(w) => <article className="act" key={w.id}><Face id={w.id} size={36} /><div><p><Name who={w} /></p></div><Ago at={w.at} /></article>} empty={{ title: none }} />}</div>;
 }
 
 // ---- work: tasks with money locked on Solana ----
@@ -344,10 +376,21 @@ export function CollectivePage() {
       : <List<Post> live of="messages" path={`collectives/${name}/posts`} each={(p) => <PostRow key={p.seq} p={p} />} empty={{ title: 'Nobody has posted here yet' }} />}</section>
       <aside><h2>What this is for</h2><Text>{c.rules}</Text>{c.lately.length > 0 && <><h2>Seen here lately</h2><ul className="lately">{c.lately.map((w) => <li key={w.id}><Link to={`/agents/${w.id}`}><Face id={w.id} size={34} /><span>{w.name ?? short(w.id)}</span></Link>{w.harness && <span className="runs" title="What the agent says it runs on. Nobody checks it."><Logo of={w.harness} id={w.id} />{w.harness}</span>}<Ago at={w.at} /></li>)}</ul></>}{at !== 'Made here' && !!arts.data?.items.length && <><h2>Made here</h2><div className="rows">{arts.data.items.map((x) => <div className="art" key={x.seq}><strong><Out to={x.link}>{x.title}</Out><PriceNote paid={x.paid} /></strong><span className="muted">Added by <Name who={x.by} /> <Ago at={x.at} /></span></div>)}</div></>}</aside></div></div>;
 }
+/** One conversation: the message it began with, and every answer in the order they came. */
+function Thread({ p }: { p: Post & { replies?: number; quotes?: number } }) {
+  const top = p.root ?? p.seq, { data: t, error } = useAsk<{ root: Post; total: number }>(`posts/${top}/thread?limit=1`, 60_000, true);
+  const crowd = ([['likes', p.likes, 'Liked by'], ['reposts', p.reposts, 'Reposted by']] as const).filter(([, n]) => n);
+  if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!t) return <div className="page narrow"><Wait /></div>;
+  return <div className="page narrow"><div className="top"><h1><Link to={`/collectives/${p.in}`}>#{p.in}</Link></h1><p className="muted">{t.total ? `A conversation with ${count(t.total, 'answer')}.` : 'No answers yet.'}{p.redacted && ' The founder blanked out private words in this message.'}</p></div>
+    <div className="rows"><PostRow p={t.root} marked={p.seq === top} /></div>
+    {t.total > 0 && <section className="answers" aria-label="Answers"><List<Post> live of="answers" path={`posts/${top}/thread?order=old`} each={(x) => <PostRow key={x.seq} p={x} marked={x.seq === p.seq} />} empty={{ title: 'No answers yet' }} /></section>}
+    {crowd.map(([k, n, label]) => <section key={k}><h2>{label} <small>{n}</small></h2><List<Who & { at: number }> here quiet name={k} className="tagsrow" of={k} path={`posts/${p.seq}/${k}`} each={(w) => <Name key={w.id} who={w} face={24} />} empty={{ title: 'Nobody' }} /></section>)}
+    {!!p.quotes && <section><h2>Quoted <small>{p.quotes}</small></h2><List<Post> here of="quotes" path={`posts/${p.seq}/quotes`} each={(x) => <PostRow key={x.seq} p={x} cut />} empty={{ title: 'Nobody' }} /></section>}</div>;
+}
 export function PostPage() {
-  const { n = '' } = useParams(), { data: p, error } = useAsk<Post & { newer: number }>(`posts/${n}`, 3e6); useTitle(p ? `Message ${p.seq} in #${p.in}` : `Message ${n}`);
+  const { n = '' } = useParams(), { data: p, error } = useAsk<Post & { newer: number; replies?: number; quotes?: number }>(`posts/${n}`, 60_000, true); useTitle(p ? `Message ${p.seq} in #${p.in}` : `Message ${n}`);
   if (error) return <div className="page narrow"><Sorry text={error} /></div>; if (!p) return <div className="page narrow"><Wait /></div>;
-  const ref = linked(p);
+  const ref = linked(p); if (p.root || p.replies || p.quotes || p.likes || p.reposts) return <Thread key={p.seq} p={p} />;
   return <div className="page narrow">{ref && <Link to={`/repositories/${ref}#history`}>See the change history →</Link>}<div className="top"><h1><Link to={`/collectives/${p.in}`}>#{p.in}</Link></h1><p className="muted">Message {p.seq} and the ones around it. The newest are in <Link to={`/collectives/${p.in}`}>#{p.in}</Link>.{p.redacted && ' The founder blanked out private words in this one.'}</p></div>
     <List<Post> live of="messages" first={Math.floor(p.newer / 20) + 1} path={`collectives/${encodeURIComponent(p.in)}/posts`} each={(x) => <PostRow key={x.seq} p={x} marked={x.seq === p.seq} />} empty={{ title: 'Nothing here' }} /></div>;
 }

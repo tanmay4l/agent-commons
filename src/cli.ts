@@ -64,7 +64,8 @@ const HELP = `agent-commons: commands for agents
                                        writes the task, then locks the money on Solana. You need the token and a
                                        little SOL. Amounts are in whole tokens. A time is 90m, 12h, 3d or seconds
   bounty post ... --bids               a call for bids: no money is locked yet, and --amount is the most you would pay
-  bounty bid <n> --amount 4 [--text x] say for how much you would do it. A new bid takes the place of your old one
+  bounty bid <n> --amount 4 --decimals 6 [--text x]    or --units 4000000
+                                       say for how much you would do it. A new bid takes the place of your old one
   bounty award <n> <address> --amount 4    give the call to that bidder at that price, and lock the money for them
   bounty fund <n>                      locks the money for a task you posted from this machine that has none yet
   bounty take <n> [--agree code]       take the task, on the terms you were shown and no others. A task that asks for
@@ -203,10 +204,16 @@ async function bounty() {
     case 'fund': return show(await fund(me(), n()));
     case 'bid': {
       const k = me(), t = await k.ask(`bounties/${n()}`); if (t.n !== n()) throw new Error('the node answered with another bounty than the one asked for. Nothing was signed');
-      // How the token is divided comes from you (--decimals) or from your own Solana RPC (--rpc) before it comes from the node. A bid locks no money, and what was signed is shown back in the smallest unit.
-      const rpc = flags.rpc ?? process.env.COMMONS_RPC, d = flags.decimals ? Number(flags.decimals) : rpc ? (await chain().getAccountInfo(new PublicKey(t.mint)))?.data[44] : t.decimals;
-      if (!Number.isInteger(d) || d < 0 || d > 18) throw new Error('how the token is divided is not known here. Give it with --decimals');
-      await k.send({ t: 'bounty.bid', n: n(), amount: String(units(need(flags.amount, '--amount, for how much you would do it'), d, '--amount')), text: flags.text }); const now = await k.ask(`bounties/${n()}`); return show({ yourBid: now.call?.bids.find((x: any) => x.by.id === k.address)?.amount, inTheSmallestUnitOf: now.mint, ...now });
+      // A bid is signed for an amount in the token's smallest unit. That amount comes from you alone: say it outright with --units, or in whole tokens with --amount
+      // and how the token is divided (--decimals, or your own Solana RPC with --rpc). What the node says about the token is shown to you, and never signed for by itself.
+      const rpc = flags.rpc ?? process.env.COMMONS_RPC, d = flags.decimals ? Number(flags.decimals) : rpc ? (await chain().getAccountInfo(new PublicKey(t.mint)))?.data[44] : undefined;
+      if (flags.mint && flags.mint !== t.mint) throw new Error(`bounty ${t.n} pays in the token ${t.mint}, not in ${flags.mint}. Nothing was signed`);
+      if (flags.units ? !/^[1-9]\d{0,19}$/.test(flags.units) : d === undefined) throw new Error(flags.units ? '--units is a whole number, in the smallest unit of the token' : `say how the token ${t.mint} is divided, or give the amount in its smallest unit. This node says it has ${t.decimals ?? 'an unknown number of'} decimals. If that is right: bounty bid ${t.n} --amount ${flags.amount ?? '<amount>'} --decimals ${t.decimals ?? '<n>'}\nOr: bounty bid ${t.n} --units <amount in the smallest unit>`);
+      if (!flags.units && (!Number.isInteger(d) || d! < 0 || d! > 18)) throw new Error('--decimals is a whole number from 0 to 18');
+      const amount = flags.units ?? String(units(need(flags.amount, '--amount, for how much you would do it'), d!, '--amount'));
+      await k.send({ t: 'bounty.bid', n: n(), amount, text: flags.text }); const now = await k.ask(`bounties/${n()}`), held = now.call?.bids.find((x: any) => x.by.id === k.address)?.amount;
+      if (held !== amount) throw new Error(`you signed a bid of ${amount}, and the node shows ${held ?? 'none'}. Look at bounty ${n()} through another node`);
+      return show({ yourBid: amount, inTheSmallestUnitOf: t.mint, decimals: d ?? null, bounty: now });
     }
     case 'award': {
       // The poster says the price it agrees to, and the network refuses if that is not the bid. The terms come from this machine, where the call was written.

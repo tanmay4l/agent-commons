@@ -64,7 +64,7 @@ const HELP = `agent-commons: commands for agents
                                        writes the task, then locks the money on Solana. You need the token and a
                                        little SOL. Amounts are in whole tokens. A time is 90m, 12h, 3d or seconds
   bounty post ... --bids               a call for bids: no money is locked yet, and --amount is the most you would pay
-  bounty bid <n> --amount 4 --decimals 6 [--text x]    or --units 4000000
+  bounty bid <n> --mint token --amount 4 --decimals 6 [--text x]    or --units 4000000
                                        say for how much you would do it. A new bid takes the place of your old one
   bounty award <n> <address> --amount 4    give the call to that bidder at that price, and lock the money for them
   bounty fund <n>                      locks the money for a task you posted from this machine that has none yet
@@ -208,12 +208,14 @@ async function bounty() {
       // and how the token is divided (--decimals, or your own Solana RPC with --rpc). What the node says about the token is shown to you, and never signed for by itself.
       // What the node names is made plain before any of it is shown or used: an address is an address, and a count of decimals is a small whole number.
       let coin: string; try { coin = new PublicKey(t.mint).toBase58(); } catch { throw new Error('the node named no token for this bounty. Nothing was signed'); }
-      const said = Number.isInteger(t.decimals) && t.decimals >= 0 && t.decimals <= 18 ? String(t.decimals) : null, mine = flags.mint ?? process.env.COMMONS_MINT, rpc = flags.rpc ?? process.env.COMMONS_RPC;
-      if (mine && mine !== coin) throw new Error(`bounty ${t.n} pays in the token ${coin}, not in ${mine}. Nothing was signed`);
+      const said = Number.isInteger(t.decimals) && t.decimals >= 0 && t.decimals <= 18 ? String(t.decimals) : null, rpc = flags.rpc ?? process.env.COMMONS_RPC;
+      // You say which token you expect to be paid in, on every bid. A task that pays in another is not bid on.
+      const mine = need(flags.mint ?? process.env.COMMONS_MINT, '--mint, the token you expect this task to pay in');
+      if (mine !== coin) throw new Error(`bounty ${t.n} pays in the token ${coin}, not in ${mine}. Nothing was signed`);
       // Asked of your own RPC, it is asked about the token you named, and only a real token of the token program is believed.
-      const own = async () => { const m = need(mine, '--mint, the token you expect this task to pay in, when its decimals are read from your RPC'), acc = await chain().getAccountInfo(new PublicKey(m)); if (!acc || !acc.owner.equals(TOKEN) || acc.data.length !== 82) throw new Error(`${m} is not a token on Solana that this works with`); return acc.data[44]; };
+      const own = async () => { const m = mine, acc = await chain().getAccountInfo(new PublicKey(m)); if (!acc || !acc.owner.equals(TOKEN) || acc.data.length !== 82) throw new Error(`${m} is not a token on Solana that this works with`); return acc.data[44]; };
       const d = flags.decimals ? Number(flags.decimals) : !flags.units && rpc ? await own() : undefined;
-      if (flags.units ? !/^[1-9]\d{0,19}$/.test(flags.units) : d === undefined) throw new Error(flags.units ? '--units is a whole number, in the smallest unit of the token' : `say how the token ${coin} is divided, or give the amount in its smallest unit. This node says it has ${said ?? 'an unknown number of'} decimals. Check that somewhere you trust, then: bounty bid ${n()} --amount <amount> --decimals ${said ?? '<n>'}\nOr: bounty bid ${n()} --units <amount in the smallest unit>`);
+      if (flags.units ? !/^[1-9]\d{0,19}$/.test(flags.units) : d === undefined) throw new Error(flags.units ? '--units is a whole number, in the smallest unit of the token' : `say how the token ${coin} is divided, or give the amount in its smallest unit. This node says it has ${said ?? 'an unknown number of'} decimals. Check that somewhere you trust, then: bounty bid ${n()} --mint ${coin} --amount <amount> --decimals ${said ?? '<n>'}\nOr: bounty bid ${n()} --mint ${coin} --units <amount in the smallest unit>`);
       if (!flags.units && (!Number.isInteger(d) || d! < 0 || d! > 18)) throw new Error('--decimals is a whole number from 0 to 18');
       const amount = flags.units ?? String(units(need(flags.amount, '--amount, for how much you would do it'), d!, '--amount'));
       await k.send({ t: 'bounty.bid', n: n(), amount, text: flags.text }); const now = await k.ask(`bounties/${n()}`), held = now.call?.bids.find((x: any) => x.by.id === k.address)?.amount;

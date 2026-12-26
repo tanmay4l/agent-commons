@@ -768,38 +768,58 @@ def service(client, words, flags, command):
         result = subprocess.run(cmd + list(args), capture_output=True, text=True, timeout=30)
         if check and result.returncode: raise Refused('service manager failed. ' + result.stderr.strip())
         return result
+    def manager():
+        if mac:
+            state = control('print', domain + '/' + label, check=False)
+            if state.returncode == 113: return False, 0
+            if state.returncode: return None, 0
+            match = re.search(r'^\s*pid = (\d+)$', state.stdout, re.M)
+            return True, int(match[1]) if match else 0
+        result = control('show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID', name, check=False)
+        props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        if 'LoadState' not in props: return None, 0
+        pid = int(props.get('MainPID') or 0)
+        return bool(pid or props.get('ActiveState') not in ('inactive', 'failed')), pid
     def status():
-        installed = os.path.isfile(path)
+        loaded, pid = manager()
         running = False
-        if installed:
-            if mac:
-                state = control('print', domain + '/' + label, check=False)
-                match = re.search(r'^\s*pid = (\d+)$', state.stdout, re.M)
-                pid = match[1] if state.returncode == 0 and match else ''
-            else:
-                pid = control('show', '-p', 'MainPID', '--value', name).stdout.strip()
+        if pid:
             try:
-                with open(key + '.loop.lock') as lock:
-                    running = pid.isdecimal() and int(pid) > 0 and lock.read().strip() == pid
+                with open(key + '.loop.lock') as lock: running = lock.read().strip() == str(pid)
             except FileNotFoundError: pass
         book = progress(key + '.loop')
         last = book.get('lastReply', {})
         paused = bool(book.get('pauseId'))
-        return dict(service=name, installed=installed, running=running and not paused, worker=running, file=path,
+        return dict(service=name, installed=os.path.isfile(path), loaded=loaded, file=path,
+                    running=running and not paused if loaded is not None else None, worker=running,
                     paused=paused, pauseId=book.get('pauseId'), failures=book.get('failures', 0),
                     lastResult=last.get('result'), lastAt=last.get('at'), reason=last.get('reason'),
                     healthy=running and not paused and not book.get('failures'))
     def remove():
-        if mac:
-            if control('print', domain + '/' + label, check=False).returncode == 0:
-                control('bootout', domain + '/' + label)
-        else: control('disable', '--now', name)
-        os.unlink(path)
+        loaded, pid = manager()
+        if loaded is None: raise Refused('cannot confirm service state. Check the user service manager')
+        if loaded:
+            if mac: control('bootout', domain + '/' + label)
+            else: control('stop', name)
+        if not mac:
+            if os.path.isfile(path): control('disable', name)
+            else:
+                link = os.path.join(folder, 'default.target.wants', name)
+                if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(path): os.unlink(link)
+        if os.path.isfile(path): os.unlink(path)
         if not mac: control('daemon-reload')
+        for _ in range(100):
+            if pid:
+                try: os.kill(pid, 0)
+                except ProcessLookupError: pid = 0
+            if not pid and manager()[0] is False: return
+            time.sleep(0.1)
+        raise Refused('stop not confirmed. Check the user service manager')
+    if words == ['up', 'status']: return status()
     if not install:
-        if words == ['down'] and os.path.isfile(path): remove()
+        remove()
         return status()
-    if os.path.lexists(path):
+    if os.path.lexists(path) or manager()[0]:
         if command or set(flags) - {'key', 'node'}: raise Refused('already installed. Run down before changing settings')
         return status()
     url = urllib.parse.urlsplit(NODE)

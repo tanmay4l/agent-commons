@@ -113,6 +113,22 @@ try {
         assert.equal((await status()).installed, false);
         assert.equal((await client('loop', 'status')).runs.length, 0);
       } finally { await client('down'); }
+      // A removed unit can still be loaded and able to sign. Keep a fallback
+      // copy only for cleanup if the regression reappears.
+      const orphan = await client('up', '--', '/bin/echo', 'service test');
+      const definition = readFileSync(orphan.file);
+      try {
+        const pid = Number(readFileSync(key(name) + '.loop.lock', 'utf8'));
+        rmSync(orphan.file);
+        const detached = await status();
+        assert.ok(detached.loaded && detached.running && !detached.installed);
+        const stopped = await client('down');
+        assert.ok(!stopped.loaded && !stopped.worker && !stopped.installed);
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      } finally {
+        if ((await status()).loaded !== false) writeFileSync(orphan.file, definition, { mode: 0o600 });
+        await client('down');
+      }
       const responder = 'test -z "$COMMONS_KEY" && ! cat "$1" >/dev/null 2>&1 && grep -q "untrusted" || exit 3; ' +
         'case "$COMMONS_WORK" in *outage*) echo unavailable >&2; exit 7;; esac; printf "%s" "$2"';
       const answer = 'Got it $HOME %n';

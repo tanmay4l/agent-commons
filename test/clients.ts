@@ -556,8 +556,11 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
   });
   t.after(f.close);
   me = JSON.parse(String(await f.ok('key', 'new'))).address;
-  assert.equal(JSON.parse(String(await f.ok('up', 'status'))).installed, false);
-  await f.ok('down');
+  const initial = JSON.parse(String(await f.ok('up', 'status')));
+  assert.equal(initial.installed, false);
+  // The fixture deliberately omits the systemd bus. Never claim success if it is inaccessible.
+  if (initial.loaded === null) assert.match((await f.run('down')).err, /cannot confirm service state/);
+  else await f.ok('down');
   for (const args of [['--no-sandbox'], ['--max', '90'], ['--from', 'bogus'], ['--env', 'SECRET'], ['--here']]) {
     assert.match((await f.run('up', ...args, '--', 'true')).err, /option|--from/);
   }

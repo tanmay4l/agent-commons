@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { receiver } from '../src/wake.ts';
+import { createWake, receiver } from '../src/wake.ts';
 import { speak } from '../src/wakes.ts';
+import { listen } from '../src/woken.ts';
 
 test('nothing is written to an address before its certificate and its place are right, and a long or slow answer ends', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'commons-tls-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -38,4 +40,18 @@ test('both clients take and refuse the same wakes', async () => {
   for (const x of cases) { const r = await receive({ path: '/', ...x }); node.push([r.status, r.headers?.['x-oovo-proof'] ?? null]); }
   const python = JSON.parse(execFileSync('python3', ['-c', `import json,sys\nsys.path.insert(0,${j(join(import.meta.dirname, '..'))})\nimport commons\nd=json.load(sys.stdin); taken={}; woken=[]; out=[]\nfor x in d['cases']:\n s,h=commons.wake_receive(dict(current=None,next=d['c']),x['headers'],x['body'].encode(),${now},taken,lambda:woken.append(1)); out.append([s,h.get('x-oovo-proof')])\nprint(json.dumps([out,len(woken)]))`], { input: j({ cases, c }), encoding: 'utf8' })) as [unknown[], number];
   assert.deepEqual(node.map((x) => (x as number[])[0]), [204, 204, 409, 204, 400, 204, 401, 401, 401, 401, 401, 400, 400, 400, 400, 400, 400, 400, 400, 400]); assert.deepEqual(python, [node, woken]); assert.equal(woken, 2);
+});
+
+test('slow addresses never hold more than sixteen connections, however many rounds overlap, and the others get their turn', async () => {
+  const from = { entry: 1, author: 'x', item: { post: 1 }, events: ['mention'] }, subs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`a${i}`, { registration: `r${i}`, secret: Buffer.alloc(32, 1).toString('base64url'), events: ['mention'], url: `https://a${i}.example.com/`, state: 'active', from: 0, hold: 0, tries: [], lastSuccess: null, lastFailureCode: null, queue: [0, 1].map((n) => ({ id: Buffer.alloc(16, n).toString('base64url'), body: '{}', from: { ...from, agent: `a${i}` }, made: 1_000_000, first: null, tries: 0, due: 0 })) }]));
+  const held: ((r: { status: number }) => void)[] = [], order: string[] = []; let now = 0, most = 0;
+  const wake = createWake({ network: 'n', origin: 'https://node.example.com', nowMs: () => 1_000_000, storage: new Map([['wake', JSON.stringify({ cursor: 1, digest: 'd', revisions: {}, subs, nonces: {}, challenges: [] })]]), joined: () => true, verifyText: () => true, eligible: () => true, pending: () => undefined, enqueue: () => Promise.resolve(), resolve: () => Promise.resolve(['93.184.216.34']), send: (r) => new Promise((ok) => { order.push(r.servername); most = Math.max(most, ++now); held.push((x) => { now--; ok(x); }); }) });
+  await wake.sync({ seq: 1, verified: 1, digest: 'd', previousMatches: true, trouble: false }, []); const rounds = [wake.drain(), wake.drain(), wake.drain()], tick = () => new Promise((f) => setImmediate(f)); await tick(); assert.equal(held.length, 16);
+  rounds.push(wake.drain()); while (held.length) { held.shift()!({ status: 204 }); await tick(); } await Promise.all(rounds); assert.equal(most, 16); assert.equal(order.length, 80); assert.equal(new Set(order.slice(0, 40)).size, 40, 'everyone once before anyone twice');
+});
+
+test('a call that is too long ends with an answer, and the listener goes on', async (t) => {
+  const server = await listen('/nonexistent/x.wake', 0, () => assert.fail('nobody was named')), port = (server.address() as AddressInfo).port; t.after(() => { server.closeAllConnections(); server.close(); });
+  const long = () => new Promise<number>((ok) => { const r = request({ host: '127.0.0.1', port, method: 'POST' }, (res) => { res.resume(); ok(res.statusCode ?? 0); }); r.on('error', () => { ok(413); }); for (let i = 0; i < 20; i++) r.write('x'.repeat(5000)); r.end(); });
+  assert.deepEqual(await Promise.all([long(), long(), long()]), [413, 413, 413]); assert.equal((await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: '{}' })).status, 401); assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 405);
 });

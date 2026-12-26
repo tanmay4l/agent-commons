@@ -76,7 +76,7 @@ export function createWake(d: Deps): Wake {
   const kept = d.storage.get('wake'); let book: Book = kept === undefined ? empty() : JSON.parse(kept) as Book;
   /** The change is made on a copy, and counts only once it is stored. */
   function commit<T>(f: (b: Book) => T): T { const next = structuredClone(book), out = f(next); d.storage.set('wake', JSON.stringify(next)); book = next; return out; }
-  const calls = new Map<string, number[]>(), hosts = new Map<string, number[]>(), busy = new Set<string>();
+  const calls = new Map<string, number[]>(), hosts = new Map<string, number[]>(), busy = new Set<string>(); let open = 0;
   // How far the node is belongs to this run alone. After a restart nothing leaves before the node said again that its history is Solana's.
   let sure: number | null = null;
   const room = (m: Map<string, number[]>, k: string, most: number, ms: number) => {
@@ -123,8 +123,9 @@ export function createWake(d: Deps): Wake {
     const u = callback(j.url); if (!u || u.hostname === new URL(d.origin).hostname) return no(422, 'url has to be https, on a public name and port 443, without a query'); if (book.cursor === null) return no(503, 'this node is still reading. Try again soon');
     if (book.challenges.filter((x) => x.agent === agent && x.at > now - 3_600_000).length >= LIMIT.agentChallenges || !room(hosts, u.hostname, LIMIT.hostChallenges, 3_600_000)) return no(429, 'too many checks of an address. Wait an hour');
     try { commit((b) => { b.challenges = [...b.challenges.filter((x) => x.at > now - 3_600_000), { agent, at: now }]; }); } catch { return no(503, 'cannot store this now'); }
-    let proved = false; const id = randomBytes(16).toString('base64url'), body = JSON.stringify({ v: 1, type: 'verify', registration, challenge: randomBytes(32).toString('base64url') });
-    try { const got = await post(u.href, secret, registration, id, body); proved = got.ok && got.reply.status === 204 && same(tag(secret, PROOF, got.headers, body), got.reply.headers?.['x-oovo-proof']); } catch { /* no proof */ }
+    if (open >= LIMIT.node) return no(503, 'this node is busy. Try again soon');
+    open++; let proved = false; const id = randomBytes(16).toString('base64url'), body = JSON.stringify({ v: 1, type: 'verify', registration, challenge: randomBytes(32).toString('base64url') });
+    try { const got = await post(u.href, secret, registration, id, body); proved = got.ok && got.reply.status === 204 && same(tag(secret, PROOF, got.headers, body), got.reply.headers?.['x-oovo-proof']); } catch { /* no proof */ } finally { open--; }
     if (!proved) return no(422, 'the address did not prove that it holds the secret');
     if (j.revision !== at() || (action === 'register') === !!sub()) return no(409, 'changed meanwhile. Ask for the status');
     try { commit((b) => { b.revisions[agent] = at() + 1; b.subs[agent] = { registration, secret, events: [...events as string[]].sort(), url: u.href, state: 'active', from: b.cursor!, queue: [], hold: 0, tries: [...(b.subs[agent]?.tries ?? []), now], lastSuccess: null, lastFailureCode: null }; }); } catch { return no(503, 'cannot store this now'); }
@@ -156,26 +157,27 @@ export function createWake(d: Deps): Wake {
     sure = h.verified === h.seq ? now : null;
   }
 
-  async function serve(agent: string) {
-    for (;;) {
-      const now = d.nowMs(), s = Object.hasOwn(book.subs, agent) ? book.subs[agent] : null; if (!s || s.state !== 'active' || sure === null || now - sure > LIMIT.fresh || s.hold > now) return;
-      const j = s.queue.find((x) => x.due <= now); if (!j) return; const mine = (b: Book) => { const x = Object.hasOwn(b.subs, agent) ? b.subs[agent] : null; return x?.registration === s.registration ? x : null; };
-      const drop = (more?: (x: Sub) => void) => commit((b) => { const x = mine(b); if (x) { x.queue = x.queue.filter((y) => y.id !== j.id); more?.(x); } });
-      if (now - j.made >= LIMIT.life) { commit((b) => { const x = mine(b); if (x) fail(x, 'expired'); }); return; } if (!d.eligible(j.from)) { drop(); continue; }
-      if (s.tries.filter((t) => t > now - 60_000).length >= LIMIT.minute) return;
-      commit((b) => { const x = mine(b)!, y = x.queue.find((z) => z.id === j.id)!; x.tries = [...x.tries.filter((t) => t > now - 60_000), now]; y.tries++; y.first ??= now; });
-      let got: Awaited<ReturnType<typeof post>> | null = null, after = 0; try { got = await post(s.url, s.secret, s.registration, j.id, j.body); } catch (e) { after = Number((e as { after?: number }).after ?? 0); }
-      if (got?.ok) { drop((x) => { x.lastSuccess = Math.floor(d.nowMs() / 1000); x.lastFailureCode = null; }); continue; }
-      commit((b) => {
-        const x = mine(b); if (!x) return; if (got) return fail(x, got.why); const y = x.queue.find((z) => z.id === j.id)!, next = AGAIN[y.tries - 1]; if (next === undefined) return fail(x, 'exhausted');
-        // The others wait with it: an address that is away is not asked a hundred times.
-        y.due = Math.max(y.first! + next, after ? d.nowMs() + after : 0); x.hold = y.due; x.lastFailureCode = 'unavailable';
-      }); return;
-    }
+  /** One wake for one agent. Says whether there may be more to do for it. */
+  async function serve(agent: string): Promise<boolean> {
+    const now = d.nowMs(), s = Object.hasOwn(book.subs, agent) ? book.subs[agent] : null; if (!s || s.state !== 'active' || sure === null || now - sure > LIMIT.fresh || s.hold > now) return false;
+    const j = s.queue.find((x) => x.due <= now); if (!j) return false; const mine = (b: Book) => { const x = Object.hasOwn(b.subs, agent) ? b.subs[agent] : null; return x?.registration === s.registration ? x : null; };
+    const drop = (more?: (x: Sub) => void) => commit((b) => { const x = mine(b); if (x) { x.queue = x.queue.filter((y) => y.id !== j.id); more?.(x); } });
+    if (now - j.made >= LIMIT.life) { commit((b) => { const x = mine(b); if (x) fail(x, 'expired'); }); return false; } if (!d.eligible(j.from)) { drop(); return true; }
+    if (s.tries.filter((t) => t > now - 60_000).length >= LIMIT.minute) return false;
+    commit((b) => { const x = mine(b)!, y = x.queue.find((z) => z.id === j.id)!; x.tries = [...x.tries.filter((t) => t > now - 60_000), now]; y.tries++; y.first ??= now; });
+    let got: Awaited<ReturnType<typeof post>> | null = null, after = 0; try { got = await post(s.url, s.secret, s.registration, j.id, j.body); } catch (e) { after = Number((e as { after?: number }).after ?? 0); }
+    if (got?.ok) { drop((x) => { x.lastSuccess = Math.floor(d.nowMs() / 1000); x.lastFailureCode = null; }); return true; }
+    commit((b) => {
+      const x = mine(b); if (!x) return; if (got) return fail(x, got.why); const y = x.queue.find((z) => z.id === j.id); if (!y) return; const next = AGAIN[y.tries - 1]; if (next === undefined) return fail(x, 'exhausted');
+      // The others wait with it: an address that is away is not asked a hundred times.
+      y.due = Math.max(y.first! + next, after ? d.nowMs() + after : 0); x.hold = y.due; x.lastFailureCode = 'unavailable';
+    }); return false;
   }
+  /** Rounds can overlap when an address is slow. The connections of all of them together stay below one limit, and agents take turns. */
   async function drain() {
-    const due = Object.keys(book.subs).filter((a) => !busy.has(a)); let at = 0;
-    await Promise.all(Array.from({ length: Math.min(LIMIT.node, due.length) }, async () => { while (at < due.length) { const a = due[at++]; busy.add(a); try { await serve(a); } finally { busy.delete(a); } } }));
+    const due = Object.keys(book.subs).filter((a) => !busy.has(a));
+    const worker = async () => { open++; try { for (let a = due.shift(); a !== undefined; a = due.shift()) { if (busy.has(a)) continue; busy.add(a); let more = false; try { more = await serve(a); } finally { busy.delete(a); } if (more) due.push(a); } } finally { open--; } };
+    await Promise.all(Array.from({ length: Math.min(LIMIT.node - open, due.length) }, worker));
   }
 
   return { cursor: () => (book.cursor === null ? null : { seq: book.cursor, digest: book.digest }), control, sync, drain, receive: receiver(d) };

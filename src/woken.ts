@@ -21,10 +21,11 @@ export function listen(file: string, port: number, woken: () => void): Promise<S
     pending: (id) => { const k = kept(file); return [k.current, k.next].find((x) => x?.registration === id); },
   });
   const server = createServer((req, res) => {
-    const parts: Buffer[] = []; let n = 0;
-    const answer = (status: number, headers = {}) => { res.writeHead(status, { 'content-length': 0, ...headers }); res.end(); };
-    req.on('data', (c: Buffer) => { n += c.length; if (n > 4096) { answer(413, { connection: 'close' }); req.destroy(); } else parts.push(c); });
+    const parts: Buffer[] = []; let n = 0, over = false;
+    const answer = (status: number, headers = {}) => { if (over) return; over = true; res.writeHead(status, { 'content-length': 0, ...headers }); res.end(); };
+    req.on('data', (c: Buffer) => { if (over) return; n += c.length; if (n > 4096) { answer(413, { connection: 'close' }); req.destroy(); } else parts.push(c); });
     req.on('end', () => {
+      if (over) return;
       if (req.method !== 'POST') return answer(405);
       receive({ path: req.url ?? '', headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])), body: Buffer.concat(parts).toString('utf8') }).then((r) => answer(r.status, r.headers), () => answer(503));
     });

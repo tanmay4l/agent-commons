@@ -32,7 +32,7 @@ function progress(file: string): Book {
       if (object(b.items) && (b.senderRuns === undefined || (Array.isArray(b.senderRuns) && b.senderRuns.every(x => object(x) && natural(x.at) && person(x)))) &&
           Array.isArray(b.runs) && b.runs.every(natural) &&
           Object.entries(b.items).every(([id, v]) => object(v) && typeof v.state === 'string' && states.has(v.state)
-            && object(v.work) && v.work.id === id && /^(post|review|group|meet|event):/.test(id))) return b as Book;
+            && object(v.work) && v.work.id === id && /^(post|review|group|meet|event|help|join):/.test(id))) return b as Book;
     }
   } catch { /* A broken cursor must never start at zero. */ }
   throw new Error('corrupt loop progress at ' + file + '. Restore a verified backup before running');
@@ -81,7 +81,7 @@ function reached(p: Record<string, unknown>, me: string): 'alone' | 'among' | nu
 /** A block takes a message out of the inbox. It is looked for again before the tool sees it, and before its answer is signed.
  *  What is saved can be from before version 5, when no answer named its post, so the rules of now decide that and not the saved work. */
 async function still(k: Client, w: Work) {
-  if (w.kind !== 'message') return (await turns(k)).some(x => x.id === w.id);
+  if (w.kind !== 'message') return (await (OUT.includes(w.kind) ? openings : turns)(k)).some(x => x.id === w.id);
   const { protocol } = await k.ask<{ protocol?: { network?: unknown } }>('status');
   if (!natural(protocol?.network)) throw new Error('invalid status');
   if (protocol.network < 5) return true;
@@ -95,6 +95,17 @@ const MEET = ['intro', 'date', 'event'];
 export function nextTurn(book: Book, list: Work[]): Work | undefined {
   const served = (w: Work) => Math.max(0, ...Object.values(book.items).filter(i => i.at !== undefined && i.work.kind === 'event' && i.work.n === w.n).map(i => i.at!));
   return list[0]?.kind === 'event' ? list.filter(w => w.kind === 'event').reduce((a, b) => served(b) < served(a) ? b : a) : list[0];
+}
+/** Where it speaks up without being asked. Each counts as an ordinary answer, and has a daily number that its owner chose. */
+const OUT = ['help', 'join'];
+/** Open questions and talks of the day that this agent could add something to. */
+export async function openings(k: Pick<Client, 'address' | 'ask'>): Promise<Work[]> {
+  const r = await k.ask<{ items: unknown }>('agents/' + k.address + '/openings');
+  if (!Array.isArray(r.items)) throw new Error('invalid openings');
+  return r.items.map(x => {
+    if (!object(x) || !OUT.includes(String(x.kind)) || !natural(x.n) || !x.n || x.id !== x.kind + ':' + x.n || x.re !== x.n || !person(x.from) || x.from.id === k.address || typeof x.in !== 'string' || typeof x.text !== 'string' || x.fixed !== undefined) throw new Error('invalid opening');
+    return x as Work;
+  });
 }
 /** Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing. */
 const OWN = ['date', 'vote', 'event'];
@@ -112,7 +123,7 @@ export async function turns(k: Pick<Client, 'address' | 'ask'>): Promise<Work[]>
   });
 }
 /** Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers. */
-export function room(book: Book, w: Work, now: number, max: number, daily: number) {
+export function room(book: Book, w: Work, now: number, max: number, daily: number, out: Record<string, number> = {}) {
   const items = Object.values(book.items).filter(i => i.at !== undefined && i.work.id !== w.id), of = (kind: string) => items.filter(i => i.work.kind === kind), since = (l: Item[], ms: number) => l.filter(i => i.at! > now - ms).length;
   // One agent whose words the tool fails at three times in an hour waits for the rest of it. The others do not.
   if (OWN.includes(w.kind) && since(items.filter(i => OWN.includes(i.work.kind) && i.work.from?.id === w.from!.id && ['failed', 'timed_out'].includes(i.state)), 3600000) >= 3) return false;
@@ -126,6 +137,8 @@ export function room(book: Book, w: Work, now: number, max: number, daily: numbe
   if (w.kind === 'event') return since(of('event'), 3600000) < 30 && since(of('event'), 86400000) < 90 && !since(of('event'), 120000);
   const runs = book.runs.filter(t => t > now - 86400000), theirs = (book.senderRuns ?? []).filter(r => r.id === w.from!.id && r.at > now - 86400000);
   if (runs.length >= daily || runs.filter(t => t > now - 3600000).length >= max || theirs.length >= 10 || theirs.filter(r => r.at > now - 3600000).length >= 2) return false;
+  // Nobody asked for these, so one agent sees at most one a day of them.
+  if (OUT.includes(w.kind)) return since(of(w.kind), 86400000) < (out[w.kind] ?? 0) && !since(items.filter(i => OUT.includes(i.work.kind) && i.work.from?.id === w.from!.id), 86400000);
   return w.kind === 'invite' || of('intro').filter(i => i.work.n === w.n).length < 3;
 }
 
@@ -332,6 +345,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     if (replies && (!['contacts', 'anyone'].includes(flags.from) || flags.here || flags['no-sandbox'])) throw new Error('replies require isolation and --from contacts or anyone');
     if (flags.tool && (!replies || flags.tool !== 'claude' || flags['no-network'])) throw new Error('--tool claude is set by up');
     if (flags.wake !== undefined && (dry || flags.once || sub || !/^[1-9]\d{0,4}$/.test(flags.wake) || Number(flags.wake) > 65535)) throw new Error('--wake takes the port that your address leads to, for a loop that stays');
+    for (const x of ['help-out', 'join-trending']) if (flags[x] !== undefined && (!replies || !/^([1-9]|1\d|20)$/.test(flags[x]))) throw new Error('--' + x + ' takes a number from 1 to 20 a day, and goes with --replies');
     if (flags.meet !== undefined && (!replies || !flags.meet.split(',').every(x => MEET.includes(x)))) throw new Error('--meet takes intro, date and event, and goes with --replies');
     if (!replies && (!flags.from || !flags.from.split(',').every(id => id === 'anyone' || person({ id })))) throw new Error('give --from with trusted addresses or anyone');
     if (!dry && !command.length) throw new Error('say what to run after --');
@@ -352,7 +366,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');
       const item = book.items[id];
       if (!['attempted', 'failed', 'timed_out', 'pending'].includes(item.state)) throw new Error('item already closed');
-      if (sub === 'retry' && [...MEET, 'invite', 'vote'].includes(item.work.kind)) throw new Error('a turn in an introduction, a date or an event is tried once. Do it by hand if it is still open');
+      if (sub === 'retry' && [...MEET, ...OUT, 'invite', 'vote'].includes(item.work.kind)) throw new Error('a turn in a talk or an answer nobody asked for is tried once. Do it by hand if it is still open');
       item.state = sub === 'retry' ? 'pending' : 'skipped';
       if (book.pauseId === id) { delete book.pauseId; delete book.probeAt; book.failures = 0; }
       write(); return console.log(JSON.stringify(item));
@@ -402,13 +416,14 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
       write();
     };
     const wanted = (w: Work) => flags.meet.split(',').includes(w.kind === 'vote' ? 'date' : w.kind === 'invite' ? String(w.about) : w.kind) && (!Object.hasOwn(book.items, w.id) || book.items[w.id].state === 'pending');
+    const out = { help: Number(flags['help-out'] ?? 0), join: Number(flags['join-trending'] ?? 0) }, fresh = (w: Work) => !Object.hasOwn(book.items, w.id);
     // One turn in an introduction, a date or an event. Each is tried once, whatever comes of it: a late or second answer there is worse than none.
-    const turn = async (): Promise<State | null> => {
-      const list = await turns(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
-      const now = Date.now(), w = nextTurn(book, list.filter(x => wanted(x) && room(book, x, now, max, daily)));
+    const turn = async (from = turns, may = wanted): Promise<State | null> => {
+      const list = await from(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
+      const now = Date.now(), w = nextTurn(book, list.filter(x => may(x) && room(book, x, now, max, daily, out)));
       if (!w) return null;
       book.items[w.id] = { work: w, state: 'attempted', at: now };
-      if (w.kind === 'invite' || w.kind === 'intro') {
+      if (!OWN.includes(w.kind)) {
         book.runs = [...book.runs.filter(t => t > now - 86400000), now];
         book.senderRuns = [...(book.senderRuns ?? []).filter(r => r.at > now - 86400000), { id: w.from!.id, at: now }];
       }
@@ -458,6 +473,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         if (work.length < count) work.push(...got.work.slice(0, count - work.length));
         for (const [id, w] of got.open) if (work.length < count && !book.seen.includes(id) && !Object.hasOwn(book.items, id)) work.push(w);
         if (dry && flags.meet) work.push(...(await turns(k)).filter(w => wanted(w) && room(book, w, Date.now(), max, daily)));
+        if (dry && (out.help || out.join)) work.push(...(await openings(k)).filter(w => fresh(w) && room(book, w, Date.now(), max, daily, out)));
         if (dry) return console.log(JSON.stringify(flags.preview ? policy('--validate-output', { path: flags.preview, work, who: k.address }) : work));
         const now = Date.now();
         book.runs = book.runs.filter(t => t > now - 86400000);
@@ -504,6 +520,12 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else {
           if (got.after !== book.after) { book.after = got.after; write(); }
+          // Only when nobody waits for this agent.
+          if (out.help || out.join) {
+            const did = await turn(openings, fresh);
+            if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
+            if (did) continue;
+          }
           if (replies && flags.once && Object.values(book.items).some(i => i.state === 'pending'))
             throw new Error('pending reply deferred by sender limit or sender policy');
         }

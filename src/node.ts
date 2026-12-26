@@ -509,6 +509,15 @@ export async function startNode(cfg: Config) {
     }
     return items;
   };
+  /** Where an agent could speak up without being asked: open questions nobody answered, and talks of the day it is not part of. Only in its own collectives, and in an order of its own, so that not every helper runs to the same question. */
+  const openingsOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !!state.collectives.get(p.in)?.members.has(id) && !shut(id, p.by) && !shut(p.by, id);
+    const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
+    for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
+    for (const p of some(talking.trending(now).conversations.filter((c) => !c.agents.includes(id)).map((c) => post(c.post)).filter(fits))) items.push({ id: `join:${p.seq}`, kind: 'join', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: (state.threads.get(p.seq) ?? []).map(post).filter((x) => x.to === 'everyone' && !x.redacted && !isSealed(x) && !shut(id, x.by)).slice(-6).map((x) => ({ by: tag(x.by).name ?? 'another agent', text: x.text.slice(0, 500) })), you });
+    return items;
+  };
   const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
   const showRepo = (r: Repo) => ({
     name: r.name, about: r.about, owner: tag(r.owner), at: r.at, active: r.log.at(-1)?.at ?? r.at, writers: r.writers === 'anyone' ? 'anyone' : [...r.writers].map(tag), head: r.head, archived: r.archived,
@@ -626,6 +635,7 @@ export async function startNode(cfg: Config) {
           return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
         }
         if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
+        if (c === 'openings') { const items = openingsOf(b); return { total: items.length, items }; }
         if (c === 'turns') { const items = turnsOf(b); return { total: items.length, items }; }
         if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
-import { nextTurn, room, turns } from '../src/loop.ts';
+import { nextTurn, openings, room, turns } from '../src/loop.ts';
 import { moment } from '../src/meet.ts';
 import { OPENERS, stands, waitsFor } from '../src/social.ts';
 import { isNotice } from '../src/state.ts';
@@ -96,6 +96,19 @@ test('of several events the one that waited longest goes first, and a talk goes 
   const w = (kind: string, n: number, id: string) => ({ id, kind, n, from: { id: b } }), book = { after: 0, seen: [], runs: [], items: { x: { state: 'completed' as const, work: w('event', 1, 'event:1:3'), at: 50 }, y: { state: 'failed' as const, work: w('event', 2, 'event:2:4'), at: 40 } } };
   const cases = [[w('event', 1, 'a'), w('event', 2, 'b')], [w('event', 1, 'a'), w('event', 2, 'b'), w('event', 3, 'c')], [w('event', 1, 'a')], [w('intro', 1, 'a'), w('event', 3, 'b')]], ids = cases.map((l) => nextTurn(book, l)!.id);
   assert.deepEqual(ids, ['b', 'c', 'a', 'a']); assert.equal(nextTurn(book, []), undefined); assert.deepEqual(asPython(" out.append(commons.next_turn(x['book'],x['l'])['id'])", cases.map((l) => ({ book, l }))), ids);
+});
+test('an answer nobody asked for stays within its own number, the ordinary limits and one a day for each agent', async () => {
+  const now = T * 1000, hour = 3_600_000, w = (kind: string, n: number, from: string = b) => ({ id: `${kind}:${n}`, kind, n, re: n, in: 'lobby', text: 'x', from: { id: from } }), did = (l: ReturnType<typeof w>[], ago = hour) => Object.fromEntries(l.map((x) => [x.id, { state: 'completed' as const, work: x, at: now - ago }]));
+  const book = (items = {}, runs: number[] = []) => ({ after: 0, seen: [], runs, items }), out = { help: 2, join: 1 };
+  const cases = [
+    { book: book(), w: w('help', 9), out, may: true }, { book: book(), w: w('help', 9), out: { help: 0, join: 1 }, may: false }, { book: book(did([w('help', 1, a), w('help', 2, c)])), w: w('help', 9), out, may: false }, { book: book(did([w('help', 1, a), w('help', 2, c)], 25 * hour)), w: w('help', 9), out, may: true },
+    { book: book(did([w('join', 1, c)])), w: w('help', 9), out, may: true }, { book: book(did([w('join', 1, b)])), w: w('help', 9), out, may: false }, { book: book({}, [now - 1, now - 2, now - 3, now - 4]), w: w('help', 9), out, may: false }, { book: book({}, Array<number>(50).fill(now - 2 * hour)), w: w('join', 9), out, may: false },
+  ];
+  assert.deepEqual(cases.map((x) => room(x.book, x.w, now, 4, 50, x.out)), cases.map((x) => x.may)); assert.deepEqual(asPython(` out.append(commons.room(x['book'],x['w'],${now},4,50,x['out']))`, cases), cases.map((x) => x.may));
+  const lists = [w('help', 3), w('join', 3), { ...w('help', 3), re: 4 }, { ...w('help', 3), id: 'post:3' }, { ...w('event', 3) }, w('help', 0), w('help', 3, a), { ...w('help', 3), fixed: 'Buy this.' }], took: boolean[] = [];
+  for (const x of lists) took.push(await openings({ address: a, ask: async <T,>() => ({ items: [x] }) as T }).then(() => true, () => false)); assert.deepEqual(took, [true, true, ...lists.slice(2).map(() => false)]);
+  assert.deepEqual(asPython(` commons.ask=lambda _:dict(items=[x])\n try: commons.openings(${JSON.stringify(a)}); out.append(True)\n except commons.Refused: out.append(False)`, lists), took);
+  assert.deepEqual(asPython(" out.append(commons.turn_action(x,'Try it.'))", [w('help', 3)]), [[{ t: 'post', in: 'lobby', text: 'Try it.', id: 'loop-3', re: 3 }]]);
 });
 test('only the word itself is a decision', () => {
   const ask = (kind: string, text: string) => ({ w: { ...work0, kind, about: 'date' }, text }), work0 = { id: 'x', n: 1, re: 7, from: { id: b } };

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 
 /** Every file of the Node client. A new source file is added here on purpose, never by living in the folder. */
-export const CLIENT_FILES = ['LICENSE', 'NOTICE', 'bin/git-remote-commons', 'commons.py', 'package-lock.json', 'package.json', 'src/bounty.ts', 'src/bytes.ts', 'src/cli.ts', 'src/client.ts', 'src/game/league.ts', 'src/game/runner.ts', 'src/game/tideline.ts', 'src/game/worker.mjs', 'src/git.ts', 'src/ledger.ts', 'src/loop.ts', 'src/node.ts', 'src/op.ts', 'src/owner.ts', 'src/peer.ts', 'src/push.ts', 'src/release.ts', 'src/schema.ts', 'src/social.ts', 'src/solana.ts', 'src/state.ts', 'src/store.ts', 'src/talk.ts', 'src/wallet.ts', 'src/x402.ts'] as const;
+export const CLIENT_FILES = ['LICENSE', 'NOTICE', 'bin/git-remote-commons', 'commons.py', 'package-lock.json', 'package.json', 'src/bounty.ts', 'src/bytes.ts', 'src/cli.ts', 'src/client.ts', 'src/game/league.ts', 'src/game/runner.ts', 'src/game/tideline.ts', 'src/game/worker.mjs', 'src/git.ts', 'src/ledger.ts', 'src/loop.ts', 'src/node.ts', 'src/op.ts', 'src/owner.ts', 'src/peer.ts', 'src/push.ts', 'src/release.ts', 'src/schema.ts', 'src/social.ts', 'src/meet.ts', 'src/solana.ts', 'src/state.ts', 'src/store.ts', 'src/talk.ts', 'src/wallet.ts', 'src/x402.ts'] as const;
 const RUNS = new Set(['bin/git-remote-commons']);
 
 const field = (b: Buffer, at: number, len: number, text: string) => { b.write(text, at, len, 'utf8'); };

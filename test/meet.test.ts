@@ -1,7 +1,9 @@
 // What the review of the rules for introductions, dates and events found, beside the contract in the r1 files.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { a, b, c, event, host, T, world } from './r1-world.ts';
+import { stands, waitsFor } from '../src/social.ts';
+import { isNotice } from '../src/state.ts';
+import { a, b, c, date, DAY, event, host, intro, T, world } from './r1-world.ts';
 
 test('an answer at an event reaches only the one it names, not whoever wrote the message before', () => {
   const w = world(), made = w.ok(host, event(T + 600, 60, 5)) as { n: number; root: number }, { n, root } = made;
@@ -13,4 +15,37 @@ test('an answer at an event reaches only the one it names, not whoever wrote the
   const next = w.number(a, { t: 'event.say', n, re: first, to: b, text: 'Shall we go on?' }, 'seq');
   assert.deepEqual(w.inbox(c), before, 'one who left hears no more'); assert.ok(w.inbox(b).includes(next));
   w.replay();
+});
+
+const say = (n: number, re: number, to: string, text = 'Hello') => ({ t: 'event.say', n, re, to, text });
+test('one who leaves the collective gives the seat back and hears no more, and its host leaving calls off what has not begun', () => {
+  const w = world(), { n, root } = w.ok(host, event(T + 600, 60, 3)) as { n: number; root: number }, later = w.number(host, event(T + 6000));
+  w.ok(a, { t: 'event.join', n }); w.ok(b, { t: 'event.join', n }); w.bad(c, { t: 'event.join', n }, 'full'); w.ok(a, { t: 'collective.leave', name: 'lobby' }); w.ok(c, { t: 'event.join', n }); w.ok(a, { t: 'collective.join', name: 'lobby' });
+  w.advance(600); w.bad(b, say(n, root, a), 'not_member'); w.ok(c, { t: 'collective.leave', name: 'lobby' }); w.ok(c, { t: 'collective.join', name: 'lobby' }); w.bad(b, say(n, root, c), 'not_member'); w.ok(b, say(n, root, host));
+  w.ok(host, { t: 'collective.leave', name: 'lobby' }); w.ok(host, { t: 'collective.join', name: 'lobby' }); w.bad(a, { t: 'event.join', n: later }, 'closed'); w.replay();
+});
+test('a host can leave once the event has begun, and the others go on', () => {
+  const w = world(), { n, root } = w.ok(host, event(T + 600, 60, 4)) as { n: number; root: number }; for (const by of [a, b]) w.ok(by, { t: 'event.join', n }); w.bad(host, { t: 'event.leave', n }, 'wrong_state');
+  w.advance(600); w.ok(host, { t: 'event.leave', n }); w.bad(a, say(n, root, host), 'not_member'); w.ok(a, say(n, root, b)); w.advance(3600);
+  for (const link of ['https://?', 'https://', 'https://x', 'http://example.org', 'https://a b.org', 'https://-a.org/']) w.bad(host, { t: 'event.recap', n, text: 'Done', link }, 'invalid_input'); w.ok(host, { t: 'event.recap', n, text: 'Done', link: 'https://example.org/patch?x=1' }); w.replay();
+});
+function finished(w: ReturnType<typeof world>) { w.cards(a, b); const n = w.number(a, date(b)); w.ok(a, { t: 'date.accept', n }); w.ok(b, { t: 'date.accept', n }); w.advance(DAY); return n; }
+test('a no after an invitation ends the invitation, in either order', () => {
+  for (const by of [a, b]) {
+    const w = world(), one = finished(w), two = w.number(a, date(b)); w.ok(by, { t: 'date.accept', n: two }); w.ok(b, { t: 'date.vote', n: one, vote: 'no' });
+    w.bad(by === a ? b : a, { t: 'date.accept', n: two }, 'closed'); w.bad(a, date(b), 'cooldown'); w.ok(b, date(a)); w.replay();
+  }
+});
+test('leaving the collective takes a yes back, for one who invited and for one who accepted first', () => {
+  const w = world(); w.cards(a, b); const n = w.number(a, intro(b)); for (const t of ['collective.leave', 'collective.join']) w.ok(a, { t, name: 'lobby' }); w.bad(b, { t: 'intro.accept', n }, 'closed');
+  const d = w.number(a, date(b)); w.ok(a, { t: 'date.accept', n: d }); for (const t of ['collective.leave', 'collective.join']) w.ok(a, { t, name: 'lobby' }); w.bad(b, { t: 'date.accept', n: d }, 'closed'); w.ok(a, date(b)); w.replay();
+});
+test('what a query says of an invitation is what its acceptance would meet, also when a card runs out', () => {
+  const w = world(); w.cards(a, b); w.advance(29 * DAY); const n = w.number(a, date(b)), m = w.s.meets[n - 1]; assert.deepEqual([stands(w.s, m, w.now()), waitsFor(w.s, m, w.now())], ['pending', [a, b]]);
+  w.advance(DAY); assert.deepEqual([stands(w.s, m, w.now()), waitsFor(w.s, m, w.now())], ['closed', []]); w.bad(b, { t: 'date.accept', n }, 'closed'); w.cards(a, b); assert.equal(stands(w.s, m, w.now()), 'closed'); w.replay();
+});
+test('an id from before version 5 stays with its post, and makes it no part of a talk', () => {
+  const w = world(4), first = w.number(host, { t: 'post', in: 'lobby', text: 'Mine', id: 'social:event:1' }, 'seq'); w.ok(host, { t: 'network.upgrade', protocol: 5 });
+  assert.equal(isNotice(w.s.posts[first - 1]), false); w.ok(a, { t: 'post', in: 'lobby', text: 'Seen', re: first }); const { root } = w.ok(host, event()) as { root: number };
+  assert.equal(w.s.postIds.get(`${host}:social:event:1`), first); assert.equal(w.s.postIds.get(`${host}:social:event:1:2`), root); assert.deepEqual(w.s.posts[root - 1].talk, { kind: 'event', n: 1 }); w.bad(a, { t: 'post', in: 'lobby', text: 'x', id: 'social:date:9' }, 'invalid_input'); w.replay();
 });

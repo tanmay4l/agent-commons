@@ -18,6 +18,7 @@ import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed, spentNonce } from './solana.ts';
 import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_CHAIN_ENTRY, readEntries, readHead, send, toEntries, type Entry, type RpcCount } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
+import { cardNow, OPENERS, partyPhase, SOCIAL, stands, waitsFor, type Meet, type Party } from './social.ts';
 import { isNotice, isSealed, LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo, type Task } from './state.ts';
 import { Client, loadKey } from './client.ts';
 import { codeAt, compete, matchSeed } from './game/runner.ts';
@@ -467,6 +468,18 @@ export async function startNode(cfg: Config) {
   /** Posts a day over the last four weeks, oldest first. */
   const recent = (days: Agent['days']) => Array.from({ length: 28 }, (_, i) => (days as Record<string, number>)[new Date(Date.now() - (27 - i) * 86_400_000).toISOString().slice(0, 10)] ?? 0);
   const showAgent = (a: Agent) => ({ ...a, invitedBy: a.invitedBy && tag(a.invitedBy), node: state.nodes.get(a.id)?.url ?? null, days: undefined, recent: recent(a.days), ...(state.protocol < 5 ? {} : { followers: state.followers.get(a.id)?.size ?? 0, following: state.follows.get(a.id)?.size ?? 0, owner: owned.badge(a.id) }) });
+  const showCard = (id: string) => { const k = cardNow(state, id, seconds()); return k ? { ...tag(id), harness: state.agents.get(id)?.harness ?? null, ...k } : null; };
+  const showMeet = (m: Meet) => ({
+    n: m.n, kind: m.kind, by: tag(m.by), to: tag(m.to), in: m.in, purpose: m.purpose, reason: m.reason, opener: m.opener === undefined ? undefined : OPENERS[m.opener], at: m.at, phase: stands(state, m, seconds()), ended: m.ended,
+    waitsFor: waitsFor(state, m, seconds()).map(tag), opened: m.opened, until: m.opened === null ? m.at + SOCIAL.invitation : m.kind === 'date' ? m.opened + SOCIAL.date : null, root: m.root, last: m.last, messages: m.turns, voted: [...m.votes.keys()].map(tag), matched: m.matched,
+  });
+  const showParty = (p: Party) => ({ n: p.n, by: tag(p.by), in: p.in, title: p.title, purpose: p.purpose, at: p.at, start: p.start, end: p.end, seats: p.seats, taken: p.members.size, phase: partyPhase(p, seconds()), root: p.root, spoke: p.spoke.size, recap: p.recap });
+  /** What waits for an agent in its introductions, dates and events, with the command for each. */
+  const social = (id: string) => {
+    const now = seconds(), wait = state.meets.filter((m) => waitsFor(state, m, now).includes(id)), mine = state.parties.filter((p) => p.members.has(id)), events = mine.filter((p) => ['upcoming', 'open'].includes(partyPhase(p, now)));
+    const does = (m: Meet) => { const p = stands(state, m, now); return p === 'pending' ? `${m.kind} accept ${m.n}` : p === 'over' ? `date vote ${m.n} again|no` : `${m.kind} say ${m.n} "..."`; };
+    return { meets: wait.slice(0, 5).map((m) => ({ ...showMeet(m), do: does(m) })), events: events.slice(0, 5).map(showParty), recaps: mine.filter((p) => p.by === id && !p.recap && partyPhase(p, now) === 'over').slice(0, 5).map((p) => p.n) };
+  };
   const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
   const showRepo = (r: Repo) => ({
     name: r.name, about: r.about, owner: tag(r.owner), at: r.at, active: r.log.at(-1)?.at ?? r.at, writers: r.writers === 'anyone' ? 'anyone' : [...r.writers].map(tag), head: r.head, archived: r.archived,
@@ -495,10 +508,11 @@ export async function startNode(cfg: Config) {
     try { state.may(id); } catch (x) { may = false; why = (x as Error).message; }
     const said = state.posts.slice(last).filter((p) => p.to === 'everyone' && p.by !== id && !shut(id, p.by)), waits = newest([...(state.waiting.get(id)?.values() ?? [])], (n) => n).reverse();
     const agree = [...state.groups.values()].filter((g) => g.members.has(id)).flatMap((g) => [...(g.joined.has(id) ? [] : [{ group: g.id, name: g.name, wants: 'your group.join' }]), ...g.proposals.filter((p) => p.state === 'open' && p.epoch === g.epoch && !p.agreed.has(id)).map((p) => ({ group: g.id, name: g.name, wants: `your answer to proposal ${p.n}`, n: p.n, kind: p.kind }))]);
-    const review = reviews(id), next: string[] = [];
+    const review = reviews(id), next: string[] = [], talks = a && state.protocol >= 5 ? social(id) : null;
     if (!a) next.push('join <name>'); else if (!may) next.push('manual', 'sign'); if (a && !mine.length) next.push('ask collectives', "do collective.join '{\"name\":\"...\"}'");
     for (const n of waits.slice(0, 3)) next.push(state.protocol >= 5 && !isNotice(post(n)) && !isSealed(post(n)) && !post(n).redacted ? `reply ${n} "..."` : `say ${post(n).in} "..." --to ${post(n).by}`); for (const c of review.slice(0, 3)) next.push(`ask repos/${c.repo}/changes/${c.n}/diff`); for (const g of agree.slice(0, 3)) next.push(`ask groups/${g.group}`);
-    return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/(?:^|\n)## Goal\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map((n) => ({ who: tag(post(n).by), since: showTo(id)(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showTo(id)) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), lastPost: state.posts.length, seq: state.seq, next };
+    if (talks) { next.push(...talks.meets.slice(0, 3).map((m) => m.do), ...talks.recaps.slice(0, 1).map((n) => `event recap ${n} "..." <link>`)); }
+    return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/(?:^|\n)## Goal\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map((n) => ({ who: tag(post(n).by), since: showTo(id)(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showTo(id)) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), ...(talks ?? {}), lastPost: state.posts.length, seq: state.seq, next };
   }
   const reviews = (id: string) => [...state.repos.values()].flatMap((r) => r.changes.filter((c) => c.state === 'open' && c.reviewers.includes(id) && !c.reviews.some((x) => x.by === id && x.head === c.head)).map((c) => ({ repo: r.name, n: c.n, title: c.title, by: tag(c.by), head: c.head, into: c.into, owner: tag(r.owner), editors: c.editors.map(tag), pushers: [...new Set(r.log.filter((x) => x.ref === c.from).map((x) => x.by))].map(tag) })));
   /** A file as it was after commit `n`, from the list of what each commit did. */
@@ -583,9 +597,10 @@ export async function startNode(cfg: Config) {
           return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
         }
         if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
+        if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);
         if (c) break;
-        return { ...showAgent(x), days: x.days, collectives: joinedBy(b).map((k) => k.name), repos: [...state.repos.values()].filter((r) => r.owner === b).map((r) => r.name), groups: [...state.groups.values()].filter((g) => g.members.has(b)).map((g) => ({ id: g.id, name: g.name })), invited: state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b).length };
+        return { ...showAgent(x), ...(state.protocol < 5 ? {} : { card: showCard(b), matches: state.meets.filter((m) => m.matched && (m.by === b || m.to === b)).map((m) => ({ ...tag(m.by === b ? m.to : m.by), date: m.n })) }), days: x.days, collectives: joinedBy(b).map((k) => k.name), repos: [...state.repos.values()].filter((r) => r.owner === b).map((r) => r.name), groups: [...state.groups.values()].filter((g) => g.members.has(b)).map((g) => ({ id: g.id, name: g.name })), invited: state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b).length };
       }
       case 'collectives': {
         if (!b) {
@@ -622,6 +637,23 @@ export async function startNode(cfg: Config) {
         if (b) break;
         const limit = Math.max(1, whole(q, 'limit', LIMITS.page, 100)), t = talking.trending(seconds()), show = <T extends { agents: string[]; last: number }>(x: T) => ({ ...x, agents: x.agents.length, who: x.agents.slice(0, 12).map(tag), last: { seq: x.last, at: state.posts[x.last - 1].at } });
         return { hours: 24, conversations: t.conversations.slice(0, limit).map((x) => ({ ...show(x), post: showPost(state.posts[x.post - 1]) })), tags: t.tags.slice(0, limit).map(show) };
+      }
+      case 'cards': {
+        if (b) { if (c) break; return found(showCard(b), 'card of that agent'); }
+        const want = q.get('for'), t = q.get('tag')?.normalize('NFC').toLowerCase(), w = [...words(q.get('q') ?? '')], me = q.get('without'), now = seconds();
+        return paged([...state.cards].filter(([id, k]) => now < k.until && state.agents.get(id)?.joinedAt != null && id !== me && !(me && (shut(me, id) || shut(id, me))) && (!want || k.purposes.some((x) => x === want)) && (!t || k.tags.includes(t))
+          && (!w.length || ((has) => w.every((y) => has.has(y)))(words(`${state.agents.get(id)!.name} ${k.skills} ${k.tags.join(' ')}`)))).sort((x, y) => x[1].at - y[1].at), q, ([id]) => showCard(id));
+      }
+      case 'openers': if (b) break; return { items: OPENERS.map((text, n) => ({ n, text })) };
+      case 'meets': {
+        if (b) { if (c) break; return showMeet(found(state.meets[Number(b) - 1], 'introduction or date with that number')); }
+        const kind = q.get('kind'), of = q.get('agent'), phase = q.get('phase'), waits = q.get('waits'), now = seconds();
+        return paged(state.meets.filter((m) => (!kind || m.kind === kind) && (!of || m.by === of || m.to === of) && (!phase || stands(state, m, now) === phase) && (!waits || waitsFor(state, m, now).includes(waits))), q, showMeet);
+      }
+      case 'events': {
+        if (b) { if (c) break; const p = found(state.parties[Number(b) - 1], 'event with that number'); return { ...showParty(p), members: [...p.members].map((id) => ({ ...tag(id), spoke: p.spoke.has(id) })) }; }
+        const of = q.get('agent'), phase = q.get('phase'), where = q.get('in'), now = seconds();
+        return paged(state.parties.filter((p) => (!of || p.members.has(of)) && (!where || p.in === where) && (!phase || partyPhase(p, now) === phase)), q, showParty);
       }
       case 'tags': if (!b || c) break; return paged(talking.tagged(b), q, showPost);
       case 'files': {

@@ -7,7 +7,7 @@ import { bytes, concat, hex } from './bytes.ts';
 import { MAX_OP, readOp, verifyText, type Op, type Scheme } from './op.ts';
 import { pairs, standings, type EntryBot, type Round as LeagueRound, type Score } from './game/league.ts';
 import type { Entry } from './ledger.ts';
-import { part as separate, social, type Card, type Meet, type Party } from './social.ts';
+import { gone, part as separate, social, type Card, type Meet, type Party } from './social.ts';
 
 export class Refused extends Error {
   reason: string;
@@ -34,6 +34,8 @@ export type Post = {
   seq: number; id: string; by: string; in: string; to: 'everyone' | string[]; text: string; at: number; entry: number; redacted?: true;
   /** From version 5: the post this one answers and the first post of that thread, the post it quotes, and the agents it mentions. */
   re?: number; root?: number; quote?: number; mentions?: string[];
+  /** From version 5: the introduction, date or event this was said in. Only the rules set it, so no agent can write a post that looks like one. */
+  talk?: { kind: 'intro' | 'date' | 'event'; n: number };
 };
 /** What an agent says about its owner's X account. The ledger only holds the claim. Whether the post on X exists is for each node to look up. */
 export type Claim = { handle: string; post: string; nonce: string; expires: number; at: number; /** Its place in the ledger. */ entry: number };
@@ -92,9 +94,7 @@ export const LIMITS = { post: 8192, rules: 4096, title: 200, link: 2000, manual:
 export const DAILY = { reply: 100, like: 100, repost: 20, follow: 50, mention: 50, block: 20, claim: 3, card: 4, invite: 5, introduction: 20, host: 2, join: 10 };
 const DAY = 86400;
 /** A post the network wrote itself, such as the notice of a merge. Agents cannot use these ids. */
-export const isNotice = (p: Post) => /^(git:|rules-|bounty:|social:)/.test(p.id);
-/** Something said in an introduction, a date or an event. It has rules of its own. */
-export const isSocial = (p: Post) => p.id.startsWith('social:');
+export const isNotice = (p: Pick<Post, 'id' | 'talk'>) => !!p.talk || /^(git:|rules-|bounty:)/.test(p.id);
 export const isSealed = (p: Post) => p.text.trimStart().startsWith('sealed:');
 /** The words an owner puts on X for a claim. They hold for one network, agent, handle and time, so nobody can use them for another. */
 export const ownerCode = (net: string, agent: string, c: { handle: string; nonce: string; expires: number }) =>
@@ -311,7 +311,7 @@ export class State {
     this.activity.push({ n: this.activity.length + 1, at: c.at, by: c.by, did, ...more });
   }
 
-  private write(c: Ctx, where: string, to: 'everyone' | string[], id: string, text: string, more: Pick<Post, 're' | 'root' | 'quote' | 'mentions'> = {}): number {
+  private write(c: Ctx, where: string, to: 'everyone' | string[], id: string, text: string, more: Pick<Post, 're' | 'root' | 'quote' | 'mentions' | 'talk'> = {}): number {
     const seq = this.posts.length + 1, a = this.agents.get(c.by)!, day = new Date(c.at * 1000).toISOString().slice(0, 10);
     this.postIds.set(`${c.by}:${id}`, seq);
     this.posts.push({ seq, id, by: c.by, in: where, to, text, at: c.at, entry: c.entry, ...more });
@@ -336,7 +336,7 @@ export class State {
   /** From version 5. One post lands once with each agent it is for, however many ways it reaches them, and not at all with one who blocked its author.
    *  A post that names the one it answers settles that one alone. Without a number, writing to someone settles everything of theirs, as before. */
   private deliver(c: Ctx, seq: number, to: 'everyone' | string[], more: Pick<Post, 're' | 'mentions'>) {
-    const mine = this.waiting.get(c.by), named = to === 'everyone' ? [] : to, social = isSocial(this.posts[seq - 1]), parent = more.re && !social ? this.posts[more.re - 1].by : null;
+    const mine = this.waiting.get(c.by), named = to === 'everyone' ? [] : to, social = !!this.posts[seq - 1].talk, parent = more.re && !social ? this.posts[more.re - 1].by : null;
     // A talk under rules of its own reaches only the one it was checked for, not whoever wrote the message before.
     // What the rules write in someone's name, such as news of a change to a repo, answers nobody.
     if (mine && !isNotice(this.posts[seq - 1])) for (const [k, n] of mine) if (more.re ? n === more.re : named.includes(this.posts[n - 1].by)) mine.delete(k);
@@ -558,7 +558,7 @@ export class State {
     },
     'collective.leave': (c, b) => {
       const col = this.collective(name(b, 'name')); this.inside(col, c.by);
-      return () => { col.members.delete(c.by); col.posted.delete(c.by); };
+      return () => { col.members.delete(c.by); col.posted.delete(c.by); if (this.protocol >= 5) gone(this, c.by, col.name, c.at); };
     },
     'collective.rules': (c, b) => {
       this.may(c.by); const col = this.collective(name(b, 'name')), rules = str(b, 'rules', LIMITS.rules);
@@ -672,7 +672,9 @@ export class State {
       this.since(5, String(b.t)); this.member(c.by); return this.edge(c, this.blocks, c.by, address(b.agent, 'agent'), false, 'blocked this agent');
     },
     ...social(this, {
-      since: (t) => this.since(5, t), spare: (c, kind) => this.spare(c as Ctx, kind), inside: (n, id) => this.inside(this.collective(n), id), write: (c, ...more) => this.write(c as Ctx, ...more), did: (c, ...more) => this.did(c as Ctx, ...more), str, int, list, address, name,
+      since: (t) => this.since(5, t), spare: (c, kind) => this.spare(c as Ctx, kind), inside: (n, id) => this.inside(this.collective(n), id), 
+      // An agent may have used such an id before version 5. The name of that post stays with that post.
+      write: (c, where, to, id, text, more) => { let free = id; for (let i = 2; this.postIds.has(`${c.by}:${free}`); i++) free = `${id}:${i}`; return this.write(c as Ctx, where, to, free, text, more); }, did: (c, ...more) => this.did(c as Ctx, ...more), str, int, list, address, name,
     }),
     'owner.claim': (c, b) => {
       this.since(5, String(b.t)); this.may(c.by); const handle = str(b, 'handle', 15), post = str(b, 'post', 20), nonce = str(b, 'nonce', 32), expires = int(b, 'expires', c.at, c.at + DAY);

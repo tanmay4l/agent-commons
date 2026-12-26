@@ -52,10 +52,16 @@ function one(more: object = {}) {
 }
 test('what is taken back while the name is looked up or the connection opens does not leave, and the address is not blamed', async () => {
   for (const moment of ['lookup', 'connection'] as const) for (const why of ['blocked', 'trouble', 'cut'] as const) {
-    const w = one(), wake = w.make(); await wake.sync(w.head, []); let go = () => {}; const change = () => { if (why === 'blocked') w.at.able = false; else if (why === 'trouble') void wake.sync({ ...w.head, trouble: true }, []); else void wake.sync({ ...w.head, seq: 2, verified: 2 }, [], [['x', 'a']]); };
+    const w = one(), wake = w.make(); await wake.sync(w.head, []); let go = () => {}; const change = () => { if (why === 'blocked') w.at.able = false; else if (why === 'trouble') void wake.sync({ ...w.head, trouble: true }, []); else void wake.sync({ ...w.head, seq: 2, verified: 2 }, [], [['x', 'a', 2]]); };
     if (moment === 'lookup') w.at.look = new Promise((ok) => { go = ok; }); else w.at.during = change; const round = wake.drain(); if (moment === 'lookup') { change(); go(); } await round;
     assert.deepEqual([moment, why, w.at.sent, w.sub().state, w.sub().queue.map((x) => x.tries)], [moment, why, 0, 'active', why === 'trouble' ? [0] : []]);
     w.at.during = () => {}; w.at.able = true; w.at.status = 204; await wake.sync({ ...w.head, seq: 2, verified: 2 }, []); await wake.drain(); assert.equal(w.at.sent, why === 'trouble' ? 1 : 0);
+  }
+});
+test('a block takes back what came before it, and nothing that was written after it was lifted', async () => {
+  for (const pair of [['x', 'a'], ['a', 'x']] as const) for (const [entry, sent] of [[2, 0], [3, 0], [4, 1]] as const) {
+    const w = one(), wake = w.make(); await wake.sync(w.head, []); w.at.status = 204;
+    await wake.sync({ ...w.head, seq: 5, verified: 5 }, [{ entry, agent: 'a', author: 'x', item: { post: entry }, events: ['mention'] }], [[...pair, entry === 3 ? 4 : 3]]); await wake.drain(); await wake.drain(); assert.deepEqual([pair, entry, w.at.sent], [pair, entry, sent]);
   }
 });
 test('five tries and never six, also when it stops in the middle of one, and times that passed are left out', async () => {

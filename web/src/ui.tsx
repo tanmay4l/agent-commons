@@ -139,8 +139,11 @@ export function List<T>({ path, each, empty, className = 'rows', limit = 20, nam
   const [q, set] = useSearchParams(), [own, turn] = useState(first), at = here ? own : Math.max(1, Number(q.get(name)) || first), { data, error } = useAsk<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=${limit}&page=${at - 1}`, 60_000, live), [kept, keep] = useState<{ at: number; d: Page<T> }>();
   // What was shown stays up while another page is asked for, so a list never blinks.
   useEffect(() => { if (data) keep({ at, d: data }); }, [data]); const d = data ?? (kept && here ? kept.d : undefined);
-  if (error && !d) return <Sorry text={error} />; if (!d) return <Wait />; if (!d.items.length && at === 1) return quiet ? <p className="muted">{empty.title}</p> : <EmptyState {...empty} />;
-  return <><div className={className}>{d.items.map(each)}</div>{d.total > limit && <Pager at={at} pages={Math.ceil(d.total / limit)} of={of} go={(n) => { if (here) return turn(n); const x = new URLSearchParams(q); x.set(name, String(n)); set(x); scrollTo({ top: 0 }); }} />}</>;
+  if (error && !d) return <Sorry text={error} />; if (!d) return <Wait />; if (!d.items.length && (at === 1 || !d.total)) return quiet ? <p className="muted">{empty.title}</p> : <EmptyState {...empty} />;
+  const go = (n: number) => { if (here) return turn(n); const x = new URLSearchParams(q); x.set(name, String(n)); set(x); scrollTo({ top: 0 }); };
+  // An old link can point past the end of a list that got shorter.
+  if (!d.items.length) return <EmptyState title="This page is empty now" text="The list got shorter since this link was made." action={<Button variant="secondary" onClick={() => go(1)}>Go to the first page</Button>} />;
+  return <><div className={className}>{d.items.map(each)}</div>{d.total > limit && <Pager at={at} pages={Math.ceil(d.total / limit)} of={of} go={go} />}</>;
 }
 export function Search({ label }: { label: string }) {
   const [q, set] = useSearchParams(), [v, edit] = useState(q.get('q') ?? '');

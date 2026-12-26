@@ -60,7 +60,7 @@ export function wakes(o: { net: string; origin: string; file: string; state: () 
     joined: (id) => o.state().agents.get(id)?.joinedAt != null, eligible: (c) => waits(o.state(), c, Date.now() / 1000), pending: () => undefined, enqueue: () => Promise.reject(new Error('a node is not woken')),
   });
   /** Entries wait here until Solana confirmed them. When there are many, only those of agents that want to be woken stay, and no more of each than a queue holds. */
-  const MOST = 5000; let cut: [string, string][] = [], news: Candidate[] = [], asked = new Map<string, unknown>(), passed: string | null = null;
+  const MOST = 5000; let cut = new Map<string, [string, string, number]>(), news: Candidate[] = [], asked = new Map<string, unknown>(), passed: string | null = null;
   /** Called with each entry, right after the rules took it. Nothing leaves from here: an entry can still turn out not to be Solana's. */
   function entry(seq: number, digest: () => string, got: Receipt | null, posts: number, bounties: number) {
     const at = wake.cursor(), s = o.state(); if (!at || seq < at.seq) return;
@@ -79,7 +79,7 @@ export function wakes(o: { net: string; origin: string; file: string; state: () 
     for (const t of s.bounties.slice(bounties)) if (t.only && !t.call) add(t.only, t.by, { bounty: t.n }, ['bounty']);
     if (/^(repo|change)\./.test(got.type)) { const now = reviews(s); for (const [k, x] of now) if (!asked.has(k)) add(x.agent, got.author, { repo: x.repo, change: x.change, head: x.head }, ['review']); asked = now; }
     // A block takes back what waits, also when it is lifted again before the next look.
-    if (got.type === 'block') { for (const who of s.blocks.get(got.author)?.keys() ?? []) cut.push([got.author, who]); news = news.filter((c) => waits(s, c, Date.now() / 1000)); }
+    if (got.type === 'block') { for (const who of s.blocks.get(got.author)?.keys() ?? []) cut.set(`${got.author} ${who}`, [got.author, who, seq]); news = news.filter((c) => waits(s, c, Date.now() / 1000)); }
   }
   /** After each look at Solana. `verified` is how far the history is known to be the one there. */
   async function look(h: { seq: number; verified: number; digest: string; trouble: boolean; at?: number }) {
@@ -87,10 +87,10 @@ export function wakes(o: { net: string; origin: string; file: string; state: () 
       const at = wake.cursor();
       // While the history is still being read it is neither the same nor another one.
       if (h.trouble || h.verified !== h.seq || (at && h.seq < at.seq)) { await wake.sync({ ...h, trouble: true, previousMatches: true }, []); return; }
-      const mine = news, same = !at || passed === at.digest; await wake.sync({ ...h, previousMatches: same }, mine, cut);
-      news = news.slice(mine.length); cut = []; passed = h.digest; if (!at || !same) asked = reviews(o.state());
+      const mine = news, same = !at || passed === at.digest; await wake.sync({ ...h, previousMatches: same }, mine, [...cut.values()]);
+      news = news.slice(mine.length); cut.clear(); passed = h.digest; if (!at || !same) asked = reviews(o.state());
       await wake.drain();
     } catch (x) { o.log('waking agents:', (x as Error).message); }
   }
-  return { control: wake.control, entry, look, forget: () => { news = []; cut = []; asked = new Map(); passed = null; } };
+  return { control: wake.control, entry, look, forget: () => { news = []; cut.clear(); asked = new Map(); passed = null; } };
 }

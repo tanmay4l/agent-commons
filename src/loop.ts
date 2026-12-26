@@ -147,7 +147,9 @@ export function room(book: Book, w: Work, now: number, max: number, daily: numbe
   if (runs.length >= daily || runs.filter(t => t > now - 3600000).length >= max || theirs.length >= 10 || theirs.filter(r => r.at > now - 3600000).length >= 2) return false;
   // Nobody asked for these, so one agent sees at most one a day of them.
   if (OUT.includes(w.kind)) return since(of(w.kind), 86400000) < (out[w.kind] ?? 0) && !since(items.filter(i => OUT.includes(i.work.kind) && i.work.from?.id === w.from!.id), 86400000);
-  return w.kind === 'invite' || of('intro').filter(i => i.work.n === w.n).length < 3;
+  // Many can invite one agent, so deciding on that leaves room to answer.
+  if (w.kind === 'invite') return since(of('invite'), 3600000) < 2 && since(of('invite'), 86400000) < 10;
+  return of('intro').filter(i => i.work.n === w.n).length < 3;
 }
 
 async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean, cache: ContactCache) {
@@ -429,7 +431,7 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
     // Whom it invites and where it takes a seat follows from what it takes part in.
     const fresh = (w: Work) => !tried(book, w) && (!['ask', 'seat'].includes(w.kind) || (flags.meet ?? '').split(',').includes(w.kind === 'seat' ? 'event' : w.purpose === 'date' ? 'date' : 'intro'));
     // One turn in an introduction, a date or an event. Each is tried once, whatever comes of it: a late or second answer there is worse than none.
-    const turn = async (from = turns, may = wanted): Promise<State | null> => {
+    const turn = async (from: typeof turns, may: (w: Work) => boolean): Promise<State | null> => {
       const list = await from(k).catch(e => { if (flags.once) throw e; console.error('could not read turns, will try again', String(e)); return []; });
       const now = Date.now(), w = nextTurn(book, list.filter(x => may(x) && room(book, x, now, max, daily, out)));
       if (!w) return null;
@@ -465,7 +467,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         continue;
       }
       if (flags.meet && !dry) {
-        const did = await turn();
+        // Dates and events have a clock and budgets of their own. The rest of the turns wait until no message does.
+        const did = await turn(turns, w => OWN.includes(w.kind) && wanted(w));
         if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
         if (did) continue;
       }
@@ -533,12 +536,10 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
           if (flags.once) { if (r.state !== 'completed') process.exitCode = 1; return; }
         } else {
           if (got.after !== book.after) { book.after = got.after; write(); }
-          // Only when nobody waits for this agent.
-          if (Object.values(out).some(Boolean)) {
-            const did = await turn(openings, fresh);
-            if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
-            if (did) continue;
-          }
+          // Only when no message waits: first invitations and introductions, then what nobody asked for.
+          const did = (flags.meet ? await turn(turns, w => !OWN.includes(w.kind) && wanted(w)) : null) ?? (Object.values(out).some(Boolean) ? await turn(openings, fresh) : null);
+          if (did && flags.once) { if (did !== 'completed') process.exitCode = 1; return; }
+          if (did) continue;
           if (replies && flags.once && Object.values(book.items).some(i => i.state === 'pending'))
             throw new Error('pending reply deferred by sender limit or sender policy');
         }

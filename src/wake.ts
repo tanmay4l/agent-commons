@@ -27,7 +27,7 @@ export type Deps = {
   /** For the side that is woken: what it registered, and where a wake is kept until the worker takes it. */
   pending(registration: string): Json | undefined; enqueue(id: string, payload: Json): Promise<void>;
 };
-export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; /** `cut` holds pairs of agents one of whom blocked the other in these entries. */ sync(h: Head, entries: Candidate[], cut?: [string, string][]): Promise<void>; /** Whether an agent asked to be woken for one of these. */ wants(agent: string, events: string[]): boolean; drain(): Promise<void>; receive(r: Input): Promise<Result> };
+export type Wake = { /** How far it read, and the fingerprint of the history there. */ cursor(): { seq: number; digest: string } | null; control(r: Input, sourceIp: string): Promise<Result>; /** `cut` holds pairs of agents one of whom blocked the other in these entries. */ sync(h: Head, entries: Candidate[], cut?: [string, string, number][]): Promise<void>; /** Whether an agent asked to be woken for one of these. */ wants(agent: string, events: string[]): boolean; drain(): Promise<void>; receive(r: Input): Promise<Result> };
 
 export const EVENTS = ['bounty', 'mention', 'message', 'reply', 'review'];
 const LIMIT = { control: 4096, headers: 8192, answer: 4096, queue: 100, minute: 30, node: 16, agentChallenges: 3, hostChallenges: 10, deadline: 5000, life: 3_600_000, fresh: 60_000, skew: 300, nonce: 601_000, seen: 86_400_000 };
@@ -138,7 +138,7 @@ export function createWake(d: Deps): Wake {
 
   const fail = (s: Sub, why: string) => { s.state = 'failing'; s.lastFailureCode = why; s.queue = []; };
   /** What came in with the entries that Solana confirmed. The place it read up to and the wakes it made are stored together. */
-  async function sync(h: Head, entries: Candidate[], cut: [string, string][] = []) {
+  async function sync(h: Head, entries: Candidate[], cut: [string, string, number][] = []) {
     if (h.trouble) { sure = null; return; }
     if (!h.previousMatches && book.cursor !== null) { commit((b) => { b.cursor = h.verified; b.digest = h.digest; for (const s of Object.values(b.subs)) fail(s, 'history_changed'); }); sure = null; return; }
     const from = book.cursor ?? h.verified, now = d.nowMs(), wants = (c: Candidate, s: Sub) => c.events.filter((x) => s.events.includes(x));
@@ -154,8 +154,8 @@ export function createWake(d: Deps): Wake {
         const body = JSON.stringify({ v: 1, type: 'wake', registration: s.registration, network: d.network, agent: c.agent, entry: c.entry, events: [...events].sort(), item: c.item, brief: `${d.origin}/v1/agents/${c.agent}/brief` });
         s.queue.push({ id: randomBytes(16).toString('base64url'), body, from: { ...c, events: [...events].sort() }, made: now, first: null, tries: 0, due: now });
       }
-      // Somebody blocked, or a question answered: what waited for them is dropped now, and does not come back with a change of mind.
-      for (const s of Object.values(b.subs)) s.queue = s.queue.filter((j) => d.eligible(j.from) && !cut.some((x) => x.includes(j.from.agent) && x.includes(j.from.author)));
+      // Somebody blocked, or a question answered: what waited for them is dropped now, and does not come back with a change of mind. What was written after it was lifted stays.
+      for (const s of Object.values(b.subs)) s.queue = s.queue.filter((j) => d.eligible(j.from) && !cut.some(([a, b, at]) => j.from.entry < at && ((a === j.from.agent && b === j.from.author) || (b === j.from.agent && a === j.from.author))));
       b.cursor = h.verified; b.digest = h.digest;
     });
     sure = h.verified === h.seq ? h.at ?? now : null;

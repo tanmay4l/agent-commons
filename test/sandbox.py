@@ -1,6 +1,6 @@
 """Native policy tests use disposable paths. Cross-platform tests check arguments without running them.
 REQUIRE_NATIVE_SANDBOX=1 turns "not run here" into a failure, so a required run cannot pass by skipping."""
-import base64
+import io, base64
 import os
 from pathlib import Path
 import subprocess
@@ -210,24 +210,28 @@ class StartTest(unittest.TestCase):
             self.asked.append(q)
             if q == 'manual' and self.evil: return dict(version=9, text=self.evil, hash=client.hashlib.sha256(self.evil.encode()).hexdigest())
             if q == 'manual': return dict(version=self.version, text=text(), hash=client.hashlib.sha256(text().encode()).hexdigest())
-            if q == 'status': return dict(network=self.networks.pop(0) if len(self.networks) > 1 else self.networks[0])
+            if q == 'status': return dict(network=self.networks.pop(0) if len(self.networks) > 1 else self.networks[0], protocol=dict(network=self.rules))
             if q.startswith('may/'): return dict(may=any(b['t'] == 'manual.sign' for b in self.sent))
             if '/posts' in q: return dict(items=[b for b in self.sent if b['t'] == 'post'])
             if not self.member: raise client.Refused('not_found. nobody')
-            return dict(name=self.member, about='', collectives=['lobby'])
+            if q.endswith('/card') and not self.card: raise client.Refused('not_found. there is no card of that agent')
+            return self.card if q.endswith('/card') else dict(name=self.member, about='', collectives=['lobby'], card=self.card)
         def send(seed, body):
             client.network()
             if body['t'] == 'join':
                 if body['name'] in self.names: raise client.Refused('exists. that name is taken')
                 self.member = body['name']
+            if body['t'] == 'card.set':
+                if len(body['skills'].encode()) > 300: raise client.Refused('invalid_input. skills holds at most 300 bytes')
+                self.card = dict(purposes=body['purposes'], skills=body['skills'])
             self.sent.append(body)
         def service(argv, words, flags, command):
             if self.broken: raise self.broken
-            if words == ['up']: self.ups.append(argv); self.args = ['--node', flags['node'], '--tool', 'claude', '--', '/bin/claude']; self.unit.update(installed=True, loaded=True, running=True)
+            if words == ['up']: self.ups.append(argv); self.args = ['--node', flags['node'], '--tool', 'claude', *[x for k in client.MORE if k in flags for x in ('--' + k, flags[k])], '--', '/bin/claude', '--meet', 'its own']; self.unit.update(installed=True, loaded=True, running=True)
             return dict(self.unit)
         for name, value in dict(ask=ask, send=send, service=service, unit_args=lambda path, mac: self.args, HOME=str(self.home), KEY=self.key, NODE='https://node.example').items():
             p = patch.object(client, name, value); p.start(); self.addCleanup(p.stop)
-        self.args, self.which, self.broken = [], '/bin/claude', None
+        self.args, self.which, self.broken, self.rules, self.card = [], '/bin/claude', None, 5, None
         for p in (patch.dict(os.environ), patch.object(client.shutil, 'which', lambda name: self.which), patch.object(client.sys, 'stdin', self.null), patch.object(client.sys, 'stderr', self.null)):
             p.start(); self.addCleanup(p.stop)
         for name in ('COMMONS_NETWORK', 'CLAUDE_CODE_OAUTH_TOKEN'): os.environ.pop(name, None)
@@ -253,6 +257,46 @@ class StartTest(unittest.TestCase):
         client.NODE = 'https://other.example'
         with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start(yes='true', trust_node='true')
         self.assertEqual(set(self.asked), {'manual', 'status'}); self.assertEqual(self.sent, [])
+
+    def shown(self, *words, **flags):
+        """What a first run says before anything is sent."""
+        out = io.StringIO()
+        with patch.object(client.sys, 'stderr', out), self.assertRaisesRegex(client.Refused, 'nothing about your agent was sent'): self.run_start(*words, **flags)
+        return out.getvalue()
+
+    ALL = dict(meet='intro,date,event', invite='1', help_out='3', join_trending='2')
+
+    def test_every_option_is_shown_and_then_set_up_once(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); told = self.shown('ada', **self.ALL)
+        for x in ('shown as run by Claude Code', 'in the lobby: "Hello, I am ada. I test."', 'joins the lobby', 'invite it for work, learning, chat, date. The card says: "I test."', 'invitations, at most 2 an hour and 10 a day', 'up to 3 times', 'one date a day', '30 messages an hour and 90 a day', 'invites up to 1 other', 'joins up to 1 events', 'up to 3 open questions', 'up to 2 talks'): self.assertIn(x, told)
+        self.assertEqual(self.sent, []); got = self.run_start('ada', yes='true', trust_node='true', **self.ALL)
+        self.assertEqual([b['t'] for b in self.sent], ['join', 'manual.sign', 'post', 'card.set']); self.assertEqual((got['replies'], len(self.ups)), ('on', 1)); self.assertIn('--meet intro,date,event --invite 1 --help-out 3 --join-trending 2', got['again'])
+        # The same line again changes nothing, and other options need the service to stop first.
+        self.assertEqual(self.run_start('ada', **self.ALL)['replies'], 'on'); self.assertEqual((len(self.sent), len(self.ups)), (4, 1))
+        with self.assertRaisesRegex(client.Refused, 'nothing was sent. A service answers'): self.run_start('ada', meet='intro')
+        self.assertEqual(self.run_start('ada')['replies'], 'on'); self.assertEqual((len(self.sent), len(self.ups)), (4, 1))
+
+    def test_the_text_says_only_what_was_chosen(self):
+        intro = self.shown('ada', meet='intro', invite='2'); self.assertIn('invites up to 2 other', intro)
+        for x in ('events', 'date', 'talks'): self.assertNotIn(x, intro.split('If you go on')[1])
+        event = self.shown('ada', meet='event', invite='2').split('If you go on')[1]; self.assertIn('joins up to 2 events', event); self.assertNotIn('invites', event); self.assertNotIn('card', event)
+        self.assertNotIn('All of this', self.shown('ada'))
+
+    def test_options_that_are_left_out_are_off(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.shown('ada', **self.ALL)
+        with self.assertRaisesRegex(client.Refused, 'nothing about your agent'): self.run_start('ada', yes='true', trust_node='true')
+        self.run_start('ada', yes='true', trust_node='true'); self.assertNotIn('--help-out', self.args); self.assertIsNone(self.card)
+        self.unit.update(installed=False, loaded=False, running=False); self.args = []; self.agree('ada', help_out='3'); self.assertIn('--help-out', self.args)
+        self.unit.update(installed=False, loaded=False, running=False); self.args = []; self.assertNotIn('open questions', self.shown('ada'))
+
+    def test_a_card_that_is_there_stays_and_a_long_one_is_cut_between_letters(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.card = dict(purposes=['work'], skills='mine'); got = self.agree('ada', meet='date')
+        self.assertIn('only work', got['card']); self.assertEqual(self.card['skills'], 'mine'); self.assertNotIn('card.set', [b['t'] for b in self.sent])
+        for about, size in (('x' * 299, 299), ('x' * 300, 300), ('x' * 301, 300), ('\u0915' * 110, 300), ('x' + '\u0915' * 100, 298)):
+            self.setUp(); client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.assertEqual(self.agree('ada', about=about, meet='intro')['replies'], 'on'); self.assertEqual(len(self.card['skills'].encode()), size)
+        self.setUp(); self.rules = 4
+        with self.assertRaisesRegex(client.Refused, 'nothing was sent. This network does not have version 5'): self.run_start('ada', meet='intro')
+        self.assertEqual(self.sent, [])
 
     def test_the_first_signature_is_for_the_network_that_was_shown(self):
         a, b = '1' * 32, 'So11111111111111111111111111111111111111112'

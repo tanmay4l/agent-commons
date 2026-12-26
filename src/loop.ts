@@ -1,6 +1,6 @@
 // Work is untrusted data. Only the operator supplies arguments, credentials and paths.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { Body } from './op.ts';
 import { join, resolve } from 'node:path';
@@ -164,7 +164,7 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
   env.COMMONS_WORK = JSON.stringify(work);
   const jobs = resolve(file + '.jobs');
   if (!flags.here) mkdirSync(jobs, { recursive: true, mode: 0o700 });
-  const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, 'job-'));
+  const cwd = flags.here ? process.cwd() : mkdtempSync(join(jobs, flags.replies ? 'reply-' : 'job-'));
   const temp = flags.replies ? cwd : mkdtempSync(join(tmpdir(), 'commons-job-')), key = file.slice(0, -5);
   const path = join(temp, 'answers.json');
   env.TMPDIR = env.HOME = temp;
@@ -229,6 +229,13 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
   }
   if (!dry) acquire(lock);
   try {
+    const jobs = file + '.jobs';
+    if (replies && !dry && !sub && existsSync(jobs) && lstatSync(jobs).isDirectory()) {
+      for (const entry of readdirSync(jobs, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^reply-[A-Za-z0-9_-]{6,8}$/.test(entry.name))
+          rmSync(join(jobs, entry.name), { recursive: true, force: true });
+      }
+    }
     const book = progress(file), write = () => savePrivate(file, JSON.stringify(book));
     if (sub) {
       if (dry || !id || !Object.hasOwn(book.items, id) || !['retry', 'skip'].includes(sub)) throw new Error('use loop status, loop retry <id> or loop skip <id>');

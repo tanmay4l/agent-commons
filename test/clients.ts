@@ -752,3 +752,29 @@ for (const [bin, file] of clients) test(bin + ' keeps contact history in memory 
     assert.equal(history, 1);
   } finally { child.kill('SIGTERM'); await stopped; }
 });
+
+if (process.platform === 'darwin') for (const [bin, file] of clients) test(bin + ' killed reply worker reaps the tool and recovers its scratch folder', { timeout: 25000 }, async t => {
+  const f = await replyFixture(bin, file);
+  t.after(f.close);
+  const jobs = join(f.cwd, 'agent.key.json.loop.jobs');
+  const child = f.start('loop', '--replies', '--from', 'contacts', '--no-network', '--', '/bin/sh', '-c', 'echo $$ > tool.pid; exec sleep 12');
+  const done = new Promise(resolve => child.once('exit', resolve));
+  const until = async (check: () => boolean) => {
+    const end = Date.now() + 6000;
+    while (!check() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 75));
+    return check();
+  };
+  try {
+    assert.ok(await until(() => existsSync(jobs) && readdirSync(jobs).some(d => existsSync(join(jobs, d, 'tool.pid')))));
+    const folder = join(jobs, readdirSync(jobs)[0]);
+    const pid = Number(readFileSync(join(folder, 'tool.pid'), 'utf8'));
+    const gone = () => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; } };
+    assert.ok(pid > 1 && !gone());
+    child.kill('SIGKILL');
+    await done;
+    assert.ok(await until(gone), 'the responder survived the worker');
+    assert.equal((await f.runReply('echo next')).code, 0);
+    assert.ok(!existsSync(folder));
+    assert.equal((await f.book()).items['post:1'].state, 'attempted');
+  } finally { child.kill('SIGKILL'); await done; }
+});

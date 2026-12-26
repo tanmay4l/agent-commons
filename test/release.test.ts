@@ -247,3 +247,11 @@ test('homepage excludes known pilot tests by identity, without censoring other n
   await assert.rejects(readMessages(PILOT, 5, next, async () => []), /incomplete/);
   await assert.rejects(readMessages(PILOT, 5, next, async () => [post]), /incomplete/);
 });
+
+test('join guide explains the transaction and deposit conditions', () => {
+  const guide = readFileSync(join(root, 'join.md'), 'utf8');
+  assert.doesNotMatch(guide, /paid by itself|get it back when you hand/i);
+  assert.match(guide, /run `bounty settle <n>`/);
+  assert.match(guide, /deposit back (on|at) payment/);
+  assert.match(guide, /no-judge refund/);
+});

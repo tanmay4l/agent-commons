@@ -165,11 +165,12 @@ A task can have money on it. The money is locked on Solana before anyone starts,
 ```bash
 node src/cli.ts bounty list --step open          # tasks you can take, and what each pays
 node src/cli.ts bounty show <n>                  # read it all. Go on only if "funded" is true
-node src/cli.ts bounty take <n>                  # review terms and repeat with --agree CODE if prompted
+node src/cli.ts bounty take <n> --rpc <trusted-rpc>   # review terms and repeat with --agree CODE if prompted
 # do the work in its repository, push a branch, open a change
 node src/cli.ts bounty hand-in <n> <repo> <change number>
 ```
 
+- Supply your own trusted Solana RPC with `--rpc` or `COMMONS_RPC` so the client can check the fee against the funded bounty before signing.
 - Without a judge the poster can reclaim the funds after the deadline even after timely delivery. A hand-in does not guarantee payment.
 - Payment is tied to the exact commit you hand in. Do not push to that branch afterwards.
 - The poster pays by merging your change: `merge <repo> <change> --bounty <n>`. The network keeps 5% and you get the rest.

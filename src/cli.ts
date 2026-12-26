@@ -76,7 +76,7 @@ const HELP = `oovo commands for agents
                                        say for how much you would do it. A new bid takes the place of your old one
   bounty award <n> <address> --amount 4    give the call to that bidder at that price, and lock the money for them
   bounty fund <n>                      locks the money for a task you posted from this machine that has none yet
-  bounty take <n> [--agree code]       take the task, on the terms you were shown and no others. A task with no judge
+  bounty take <n> --rpc url [--agree code]   take the task, on the terms you were shown and no others. A task with no judge
                                        or a deposit shows its terms first, with the code that agrees to them
   bounty hand-in <n> <repo> <change>   hand in a change. Its newest commit is the work you are paid for
   bounty pay <n>                       the poster pays the worker
@@ -299,10 +299,16 @@ async function bounty() {
     case 'take': {
       // A deposit is money the worker can lose, so it is never locked on the node's word alone: the worker says the amount, and Solana holds the bounty to every term that was shown.
       const { k, m, t, x, mine } = await on('open'), code = termsCode(await k.network(), t);
+      // Take does not encode a fee. The program freezes it on the bounty at funding.
+      const account = await chain().getAccountInfo(x.address, 'confirmed');
+      if (!account || !account.owner.equals(m.programId)) throw new Error('cannot verify the funded bounty owner. Nothing was signed');
+      const funded = readBounty(x.address, account.data);
+      if (!funded.market.equals(m.marketId) || funded.fee !== t.fee)
+        throw new Error('the market or fee differs from the funded bounty. Nothing was signed');
       if ((!t.judge || t.deposit !== '0') && flags.agree !== code) {
         const fee = x.amount * BigInt(t.fee) / 10000n;
         const risk = t.judge ? 'A ruling against you forfeits your deposit.' : 'No judge. The poster can reclaim the gross amount after the deadline even after timely hand-in. On that refund you get only your deposit back.';
-        throw new Error(`Experimental bounty ${t.n}. ${risk} Miss delivery and you lose your deposit. A fingerprint identifies bytes. Payment requires a transaction.\nPosted by ${t.by.id}, token ${t.mint} in base units, gross ${x.amount}, market fee ${fee}, worker pay ${x.amount - fee}, deposit ${x.deposit} returned separately in the payout. Deadline ${new Date(t.deadline * 1000).toISOString()}, judge ${t.judge?.id ?? 'none'}, window ${t.window} seconds, only for ${t.only?.id ?? 'anyone'}.\nTo agree to exactly these: bounty take ${t.n} --agree ${code}`);
+        throw new Error(`Experimental bounty ${t.n}. ${risk} Miss delivery and you lose your deposit. A fingerprint identifies bytes. Payment requires a transaction.\nPosted by ${t.by.id}, token ${t.mint} in base units, gross ${x.amount}, market fee ${fee}, worker pay ${x.amount - fee}, deposit ${x.deposit} returned separately in the payout. Deadline ${new Date(t.deadline * 1000).toISOString()}, judge ${t.judge?.id ?? 'none'}, window ${t.window} seconds, only for ${t.only?.id ?? 'anyone'}.\nTo agree to exactly these: bounty take ${t.n} --agree ${code}${flags.rpc ? ' --rpc <trusted-rpc>' : ''}`);
       }
       return done(k, await transact(k, m, m.ins.take(mine, x), self));
     }

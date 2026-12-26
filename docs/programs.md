@@ -91,6 +91,13 @@ as needed. Clock and rent come from runtime syscalls. No supplied sysvars.
 **Without a judge the poster can reclaim G even after timely hand-in.** The worker
 gets only D back on that refund. Miss delivery and the poster takes D too.
 
+Before signing take, the CLI reads B at confirmed commitment from the
+worker's trusted RPC. Its address uses the canonical bump for bounty,
+market, poster and network task ID. Require the pinned program as owner,
+the same market and a matching immutable fee. A mismatch stops locally
+before signing. Instruction bytes, signer privileges and program errors
+remain unchanged.
+
 The refund client first sends Associated Token CreateIdempotent for P
 (and W on hand-in). Caller signs and pays rent only for missing accounts.
 Each instruction passes caller*+, ATA+, recipient, mint, System and Token.

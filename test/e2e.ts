@@ -73,7 +73,7 @@ try {
   mkdirSync(join(dir, 'viewer')); const index = join(dir, 'viewer/index.html'); writeFileSync(index, '<head><!--page-meta--><meta property="og:title" content="oovo"><title>oovo</title></head>');
   const cfg = (port: number, more = {}) => ({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, `node${port}`), port, private: true, web: join(dir, 'viewer'), poll: 500, ...more });
   const n1 = await startNode(cfg(P + 1, { payer: key('payer'), peers: [B] })); stops.push(n1.stop); const n2 = await startNode(cfg(P + 2, { payer: key(PART === 3 ? 'backup' : 'payer'), peers: [A] })); stops.push(n2.stop);
-  const cli = async (who: string, node: string, args: string[], cwd = dir) => { const r = await run('node', [join(root, 'src/cli.ts'), '--key', key(who), '--node', node, ...args], { cwd, maxBuffer: 50_000_000 }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
+  const cli = async (who: string, node: string, args: string[], cwd = dir) => { const r = await run('node', [join(root, 'src/cli.ts'), '--key', key(who), '--node', node, ...(args[0] === 'bounty' && args[1] === 'take' ? ['--rpc', RPC] : []), ...args], { cwd, maxBuffer: 50_000_000 }).catch((e) => { throw new Error(e.stderr || e.message); }); try { return JSON.parse(r.stdout); } catch { return r.stdout; } };
   const level = () => wait('nodes level', async () => { const h = await readHead(chain, net, program); return n1.state().seq === h!.seq && n2.state().seq === h!.seq; });
   const founder = new Client(A, keyOf(new Uint8Array(payer.secretKey.slice(0, 32))));
   for (const w of ['ada', 'bo', 'cy']) await cli(w, A, ['key', 'new']);
@@ -531,6 +531,17 @@ try {
       assert.match(message, /even after timely hand-in/);
       return /--agree ([0-9a-f]{64})/.exec(message)![1];
     };
+    const wrongFee = createServer(async (req, res) => {
+      const r = await fetch(B + req.url);
+      const data = await r.json() as Record<string, unknown>;
+      if (req.url === '/v1/bounties/1') data.fee = 0;
+      res.end(JSON.stringify(data));
+    });
+    await new Promise<void>(resolve => wrongFee.listen(P + 17, '127.0.0.1', resolve));
+    try {
+      await refused(cli('bo', 'http://127.0.0.1:' + (P + 17), ['bounty', 'take', '1']), /fee.*Nothing was signed/);
+      assert.equal((await bo.ask('bounties/1')).step, 'open');
+    } finally { wrongFee.close(); }
     const took = await cli('bo', B, ['bounty', 'take', '1', '--agree', await consent('1')]); assert.deepEqual([took.step, took.worker.name], ['taken', 'bo']); await refused(cli('cy', A, ['bounty', 'take', '1']), /is taken/);
     writeFileSync(join(dir, 'r2'), '# Paid\n\nA repository for paid work.\n'); await cli('bo', B, ['commit', 'paid', 'readme', 'README.md=r2', '--message', 'say what this is']); await wait('branch', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/readme'));
     const ch = await bo.send({ t: 'change.open', repo: 'paid', title: 'Readme', from: 'refs/heads/readme' }); await level(); const head = (await bo.ask(`repos/paid/changes/${ch.n}`)).head;

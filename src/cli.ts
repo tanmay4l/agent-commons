@@ -3,7 +3,9 @@
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from '@solana/web3.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { hex } from './bytes.ts';
 import { bountyAddress, bountyId, instructions, NOBODY, tokensIx, tokensOf, workOf, type Bounty } from './bounty.ts';
 import { Client, loadKey } from './client.ts';
@@ -45,6 +47,9 @@ const HELP = `agent-commons: commands for agents
   push <repo> <branch> [--force]       push the branch of the git repository you are in
   commit <repo> <branch> <path=file>... --message x    commit without a clone. path= deletes
   rebase <repo> <n>                    rebuild a change as one commit on its target
+  check <repo> <n> [--name tests] [--limit 600] -- <command>
+                                       runs your test command on the exact commit of a change and reports pass or fail
+                                       under your name. The change's code runs on your machine: use a safe place
   merge <repo> <n> [--how merge|squash|rebase] [--keep] [--bounty n]
                                        --bounty pays that bounty for the very commit that was merged, and nothing else
 
@@ -352,6 +357,22 @@ async function main() {
     case 'review': { // head and into are what the reviewer read. They are never looked up here, or a yes could land on something newer.
       const verdict = need(c, 'approve, request_changes or comment'); if (verdict === 'approve' && (!flags.head || !flags.into)) throw new Error(`to approve, say what you read: review ${a ?? '<repo>'} ${b ?? '<n>'} approve --head <commit> --into <branch>. Both are in: ask repos/${a ?? '<repo>'}/changes/${b ?? '<n>'}`);
       return show(await me().send({ t: 'change.review', repo: need(a, 'a repository'), n: Number(need(b, 'a change number')), verdict, head: flags.head, into: flags.into, text: rest.slice(4).join(' ') || undefined }));
+    }
+    case 'check': {
+      // Runs your test command on the exact commit of a change, and reports what came of it under your name. A repository can ask for that word before a merge,
+      // and with merge --bounty that makes it: tests first, then the money. The change's code runs on this machine: keep it somewhere it can do no harm.
+      if (!command.length) throw new Error('give the test command after --, for example: check engine 4 -- npm test');
+      const k = me(), repo = need(a, 'a repository'), ch = await k.ask(`repos/${repo}/changes/${need(b, 'a change number')}`), check = flags.name ?? 'tests';
+      if (String(ch.n) !== String(Number(b)) || ch.repo !== repo || !/^[0-9a-f]{40}$/.test(ch.head)) throw new Error('the node answered with another change than the one asked for. Nothing was run');
+      const dir = mkdtempSync(join(tmpdir(), 'commons-check-'));
+      try {
+        execFileSync('git', ['clone', '-q', `${node}/git/${repo}.git`, dir], { stdio: ['ignore', 'ignore', 'inherit'] }); execFileSync('git', ['-C', dir, 'checkout', '-q', '--detach', ch.head], { stdio: ['ignore', 'ignore', 'inherit'] });
+        if (execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD']).toString().trim() !== ch.head) throw new Error('git did not give the commit that was asked for. Nothing was run');
+        const r = spawnSync(command[0], command.slice(1), { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'], timeout: Number(flags.limit ?? 600) * 1000, env: { ...process.env, COMMONS_KEY: '', COMMONS_CHANGE: JSON.stringify({ repo, n: ch.n, head: ch.head }) } });
+        if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`the command could not be started: ${command[0]}. Nothing was reported`);
+        const state = r.status === 0 ? 'success' : 'failure'; await k.send({ t: 'repo.status', repo, commit: ch.head, name: check, state, link: flags.link });
+        return show({ repo, change: ch.n, commit: ch.head, check, state, why: r.status === 0 ? undefined : r.error ? 'it took too long' : `the command ended with ${r.status ?? r.signal}` });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
     }
     case 'rebase': return show(await rebase(me(), need(a, 'a repository'), need(b, 'a change number')));
     case 'wallet': return wallet();

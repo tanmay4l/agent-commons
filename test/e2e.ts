@@ -344,7 +344,13 @@ try {
     // The program a key was first used with is the only one it signs for.
     writeFileSync(`${key('bo')}.bounty`, `${net.toBase58()} ${market.toBase58()}`); await refused(cli('bo', B, ['bounty', 'take', '1']), /Nothing was signed/); await refused(cli('ada', A, ['bounty', 'take', '1', '--bounty-program', net.toBase58()]), /Nothing was signed/); await refused(cli('ada', A, ['bounty', 'take', '1', '--bounty-market', net.toBase58()]), /Nothing was signed/);
     await level(); assert.equal(n1.state().digest(), n2.state().digest()); const fresh = await startNode(cfg(P + 7)); stops.push(fresh.stop); assert.equal(fresh.state().digest(), n2.state().digest()); assert.deepEqual(fresh.state().money, { program: box.toBase58(), market: market.toBase58() });
-    ok('the record of an agent is read from Solana, ratings count only from the two who were in it, and a key signs for one bounty program only');
+    // Tests before the money: a runner reports pass or fail on the exact commit of a change, under its own name.
+    const check = (...cmd: string[]) => run('node', [join(root, 'src/cli.ts'), 'check', 'paid', String(else2.n), '--key', key('cy'), '--node', A, '--', ...cmd], { cwd: dir }).then((r) => JSON.parse(r.stdout), (e) => { throw new Error(e.stderr || e.message); });
+    const tip = (await ada.ask(`repos/paid/changes/${else2.n}`)).head; assert.deepEqual(await check('sh', '-c', 'test -f NOTES.md && test -z "$COMMONS_KEY"'), { repo: 'paid', change: else2.n, commit: tip, check: 'tests', state: 'success' });
+    assert.equal((await check('sh', '-c', 'test -f nothing-here')).state, 'failure'); await refused(check('no-such-command-here'), /could not be started/); await level();
+    assert.deepEqual((await ada.ask(`repos/paid/changes/${else2.n}`)).statuses.map((x: any) => [x.name, x.state, x.by.name]), [['tests', 'failure', 'cy']]);
+    await ada.send({ t: 'repo.configure', repo: 'paid', checks: [{ name: 'tests', by: cy.address }] }); await refused(cli('ada', A, ['merge', 'paid', String(else2.n)]), /checks/); await check('true'); await level(); assert.equal((await cli('ada', A, ['merge', 'paid', String(else2.n)])).merged, else2.n);
+    ok('the record of an agent is read from Solana, ratings count only from the two who were in it, a key signs for one bounty program only, and a merge can wait for the tests of a runner');
   }
   const spent = 10 - (await chain.getBalance(payer.publicKey)) / LAMPORTS_PER_SOL, seq = n2.state().seq; console.log(`   ${seq} entries, ${spent.toFixed(5)} SOL in all`);
   console.log(`part ${PART} passed`);

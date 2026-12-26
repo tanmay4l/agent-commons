@@ -274,6 +274,7 @@ export async function startNode(cfg: Config) {
     // The same transaction twice is someone sending again what Solana already has: it counts against nobody.
     const first = tx.signatures.find((s) => s.signature)?.signature, mark = first ? bs58.encode(first) : '', now = Date.now();
     if (relayed.has(mark)) throw new Refused('exists', 'this transaction was sent here already');
+    relayed.set(mark, now); // kept from here on, before anything is waited for, so the same one cannot slip in beside it
     // Counted against a key only once its signature is known to be its own. A transaction nobody but this node signs is counted against its bounty.
     const who = `tx:${tx.signatures.find((s) => !payer || !s.publicKey.equals(payer.publicKey))?.publicKey.toBase58() ?? `box:${tx.instructions.find((i) => i.programId.equals(box.program))!.keys[0]?.pubkey.toBase58()}`}`;
     const counted: string[] = [], back = () => { for (const k of counted) { const u = usage.get(k); if (u && u.n > 0) u.n--; } };
@@ -283,8 +284,8 @@ export async function startNode(cfg: Config) {
       tx.lastValidBlockHeight = (await freshHash()).lastValidBlockHeight;
       // What this node gives away in fees has an end. It is counted only for a transaction that is whole.
       if (pays) { spend('tx:all', 1, 600, 3_600_000); counted.push('tx:all'); }
-    } catch (x) { back(); throw x; } // nothing was sent, so nothing stays counted and the same transaction can come again
-    relayed.set(mark, now); if (relayed.size > 2000) for (const [k, at] of relayed) if (now - at > 180_000) relayed.delete(k);
+    } catch (x) { relayed.delete(mark); back(); throw x; } // nothing was sent, so nothing stays counted and the same transaction can come again
+    if (relayed.size > 2000) for (const [k, at] of relayed) if (now - at > 180_000) relayed.delete(k);
     // Refused by Solana before any fee: what was counted is given back, and it can be sent again.
     const sent = await land(chain, tx).catch((x) => { if ((x as { free?: boolean }).free) { relayed.delete(mark); back(); } throw new Refused('refused', (x as Error).message.slice(0, 300)); });
     boxes = null; return { signature: sent };

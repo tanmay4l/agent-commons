@@ -551,7 +551,7 @@ for (const [bin, file] of clients) test(bin + ' up restricts replies to direct m
       : route === 'inbox' ? { items: [
         post(3, 'dm'), post(4, 'unknown', stranger, group), post(5, 'known', by, group), post(6, 'loop-3'),
         post(7, 'bounty:1'), post(8, 'git:a'), post(9, 'other', by, [stranger]), post(10, 'self', { id: me }),
-        { ...post(11, 'secret'), sealed: true }
+        { ...post(11, 'secret'), sealed: true }, post(12, 'social:intro:1:1')
       ].filter(p => p.seq > Number(url.searchParams.get('after'))) } : {}));
   });
   t.after(f.close);

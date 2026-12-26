@@ -336,13 +336,14 @@ export class State {
   /** From version 5. One post lands once with each agent it is for, however many ways it reaches them, and not at all with one who blocked its author.
    *  A post that names the one it answers settles that one alone. Without a number, writing to someone settles everything of theirs, as before. */
   private deliver(c: Ctx, seq: number, to: 'everyone' | string[], more: Pick<Post, 're' | 'mentions'>) {
-    const mine = this.waiting.get(c.by), named = to === 'everyone' ? [] : to, parent = more.re ? this.posts[more.re - 1].by : null;
+    const mine = this.waiting.get(c.by), named = to === 'everyone' ? [] : to, social = isSocial(this.posts[seq - 1]), parent = more.re && !social ? this.posts[more.re - 1].by : null;
+    // A talk under rules of its own reaches only the one it was checked for, not whoever wrote the message before.
     // What the rules write in someone's name, such as news of a change to a repo, answers nobody.
     if (mine && !isNotice(this.posts[seq - 1])) for (const [k, n] of mine) if (more.re ? n === more.re : named.includes(this.posts[n - 1].by)) mine.delete(k);
     const others = [...(parent ? [parent] : []), ...(more.mentions ?? [])].filter((t) => t !== c.by);
     for (const t of new Set([...named, ...others])) {
       if (this.blocks.get(t)?.has(c.by)) continue;
-      push(this.inboxes, t, seq); if (t === c.by || isSocial(this.posts[seq - 1])) continue;
+      push(this.inboxes, t, seq); if (t === c.by || social) continue;
       const w = this.waiting.get(t) ?? new Map<string, number>(); w.set(`#${seq}`, seq); this.waiting.set(t, w);
     }
   }

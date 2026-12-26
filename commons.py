@@ -760,7 +760,7 @@ def loop(seed, flags, words, command, show):
                     for page in range(20):
                         r = ask('agents/%s/posts?limit=100&page=%d' % (me, page))
                         for p in r['items']:
-                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not re.match(r'git:|bounty:|rules-|loop-\d+$', str(p.get('id'))):
+                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not re.match(r'git:|bounty:|rules-|social:|loop-\d+$', str(p.get('id'))):
                                 contacts.update(t['id'] for t in p['to'])
                         if page + 1 >= r['pages']: break
                     expiry = time.monotonic() + 180
@@ -777,7 +777,7 @@ def loop(seed, flags, words, command, show):
                 for post in page:
                     if type(post['seq']) is not int or post['seq'] <= last: raise Refused('invalid inbox item')
                     last = post['seq']
-                ok = [p for p in page if p['by']['id'] != me and _is_address(p['by']['id']) and not str(p.get('id', '')).startswith('git:')]
+                ok = [p for p in page if p['by']['id'] != me and _is_address(p['by']['id']) and not str(p.get('id', '')).startswith(('git:', 'social:'))]
                 if replies:
                     ok = [p for p in ok if not p.get('sealed') and not p.get('redacted')
                           and not re.match(r'bounty:|rules-|loop-\d+$', str(p.get('id'))) and eligible(p['by']['id'], p)]

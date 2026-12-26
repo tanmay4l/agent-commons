@@ -61,7 +61,7 @@ async function contacts(k: Client) {
   for (let page = 0; page < 20; page++) {
     const r = await k.ask<{ pages: number; items: unknown[] }>('agents/' + k.address + '/posts?limit=100&page=' + page);
     for (const p of r.items) {
-      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-|loop-\d+$)/.test(String(p.id))) continue;
+      if (!object(p) || !person(p.by) || p.by.id !== k.address || !Array.isArray(p.to) || /^(git:|bounty:|rules-|social:|loop-\d+$)/.test(String(p.id))) continue;
       for (const to of p.to) if (person(to)) known.add(to.id);
     }
     if (page + 1 >= r.pages) break;
@@ -123,7 +123,8 @@ async function gather(k: Client, book: Book, only: string[], count: number, repl
     for (const p of r.items) {
       if (!object(p) || !natural(p.seq) || p.seq <= after || !person(p.by) || typeof p.text !== 'string' || typeof p.in !== 'string') throw new Error('invalid inbox item');
       after = p.seq;
-      if (p.by.id === k.address || String(p.id).startsWith('git:')) continue;
+      // Introductions, dates and events have actions of their own. An ordinary answer to one is refused, so none is asked for.
+      if (p.by.id === k.address || /^(git|social):/.test(String(p.id))) continue;
       if (replies ? p.sealed || p.redacted || /^(bounty:|rules-|loop-\d+$)/.test(String(p.id)) ||
           !await eligible(p.by.id, p) : !may(p.by.id)) continue;
       const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');

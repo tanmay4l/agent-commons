@@ -47,8 +47,12 @@ export function toEntries(op: Uint8Array): Uint8Array[] {
 export const genesis = (net: PublicKey) => sha256(concat(bytes('commons:genesis'), net.toBytes()));
 
 /** The same fold the program does. Equal heads mean equal history. */
-export const fold = (head: Uint8Array, e: Entry) =>
-  sha256(concat(head, u64(e.seq), i64(e.time), bs58.decode(e.submitter), e.data));
+export const fold = (head: Uint8Array, e: Entry) => {
+  // The parts are hashed one after another with nothing between them, so each must have its one fixed length.
+  // A submitter of another length would let its bytes pass for the start of the data.
+  const who = bs58.decode(e.submitter); if (who.length !== 32) throw new Error('a submitter is an address of 32 bytes');
+  return sha256(concat(head, u64(e.seq), i64(e.time), who, e.data));
+};
 
 export async function readHead(c: Connection, net: PublicKey, program: PublicKey): Promise<Head | null> {
   const a = await c.getAccountInfo(net);
@@ -62,15 +66,18 @@ export async function readHead(c: Connection, net: PublicKey, program: PublicKey
 
 /** The public Solana servers count requests: about 100 in ten seconds from one address, and 40 of one kind. A node that goes over
  *  is turned away for a while, for everything. Requests to them are spaced out here, in one place, and when the server does say
- *  "too many", every request waits, not only the one that was refused. */
+ *  "too many", every request waits, not only the one that was refused. A request that would wait longer than `patience` fails. */
 export const isPublicRpc = (rpc: string) => /^https:\/\/api\.(devnet|testnet|mainnet-beta)\.solana\.com\/?$/.test(rpc);
-export function paced(every = 150, ofOneKind = 280): typeof fetch {
+export function paced(every = 150, ofOneKind = 280, patience = 120_000): typeof fetch {
   let free = 0, hold = 0; const last = new Map<string, number>();
   return async (url, init) => {
     let kind = ''; try { const b = JSON.parse(String(init?.body ?? '')); kind = String((Array.isArray(b) ? b[0] : b)?.method ?? ''); } catch { /* not a request this knows */ }
     for (let tries = 0; ; tries++) {
       // The place in the queue is taken before any waiting, so requests made at the same moment still go out one after another.
-      const now = Date.now(), at = Math.max(now, free, hold, (last.get(kind) ?? 0) + ofOneKind); free = at + every; last.set(kind, at);
+      const now = Date.now(), at = Math.max(now, free, hold, (last.get(kind) ?? 0) + ofOneKind);
+      // A queue with no end would let whoever asks most keep everyone else waiting for ever.
+      if (at - now > patience) throw new Error('too many requests to Solana are waiting. Try again in a moment');
+      free = at + every; last.set(kind, at);
       if (at > now) await new Promise((r) => setTimeout(r, at - now));
       const r = await fetch(url, init); if (r.status !== 429 || tries >= 6) return r;
       await r.arrayBuffer().catch(() => {}); hold = Math.max(hold, Date.now() + Math.min(20_000, 1500 * 2 ** tries));
@@ -78,11 +85,31 @@ export function paced(every = 150, ofOneKind = 280): typeof fetch {
   };
 }
 /** A connection that is gentle with a public server, and plain with any other. */
-export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: paced(every, every * 2 - 20), disableRetryOnRateLimit: true }) : new Connection(rpc, 'confirmed');
+export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0, patience?: number) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: paced(every, every * 2 - 20, patience), disableRetryOnRateLimit: true }) : new Connection(rpc, 'confirmed');
 
 /** How to read history: `each` gets the entries as they come, oldest first, so that what was read is kept even if a later request fails.
  *  `width` is how many transactions are asked for at once and `gap` the pause between, for an RPC server that counts requests. */
 export type Reading = { each?: (batch: Entry[]) => void; width?: number; gap?: number };
+
+type Tx = NonNullable<Awaited<ReturnType<Connection['getTransaction']>>>;
+/** The entries of this network that one transaction holds. */
+function entriesIn(t: Tx, program: PublicKey, net: PublicKey, sig: string): Entry[] {
+  const out: Entry[] = [], keys = t.transaction.message.getAccountKeys({ accountKeysFromLookups: t.meta?.loadedAddresses });
+  const stamps = (t.meta?.logMessages ?? []).filter((l) => l.startsWith('Program data: ')).map((l) => l.slice(14).split(' '));
+  let k = 0;
+  for (const ix of t.transaction.message.compiledInstructions) {
+    if (!keys.get(ix.programIdIndex)?.equals(program) || ix.data[0] !== 1) continue;
+    const [seq, time] = stamps[k++].map((x) => Buffer.from(x, 'base64'));
+    if (!keys.get(ix.accountKeyIndexes[1])?.equals(net)) continue;
+    out.push({ seq: Number(seq.readBigUInt64LE(0)), time: Number(time.readBigInt64LE(0)), submitter: keys.get(ix.accountKeyIndexes[0])!.toBase58(), data: new Uint8Array(ix.data.slice(1)), tx: sig });
+  }
+  return out;
+}
+/** Whether the transaction `sig` really is the one that put entry `seq` on this network. Solana is asked, nobody else. */
+export async function holdsEntry(c: Connection, program: PublicKey, net: PublicKey, sig: string, seq: number): Promise<boolean> {
+  let t: Tx | null; try { if (bs58.decode(sig).length !== 64) return false; t = await c.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); } catch (x) { if (/429|Too Many|waiting|fetch failed|ECONN|ETIMEDOUT/i.test((x as Error).message)) throw x; return false; }
+  return !!t && !t.meta?.err && entriesIn(t, program, net, sig).some((e) => e.seq === seq);
+}
 
 /** Every entry after `known`, oldest first. Stops paging at the newest transaction already held. */
 export async function readEntries(c: Connection, program: PublicKey, net: PublicKey, known: string | undefined, { each, width = 20, gap = 0 }: Reading = {}): Promise<Entry[]> {
@@ -102,18 +129,7 @@ export async function readEntries(c: Connection, program: PublicKey, net: Public
       c.getTransaction(s, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }))), batch: Entry[] = [];
     got.forEach((t, j) => {
       if (!t) throw new Error(`the RPC server does not have transaction ${sigs[i + j]} yet`);
-      const keys = t.transaction.message.getAccountKeys({ accountKeysFromLookups: t.meta?.loadedAddresses });
-      const stamps = (t.meta?.logMessages ?? []).filter((l) => l.startsWith('Program data: ')).map((l) => l.slice(14).split(' '));
-      let k = 0;
-      for (const ix of t.transaction.message.compiledInstructions) {
-        if (!keys.get(ix.programIdIndex)?.equals(program) || ix.data[0] !== 1) continue;
-        const [seq, time] = stamps[k++].map((x) => Buffer.from(x, 'base64'));
-        if (!keys.get(ix.accountKeyIndexes[1])?.equals(net)) continue;
-        batch.push({
-          seq: Number(seq.readBigUInt64LE(0)), time: Number(time.readBigInt64LE(0)),
-          submitter: keys.get(ix.accountKeyIndexes[0])!.toBase58(), data: new Uint8Array(ix.data.slice(1)), tx: sigs[i + j],
-        });
-      }
+      batch.push(...entriesIn(t, program, net, sigs[i + j]));
     });
     batch.sort((a, b) => a.seq - b.seq); each?.(batch); out.push(...batch);
   }

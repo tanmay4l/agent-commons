@@ -3,6 +3,7 @@ import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transa
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import bs58 from 'bs58';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -218,9 +219,18 @@ try {
   const forger = createServer(async (q, r) => { try { const f = await fetch(B + q.url), j = await f.json() as any; if (j.items?.[3]) { const d = Buffer.from(j.items[3].data, 'base64'); d[d.length - 2] ^= 1; j.items[3].data = d.toString('base64'); } r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify(j)); } catch { r.destroy(); } });
   await new Promise<void>((f) => forger.listen(P + 11, '127.0.0.1', f)); stops.push(() => new Promise((f) => { forger.closeAllConnections(); forger.close(() => f()); }));
   const n5 = await startNode(cfg(P + 5, { rpc: `http://127.0.0.1:${P + 10}`, peers: [`http://127.0.0.1:${P + 11}`] })); stops.push(n5.stop); assert.equal(n5.state().seq, 0); assert.equal(n5.state().agents.size, 0);
+  // The fingerprint hashes the parts of an entry one after another. A node that moves a byte from the submitter into the data
+  // keeps the fingerprint the same and changes what the entry says. It is not believed either.
+  const change = (port: number, f: (items: any[]) => void) => { const srv = createServer(async (q, r) => { try { const j = await (await fetch(B + q.url)).json() as any; if (j.items?.length) f(j.items); r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify(j)); } catch { r.destroy(); } }); stops.push(() => new Promise((f) => { srv.closeAllConnections(); srv.close(() => f()); })); return new Promise<string>((f) => srv.listen(port, '127.0.0.1', () => f(`http://127.0.0.1:${port}`))); };
+  const shifter = await change(P + 12, (items) => { const x = items[3]; if (!x) return; const who = bs58.decode(x.submitter); x.submitter = bs58.encode(who.slice(0, 31)); x.data = Buffer.concat([who.slice(31), Buffer.from(x.data, 'base64')]).toString('base64'); });
+  const n7 = await startNode(cfg(P + 7, { rpc: `http://127.0.0.1:${P + 10}`, peers: [shifter] })); stops.push(n7.stop); assert.equal(n7.state().seq, 0);
+  // A node that gives true entries and a false place to read on from costs a new host nothing but a longer first read.
+  const lost = await change(P + 13, (items) => { for (const x of items) x.tx = bs58.encode(Buffer.alloc(64, 7)); });
+  const n8 = await startNode(cfg(P + 8, { peers: [lost] })); stops.push(n8.stop); assert.equal(n8.state().digest(), n2.state().digest());
+  await bo.send({ t: 'post', in: 'lobby', text: 'One more, to see who still follows.' }); await wait('all follow', async () => [n4, n8].every((n) => n.state().digest() === n2.state().digest()), 60_000);
   // And with nobody to copy from, Solana alone is enough.
   const n6 = await startNode(cfg(P + 6)); stops.push(n6.stop); assert.equal(n6.state().digest(), n2.state().digest());
-  ok('a new host copies history from another node and proves it against Solana, refuses a forged one, and can also rebuild from Solana alone');
+  ok('a new host copies history from another node and proves it against Solana, refuses two kinds of forgery and a false pointer, and can also rebuild from Solana alone');
   // Change a stored entry behind the node's back; it has to notice and read the chain again.
   await n3.stop(); stops.splice(stops.indexOf(n3.stop), 1); const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(join(dir, `node${P + 3}`, 'ledger.db')); db.prepare('UPDATE entries SET time=time+1 WHERE seq=5').run(); db.close(); const again = await startNode(cfg(P + 3, { peers: [B] })); stops.push(again.stop); await again.follow(); await wait('repair', async () => again.state().digest() === n2.state().digest());
   ok('a node whose history was tampered with notices, and repairs itself');

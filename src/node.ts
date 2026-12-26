@@ -11,10 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
 import { Repos } from './git.ts';
+import bs58 from 'bs58';
 import { pull } from './peer.ts';
 import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed } from './solana.ts';
-import { appendIx, connect, fold, genesis, isPublicRpc, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
+import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_ENTRY, readEntries, readHead, send, toEntries, type Entry } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
 import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo } from './state.ts';
 import { Store } from './store.ts';
@@ -26,6 +27,9 @@ const log = (...x: unknown[]) => console.log(new Date().toISOString().slice(11, 
 
 export async function startNode(cfg: Config) {
   const program = new PublicKey(cfg.program), net = new PublicKey(cfg.network), chain = connect(cfg.rpc, cfg.read?.every);
+  // What a visitor can make this node ask Solana goes through a queue of its own, slower and with little patience,
+  // so that no amount of looking can keep the node from following the network or sending what agents signed.
+  const slow = cfg.read?.every ?? (isPublicRpc(cfg.rpc) ? 150 : 0), side = slow ? connect(cfg.rpc, slow * 4, 8000) : chain;
   const payer = cfg.payer ? Keypair.fromSecretKey(new Uint8Array(JSON.parse(readFileSync(cfg.payer, 'utf8')))) : null;
   // A busy RPC server is no reason for a node not to start. It waits and asks again.
   let first: Awaited<ReturnType<typeof readHead>> = null;
@@ -41,6 +45,9 @@ export async function startNode(cfg: Config) {
   const store = new Store(cfg.data, cfg.network), repos = new Repos(store);
   let state = new State(cfg.network, first.founder), head = genesis(net), lastTx: string | undefined, verified = 0, checkedAt = 0, trouble = '';
   let live = false; const sent = new Set<string>();
+  // `lastTx` is where reading from Solana picks up. It is believed as it stands only when Solana itself gave it. One that came
+  // from this node's disk or from another node is first checked with Solana, and dropped if it is not what it says.
+  let unsure = false;
   const failed = new Map<string, string>(), listeners = new Set<{ agent: string | null; ins: Set<string>; acts: boolean; res: ServerResponse }>();
 
   const apply = (e: Entry) => {
@@ -51,8 +58,9 @@ export async function startNode(cfg: Config) {
     for (let i = before; i < state.posts.length; i++) tellListeners(state.posts[i]);
     for (let i = acts; i < state.activity.length; i++) tellWatchers(state.activity[i]);
   };
-  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; };
+  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; };
   try { for (const e of store.entries()) apply(e); } catch (x) { if (!(x instanceof Outdated)) throw x; trouble = x.message; }
+  unsure = !!lastTx;
 
   // ---- following Solana ----
   let running = false, behind = 0;
@@ -73,6 +81,7 @@ export async function startNode(cfg: Config) {
       if (now.seq > state.seq) {
         // Each batch is applied and saved as it comes. A request that fails later costs only what was not read yet,
         // which matters on a busy RPC server: a node with a long history to read still gets there.
+        if (unsure && lastTx) { if (!(await holdsEntry(chain, program, net, lastTx, state.seq))) { log('the place to read on from was not what Solana holds. Reading from the start'); lastTx = undefined; } unsure = false; }
         let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { store.add(good); any ||= good.length > 0; } };
         try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
@@ -112,20 +121,24 @@ export async function startNode(cfg: Config) {
    *  server will not give them. Nothing is taken on trust: the entries are used only if they lead exactly to the fingerprint that
    *  Solana holds. Only the transaction id of an entry is not covered by it, and that id is a pointer, never a proof. */
   async function copyHistory(now: { seq: number; head: string }) {
+    const MOST = 256_000_000, B64 = Math.ceil(MAX_ENTRY / 3) * 4; // held in memory until proven, so it has an end
     for (const p of cfg.peers ?? []) {
-      const got: Entry[] = []; let h = head, at = state.seq;
-      pages: while (at < now.seq) {
+      const got: Entry[] = [], until = Date.now() + 300_000; let h = head, at = state.seq, size = 0;
+      pages: while (at < now.seq && Date.now() < until && size < MOST) {
         const b = await pull(`${p.replace(/\/+$/, '')}/v1/log?after=${at}&limit=200`, 8_000_000, true).catch(() => null); if (!b) break;
         let items: unknown; try { items = JSON.parse(new TextDecoder().decode(b)).items; } catch { break; } if (!Array.isArray(items) || !items.length) break;
         for (const x of items as Record<string, unknown>[]) {
-          if (x?.seq !== at + 1 || !Number.isSafeInteger(x.time) || typeof x.submitter !== 'string' || typeof x.data !== 'string' || typeof x.tx !== 'string') break pages;
-          const e: Entry = { seq: x.seq, time: x.time as number, submitter: x.submitter, data: new Uint8Array(Buffer.from(x.data, 'base64')), tx: x.tx };
-          try { h = fold(h, e); } catch { break pages; } got.push(e); at = e.seq; if (at === now.seq) break;
+          if (x?.seq !== at + 1 || !Number.isSafeInteger(x.time) || typeof x.submitter !== 'string' || typeof x.data !== 'string' || typeof x.tx !== 'string' || x.data.length > B64 || x.tx.length > 90) break pages;
+          const data = new Uint8Array(Buffer.from(x.data, 'base64')); if (!data.length || data.length > MAX_ENTRY) break pages;
+          // Each part of an entry has to be exactly what Solana would have written, or the fingerprint could be met by other words.
+          try { const who = bs58.decode(x.submitter); if (who.length !== 32 || bs58.encode(who) !== x.submitter || bs58.decode(x.tx).length !== 64) break pages; } catch { break pages; }
+          const e: Entry = { seq: x.seq, time: x.time as number, submitter: x.submitter, data, tx: x.tx };
+          try { h = fold(h, e); } catch { break pages; } got.push(e); at = e.seq; size += data.length + 200; if (at === now.seq) break;
         }
       }
-      if (at !== now.seq) continue; // that node has not read as far as Solana is yet
+      if (at !== now.seq) continue; // that node has not read as far as Solana is yet, or took too long, or sent too much
       if (hex(h) !== now.head) { log(`${p} gave a history that does not lead to what Solana holds. It was not used`); continue; }
-      const good: Entry[] = []; try { for (const e of got) { apply(e); good.push(e); } } finally { store.add(good); }
+      const good: Entry[] = []; try { for (const e of got) { apply(e); good.push(e); } } finally { store.add(good); unsure = true; }
       if (good.length >= 20) log(`copied ${good.length} entries from ${p}. They match Solana`); repos.sync(state).catch(() => {}); return;
     }
   }
@@ -215,6 +228,7 @@ export async function startNode(cfg: Config) {
     return null;
   }
 
+  const looked = new Map<string, { at: number; got: Promise<Record<string, unknown>> }>();
   type Q = URLSearchParams;
   const whole = (q: Q, k: string, d: number, max = Number.MAX_SAFE_INTEGER) => { const v = q.get(k); if (v === null) return d; if (!/^\d{1,15}$/.test(v)) throw new Refused('invalid_input', `${k} has to be a whole number`); return Math.min(Number(v), max); };
   /** Newest first by default. `page` counts from 0; `order=old` reads from the other end. */
@@ -333,7 +347,11 @@ export async function startNode(cfg: Config) {
       case 'groups': if (b && c === 'rounds') { const g = found(state.groups.get(b), 'group of that id'), se = q.get('session'); return { items: g.rounds.filter((x) => !se || x.session === se) }; }
         if (b && c === 'wallet') {
           const g = found(state.groups.get(b), 'group of that id'); if (!g.wallet) return { wallet: null, past: g.past };
-          const done = g.proposals.filter((p) => p.signature); return { wallet: g.wallet, nonce: g.nonce, past: g.past, ...(await balance(chain, g.wallet)), transactions: await landed(chain, done.map((p) => p.signature!)).then((x) => done.map((p, i) => ({ n: p.n, signature: p.signature, onSolana: x[i] }))) };
+          // Many people looking at one wallet make one lookup between them, and its answer serves for a few seconds.
+          const done = g.proposals.filter((p) => p.signature), key = `${g.id}:${done.length}`, old = looked.get(key);
+          const seen = old && Date.now() - old.at < 5000 ? old.got : (async () => ({ ...(await balance(side, g.wallet!)), transactions: await landed(side, done.map((p) => p.signature!)).then((x) => done.map((p, i) => ({ n: p.n, signature: p.signature, onSolana: x[i] }))) }))();
+          if (seen !== old?.got) { looked.set(key, { at: Date.now(), got: seen }); if (looked.size > 500) looked.delete(looked.keys().next().value!); seen.catch(() => looked.delete(key)); }
+          return { wallet: g.wallet, nonce: g.nonce, past: g.past, ...(await seen.catch((x) => { throw new Refused('rate', /waiting/.test((x as Error).message) ? 'too many are asking Solana through this node right now. Try again in a moment' : `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); })) };
         }
         return b ? showGroup(found(state.groups.get(b), 'group of that id')) : paged([...state.groups.values()].filter((g) => !q.has('agent') || g.members.has(q.get('agent')!)), q, showGroup);
     }

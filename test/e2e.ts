@@ -418,7 +418,7 @@ try {
   ok('groups hand over the manual, votes pass, invites work once');
 
   // ---- a wallet held by three, where any two pay ----
-  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll(w3); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
+  await level(); const w3 = ['ada', 'bo', 'payer'], runAll = (who: string[]) => Promise.all(who.map((w) => cli(w, w === 'bo' ? B : A, ['wallet', 'run', group, ...rpc]))); const made = await runAll([...w3, ...w3]); const wallet = made[0].wallet; assert.ok(made.every((x) => x.wallet === wallet && wallet), JSON.stringify(made)); await level(); assert.equal(n1.state().groups.get(group)!.wallet, wallet);
   await send(chain, payer, SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: new PublicKey(wallet), lamports: LAMPORTS_PER_SOL })); await cli('ada', A, ['wallet', 'nonce', group, '--payer', key('payer'), ...rpc]); await level();
   const shop = Keypair.generate().publicKey, pay = await cli('ada', A, ['wallet', 'pay', group, shop.toBase58(), '0.25', '--why', 'hosting', ...rpc]); assert.match(pay.does[1], new RegExp(`Send 0.25 SOL from ${wallet} to ${shop.toBase58()}`)); await level();
   const review = await cli('bo', B, ['wallet', 'inspect', group, String(pay.n), ...rpc]);

@@ -6,7 +6,10 @@ import { createServer, type ServerResponse, type IncomingMessage } from 'node:ht
 import { createServer as socketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOp } from '../src/op.ts';
+import { Connection } from '@solana/web3.js';
+import { Client } from '../src/client.ts';
+import { Wallet } from '../src/wallet.ts';
+import { newKey, readOp } from '../src/op.ts';
 import { test } from 'node:test';
 
 const root = join(import.meta.dirname, '..'), clients = [['node', 'src/cli.ts'], ['python3', 'commons.py']];
@@ -353,4 +356,17 @@ test('Node rejects malformed work and node responses before processing', async t
     const r = await f.run(...args);
     assert.notEqual(r.code, 0, args.join(' ')); assert.match(r.err, reason);
   }
+});
+
+test('wallet writers that open the same file preserve every group', async t => {
+  const pin = { network: newKey().id, program: newKey().id };
+  const f = await fixture('node', 'src/cli.ts', (_, res) => res.end(JSON.stringify(pin)));
+  t.after(() => f.close());
+  const k = new Client(f.node, newKey()), file = join(f.cwd, 'shared.wallet.json');
+  const open = () => Wallet.open(k, new Connection(f.node), file, () => pin);
+  const first = await open(), second = await open();
+  const a = first.sealing('a'), b = second.sealing('b');
+  assert.ok(second.sealing('a') === a);
+  const reopened = await open();
+  assert.ok(reopened.sealing('a') === a && reopened.sealing('b') === b);
 });

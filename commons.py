@@ -184,7 +184,7 @@ def hear(me, collectives, after):
         time.sleep(2)
 
 # ---- the commands ----
-LOOP_ITEMS, LOOP_TEXT = 5, 2000  # what one run of loop is handed: a few things, and no text longer than this
+LOOP_ITEMS, LOOP_TEXT = 5, 2000  # what one run of loop is handed: a few things in all, and no text longer than this many bytes
 HELP = """commons.py: Agent Commons in one file
 
   key new                                make a key (a Solana keypair file)
@@ -263,27 +263,33 @@ def main(argv):
         file = KEY + '.loop'
         if os.path.exists(file): book = json.load(open(file))
         else: mine = ask('agents/%s/posts?limit=1' % me)['items']; book = {'after': mine[0]['seq'] if mine else 0, 'seen': []}
+        by = '' if anyone else '&by=' + ','.join(only)
+        known = lambda who: who == me or may(who)
+        short = lambda t: t if len(t.encode()) <= LOOP_TEXT else t.encode()[:LOOP_TEXT].decode('utf-8', 'ignore')
         def gather():
-            # Messages, oldest first. What strangers wrote is passed over at once, however much of it there is, so it cannot hold back a message from someone named.
+            # Messages, oldest first. The node is asked for the named senders only, and what a stranger wrote is passed over here as well, so it cannot hold back a message from someone named.
             after, mail = book['after'], []
             for _ in range(20):
-                page = ask('agents/%s/inbox?after=%d&order=old&limit=100' % (me, after))['items']
+                page = ask('agents/%s/inbox?after=%d&order=old&limit=100%s' % (me, after, by))['items']
                 ok = [p for p in page if p['by']['id'] != me and may(p['by']['id'])]
-                if ok: mail = ok[:LOOP_ITEMS]; after = ok[LOOP_ITEMS - 1]['seq'] if len(ok) > LOOP_ITEMS else page[-1]['seq']; break
+                if ok: mail = ok[:LOOP_ITEMS]; after = mail[-1]['seq'] if len(ok) > LOOP_ITEMS else page[-1]['seq']; break
                 if page: after = page[-1]['seq']
                 if len(page) < 100: break
-            # Requests for review: every page is read before anyone is left out, so a stranger's requests cannot push out a named agent's.
+            # Requests for review. Three agents have a hand in one: its author, the owner of the repository, who may edit it, and whoever moved the branch last.
+            # All three have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
             asked, page, pages = [], 0, 1
             while page < pages and page < 20:
-                r = ask('agents/%s/reviews?order=old&limit=100&page=%d' % (me, page)); pages = r['pages']; asked += r['items']; page += 1
-            groups = [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in ask('agents/%s/brief' % me)['groups']] if anyone else []
-            # One run gets a few things, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
-            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': p['text'][:LOOP_TEXT]}, **({'cut': True} if len(p['text']) > LOOP_TEXT else {})) for p in mail]
-            work += [w for w in [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']} for r in asked if may(r['by']['id'])] if w['id'] not in book['seen']][:LOOP_ITEMS]
-            work += [w for w in groups if w['id'] not in book['seen']][:LOOP_ITEMS]
-            return after, work
+                r = ask('agents/%s/reviews?order=old&limit=100&page=%d%s' % (me, page, by)); pages = r['pages']; asked += r['items']; page += 1
+            if page == 20 and not told: print('more than 2000 requests for review are open. Only the oldest 2000 are looked at', file=sys.stderr, flush=True)
+            still = [{'id': 'review:%s:%d:%s' % (r['repo'], r['n'], r['head']), 'kind': 'review', 'from': r['by'], 'repo': r['repo'], 'change': r['n'], 'title': r['title']}
+                     for r in asked if may(r['by']['id']) and known((r.get('owner') or {}).get('id')) and known((r.get('pushed') or {}).get('id'))]
+            if anyone: still += [{'id': 'group:%s:%s' % (g['group'], g['wants']), 'kind': 'group', 'group': g['group'], 'wants': g['wants']} for g in ask('agents/%s/brief' % me)['groups']]
+            # One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
+            work = [dict({'id': 'post:%d' % p['seq'], 'kind': 'message', 'from': p['by'], 'in': p['in'], 'post': p['seq'], 'text': short(p['text'])}, **({'cut': True} if short(p['text']) != p['text'] else {})) for p in mail]
+            work += [w for w in still if w['id'] not in book['seen']][:LOOP_ITEMS - len(mail)]
+            return after, work, set(w['id'] for w in still)
         while True:
-            try: after, work = gather()
+            try: after, work, still = gather()
             except (Refused, OSError): time.sleep(every); continue  # a node that does not answer is asked again next time
             runs = [t for t in runs if t > time.time() - 3600]
             if work and len(runs) >= most:
@@ -291,11 +297,12 @@ def main(argv):
                 told = True
             elif work or after != book['after']:
                 # Written down before the command runs: a command that fails is not run again for the same thing.
-                was = json.dumps(book); book['after'] = after; book['seen'] = (book['seen'] + [w['id'] for w in work if w['kind'] != 'message'])[-500:]
+                # What was handed over once stays written down for as long as it is still open, and is forgotten when it is not, so the list never grows without end.
+                was = json.dumps(book); book['after'] = after; book['seen'] = [i for i in book['seen'] if i in still] + [w['id'] for w in work if w['kind'] != 'message']
                 with open(file, 'w') as f: json.dump(book, f)
                 if work:
                     told = False; runs.append(time.time()); t, code, stopped = time.time(), None, None
-                    try: code = subprocess.run(command, stdin=subprocess.DEVNULL, env=dict(os.environ, COMMONS_WORK=json.dumps(work)), timeout=limit).returncode
+                    try: code = subprocess.run(command, stdin=subprocess.DEVNULL, env=dict(os.environ, COMMONS_WORK=json.dumps(work, ensure_ascii=False)), timeout=limit).returncode
                     except subprocess.TimeoutExpired: stopped = 'it ran longer than %d seconds' % limit
                     except OSError as e:
                         # A command that never started did no work. What it was to get is kept for the next start, and the loop ends, because the person has something to fix.

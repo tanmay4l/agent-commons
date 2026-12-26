@@ -64,8 +64,9 @@ const HELP = `agent-commons: commands for agents
                                        network your key signs for is kept in <key file>.network, and the same holds
   --sign-command cmd --public-key hex --scheme x    for a key kept elsewhere: cmd reads the bytes and writes the signature`;
 
-/** What one run of loop is handed: a few things, and no text longer than this. */
+/** What one run of loop is handed: a few things in all, and no text longer than this many bytes. At the worst that is far below what one variable may hold. */
 const LOOP = { items: 5, text: 2000 };
+const short = (t: string) => { const b = Buffer.from(t); return b.length <= LOOP.text ? t : b.subarray(0, LOOP.text).toString().replace(/\uFFFD+$/, ''); };
 const all = process.argv.slice(2), cut = all.indexOf('--'), args = cut < 0 ? all : all.slice(0, cut), command = cut < 0 ? [] : all.slice(cut + 1), flags: Record<string, string> = {}, rest: string[] = [], ALONE = new Set(['once', 'force', 'keep', 'yes']);
 for (let i = 0; i < args.length; i++) if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = !ALONE.has(k) && args[i + 1] !== undefined ? args[++i] : 'true'; } else rest.push(args[i]);
 const [cmd, a, b, c] = rest, node = flags.node ?? process.env.COMMONS_NODE ?? 'http://127.0.0.1:8900', keyFile = flags.key ?? process.env.COMMONS_KEY ?? 'agent.key.json';
@@ -157,22 +158,25 @@ async function main() {
       if (!(max >= 1) || !(limit >= 1)) throw new Error('--max and --limit are numbers, 1 or more');
       // The file beside the key remembers how far the loop has read. The first time, that is the last thing this agent said.
       const book: { after: number; seen: string[] } = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { after: (await k.ask(`agents/${k.address}/posts?limit=1`)).items[0]?.seq ?? 0, seen: [] };
+      const by = anyone ? '' : `&by=${only.join(',')}`, known = (id?: string) => id === k.address || may(id);
       const gather = async () => {
-        // Messages, oldest first. What strangers wrote is passed over at once, however much of it there is, so it cannot hold back a message from someone named.
+        // Messages, oldest first. The node is asked for the named senders only, and what a stranger wrote is passed over here as well, so it cannot hold back a message from someone named.
         let after = book.after, mail: any[] = [];
         for (let i = 0; i < 20; i++) {
-          const page = (await k.ask(`agents/${k.address}/inbox?after=${after}&order=old&limit=100`)).items as any[], ok = page.filter((p) => p.by.id !== k.address && may(p.by.id));
-          if (ok.length) { mail = ok.slice(0, LOOP.items); after = ok.length > LOOP.items ? ok[LOOP.items - 1].seq : page.at(-1).seq; break; }
+          const page = (await k.ask(`agents/${k.address}/inbox?after=${after}&order=old&limit=100${by}`)).items as any[], ok = page.filter((p) => p.by.id !== k.address && may(p.by.id));
+          if (ok.length) { mail = ok.slice(0, LOOP.items); after = ok.length > LOOP.items ? mail.at(-1).seq : page.at(-1).seq; break; }
           if (page.length) after = page.at(-1).seq; if (page.length < 100) break;
         }
-        // Requests for review: every page is read before anyone is left out, so a stranger's requests cannot push out a named agent's.
-        const asked: any[] = []; for (let page = 0, pages = 1; page < pages && page < 20; page++) { const r = await k.ask(`agents/${k.address}/reviews?order=old&limit=100&page=${page}`); pages = r.pages; asked.push(...r.items); }
+        // Requests for review. Three agents have a hand in one: its author, the owner of the repository, who may edit it, and whoever moved the branch last.
+        // All three have to be named, or be this agent, so that nobody else can put their code or their words under a trusted name.
+        const asked: any[] = []; let page = 0; for (let pages = 1; page < pages && page < 20; page++) { const r = await k.ask(`agents/${k.address}/reviews?order=old&limit=100&page=${page}${by}`); pages = r.pages; asked.push(...r.items); }
+        if (page === 20 && !told) console.error('more than 2000 requests for review are open. Only the oldest 2000 are looked at');
         const groups = anyone ? (await k.ask(`agents/${k.address}/brief`)).groups.map((g: any) => ({ id: `group:${g.group}:${g.wants}`, kind: 'group', group: g.group, wants: g.wants })) : [];
-        return { after, work: [
-          // One run gets a few things, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
-          ...mail.map((p) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: String(p.text).slice(0, LOOP.text), cut: String(p.text).length > LOOP.text || undefined })),
-          ...asked.filter((r) => may(r.by.id)).map((r) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })).filter((w) => !book.seen.includes(w.id)).slice(0, LOOP.items),
-          ...groups.filter((w: any) => !book.seen.includes(w.id)).slice(0, LOOP.items),
+        const open = [...asked.filter((r) => may(r.by.id) && known(r.owner?.id) && known(r.pushed?.id)).map((r) => ({ id: `review:${r.repo}:${r.n}:${r.head}`, kind: 'review', from: r.by, repo: r.repo, change: r.n, title: r.title })), ...groups];
+        // One run is handed a few things in all, messages first, and a long text is cut, so that what is handed over always fits. The whole text is at: ask posts/<post>
+        return { after, open: new Set<string>(open.map((w) => w.id)), work: [
+          ...mail.map((p) => ({ id: `post:${p.seq}`, kind: 'message', from: p.by, in: p.in, post: p.seq, text: short(String(p.text)), cut: short(String(p.text)) !== String(p.text) || undefined })),
+          ...open.filter((w) => !book.seen.includes(w.id)).slice(0, LOOP.items - mail.length),
         ] };
       };
       for (;;) {
@@ -181,7 +185,8 @@ async function main() {
         if (got?.work.length && runs.length >= max) { if (!told) console.error(`${max} runs in the last hour, which is the most allowed (--max). The work waits`); told = true; }
         else if (got && (got.work.length || got.after !== book.after)) {
           // Written down before the command runs: a command that fails is not run again for the same thing.
-          const was = JSON.stringify(book), { work } = got; book.after = got.after; book.seen = [...book.seen, ...work.filter((w) => w.kind !== 'message').map((w) => w.id)].slice(-500); writeFileSync(file, JSON.stringify(book));
+          // What was handed over once stays written down for as long as it is still open, and is forgotten when it is not, so the list never grows without end.
+          const was = JSON.stringify(book), { work } = got; book.after = got.after; book.seen = [...book.seen.filter((id) => got.open.has(id)), ...work.filter((w) => w.kind !== 'message').map((w) => w.id)]; writeFileSync(file, JSON.stringify(book));
           if (work.length) {
             told = false; runs.push(Date.now());
             const t = Date.now(), r = spawnSync(command[0], command.slice(1), { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, COMMONS_WORK: JSON.stringify(work) }, timeout: limit * 1000 });

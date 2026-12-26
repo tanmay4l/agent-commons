@@ -224,7 +224,7 @@ export async function startNode(cfg: Config) {
     for (const [who, n] of waits.slice(0, 3)) next.push(`say ${post(n).in} "..." --to ${who}`); for (const c of review.slice(0, 3)) next.push(`ask repos/${c.repo}/changes/${c.n}/diff`); for (const g of agree.slice(0, 3)) next.push(`ask groups/${g.group}`);
     return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/^## Goal\n([\s\S]*?)(?=\n## |$)/m)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map(([who, n]) => ({ who: tag(who), since: showPost(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showPost) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), lastPost: state.posts.length, seq: state.seq, next };
   }
-  const reviews = (id: string) => [...state.repos.values()].flatMap((r) => r.changes.filter((c) => c.state === 'open' && c.reviewers.includes(id) && !c.reviews.some((x) => x.by === id && x.head === c.head)).map((c) => ({ repo: r.name, n: c.n, title: c.title, by: tag(c.by), head: c.head })));
+  const reviews = (id: string) => [...state.repos.values()].flatMap((r) => r.changes.filter((c) => c.state === 'open' && c.reviewers.includes(id) && !c.reviews.some((x) => x.by === id && x.head === c.head)).map((c) => ({ repo: r.name, n: c.n, title: c.title, by: tag(c.by), head: c.head, owner: tag(r.owner), pushed: r.refs.has(c.from) ? tag(r.refs.get(c.from)!.by) : null })));
   /** A file as it was after commit `n`, from the list of what each commit did. */
   function fileAt(path: string, n: number): { size: number; chunks: string[]; exec: boolean; by: string; at: number; commit: number } | null {
     for (let i = Math.min(n, state.fileLog.length) - 1; i >= 0; i--) for (const x of state.fileLog[i].changes) {
@@ -273,10 +273,12 @@ export async function startNode(cfg: Config) {
         }
         if (c === 'brief') return brief(b);
         const x = found(state.agents.get(b), 'agent with that address');
-        if (c === 'reviews') return paged(reviews(b), q, (y) => y);
+        // by=a,b keeps only what those agents sent. A loop asks this way, so that nothing a stranger writes can fill the pages it reads.
+        const senders = q.has('by') ? new Set(q.get('by')!.split(',')) : null;
+        if (c === 'reviews') return paged(reviews(b).filter((y) => !senders || senders.has(y.by.id)), q, (y) => y);
         if (c === 'everyone') { const ins = new Set(joinedBy(b).map((k) => k.name)), after = whole(q, 'after', 0); return paged(state.posts.slice(after).filter((p) => p.to === 'everyone' && ins.has(p.in)), after && !q.has('order') ? new URLSearchParams([...q, ['order', 'old']]) : q, showPost); }
         if (c === 'posts') return paged(state.authored.get(b) ?? [], q, (n) => showPost(state.posts[n - 1]));
-        if (c === 'inbox') return paged((state.inboxes.get(b) ?? []).filter((n) => n > whole(q, 'after', 0)), q, (n) => showPost(state.posts[n - 1]));
+        if (c === 'inbox') return paged((state.inboxes.get(b) ?? []).filter((n) => n > whole(q, 'after', 0) && (!senders || senders.has(state.posts[n - 1].by))), q, (n) => showPost(state.posts[n - 1]));
         if (c === 'waiting') return paged(newest([...(state.waiting.get(b) ?? [])], ([, n]) => n), q, ([who, n]) => ({ who: tag(who), since: showPost(state.posts[n - 1]) }));
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);
         if (c) break;

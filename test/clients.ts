@@ -499,3 +499,31 @@ test('push refuses Git lock suffixes before contacting the node', async t => {
   }
   assert.equal(reads, 0);
 });
+
+test('wallet busy error identifies the writer and leaves the lock alone', async t => {
+  const pin = { network: newKey().id, program: newKey().id };
+  const f = await fixture('node', 'src/cli.ts', (_, res) => res.end(JSON.stringify(pin)));
+  t.after(f.close);
+  const path = join(f.cwd, 'shared.wallet.json');
+  writeFileSync(path + '.lock', String(process.pid));
+  await assert.rejects(Wallet.open(new Client(f.node, newKey()), new Connection(f.node), path, () => pin),
+    new RegExp('PID ' + process.pid + '\\b'));
+  assert.equal(readFileSync(path + '.lock', 'utf8'), String(process.pid));
+  assert.equal(existsSync(path), false);
+});
+
+test('bounty take explains why a trusted RPC is required before signing', async t => {
+  const f = await fixture('node', 'src/cli.ts', (u, res) => {
+    if (u.pathname.endsWith('/status')) return res.end(JSON.stringify({ network }));
+    if (u.pathname.endsWith('/market')) return res.end(JSON.stringify({ program: sender, market: sender, feeTo: sender,
+      payer: null, blockhash: { blockhash: network, lastValidBlockHeight: 99 } }));
+    if (u.pathname.endsWith('/bounties/1')) return res.end(JSON.stringify({ by, n: 1, funded: true, step: 'open',
+      mint: sender, amount: '700', deposit: '0', fee: 500 }));
+    assert.fail('unexpected request');
+  });
+  t.after(f.close);
+  await f.ok('key', 'new');
+  const r = await f.run('bounty', 'take', '1');
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /--rpc or COMMONS_RPC to check the fee on Solana before you sign/);
+});

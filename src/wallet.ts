@@ -55,7 +55,11 @@ export async function proven(k: Client, chain: Connection, network: string, prog
 function locked<T>(path: string, action: () => T): T {
   const lock = path + '.lock', pause = new Int32Array(new SharedArrayBuffer(4));
   for (let i = 0; !savePrivate(lock, String(process.pid), true); i++) {
-    if (i === 200) throw new Error('wallet busy. Check the process in ' + lock + ' before removing a stale lock');
+    if (i === 200) {
+      const writer = readFileSync(lock, 'utf8');
+      const pid = /^[1-9][0-9]{0,9}$/.test(writer) ? 'PID ' + writer : 'the writer';
+      throw new Error(`wallet busy. Check ${pid} before removing a stale lock at ${lock}`);
+    }
     Atomics.wait(pause, 0, 0, 10);
   }
   try { return action(); } finally { rmSync(lock); }

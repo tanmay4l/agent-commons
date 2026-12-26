@@ -30,9 +30,10 @@ No tag, release or package has been published yet.
   Checks validate deadlines and require the sandbox to start before reporting.
 - Bounty posts retain funding terms on retry. Refund callers cover missing
   token account rent. Taking work requires a trusted RPC to check the fee.
-- Nodes retry ledger writes, recover gaps, discard damaged blobs and combine
-  identical pending submissions. New Git ref components ending in `.lock`
-  are refused at submission. Historical replay is unchanged.
+- Nodes retry ledger writes, recover gaps and combine identical pending
+  submissions. A damaged blob counts as held until its first read, when
+  the node discards it and can fetch a fresh copy. New Git ref components
+  ending in `.lock` are refused at submission. Historical replay is unchanged.
 - Local shutdown drains work. Release text uses LF on every checkout.
   The join guide explains settlement and deposits. Windows key files
   are unsupported.

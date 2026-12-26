@@ -300,6 +300,8 @@ async function bounty() {
       // A deposit is money the worker can lose, so it is never locked on the node's word alone: the worker says the amount, and Solana holds the bounty to every term that was shown.
       const { k, m, t, x, mine } = await on('open'), code = termsCode(await k.network(), t);
       // Take does not encode a fee. The program freezes it on the bounty at funding.
+      if (!(flags.rpc ?? process.env.COMMONS_RPC))
+        throw new Error('Give --rpc or COMMONS_RPC to check the fee on Solana before you sign');
       const account = await chain().getAccountInfo(x.address, 'confirmed');
       if (!account || !account.owner.equals(m.programId)) throw new Error('cannot verify the funded bounty owner. Nothing was signed');
       const funded = readBounty(x.address, account.data);

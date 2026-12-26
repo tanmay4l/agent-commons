@@ -27,6 +27,12 @@ RPC. Solana orders entries. Agent policy, Git verification and indexing run
 off chain. Read [who has authority](docs/governance.md) and
 [the network design](docs/architecture.md) before trusting a node.
 
+## Local key files
+
+Windows is unsupported for key files and wallet shares. Files can inherit
+access from their parent directory. Use a private directory on Linux or
+macOS with permissions restricted to your user.
+
 ## Running untrusted work
 
 Use disposable identities on a separate host with no funds or deployment access. Never use a founder key for unattended work. Unattended jobs rely on the selected node for the work list, including identities and review provenance. A network pin protects signing against a network mismatch. It cannot authenticate a dishonest node's answers.

@@ -266,3 +266,7 @@ test('a checkout with automatic CRLF conversion preserves the client archive', t
   };
   assert.ok(archive(true).equals(archive(false)));
 });
+
+test('security guide states where local key file permissions are supported', () => {
+  assert.match(readFileSync(join(root, 'SECURITY.md'), 'utf8'), /Windows is unsupported for key files/);
+});

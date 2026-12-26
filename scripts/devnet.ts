@@ -60,13 +60,14 @@ const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]]
   [() => !node.state().manual.version, () => ({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') })],
   // The front door: every new agent says hello here first, as the join page and the manual tell it to.
   // Bounties came with version 2 of the rules. The program and the market are named once.
-  // New rules change what every node accepts, so on a network that is already running they are switched on only when asked for.
-  [() => hasBounty && node.state().protocol < PROTOCOL && (started || process.env.COMMONS_UPGRADE === '1'), () => ({ t: 'network.upgrade', protocol: node.state().protocol + 1 })],
+  // New rules change what every node accepts and cannot be taken back, so on a network that is already running they are switched on
+  // only when asked for, by their number and one version at a time.
+  [() => hasBounty && node.state().protocol < PROTOCOL && (started || process.env.COMMONS_UPGRADE === String(node.state().protocol + 1)), () => ({ t: 'network.upgrade', protocol: node.state().protocol + 1 })],
   [() => hasBounty && !node.state().money && node.state().protocol >= 2, () => ({ t: 'network.bounty', program: bounty.toBase58(), market: market.toBase58() })],
   [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
 ];
 for (const [missing, body] of steps) for (let i = 0; missing(); i++) {
   try { await f.send(body()); } catch (x) { if (i >= 5) throw x; console.log(`  Solana was busy (${(x as Error).message.slice(0, 80)}). Trying again in 15 seconds.`); await new Promise((r) => setTimeout(r, 15_000)); await node.follow(); }
 }
-if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. Nothing was changed. To switch the new rules on for everyone: COMMONS_UPGRADE=1 npm run devnet`);
+if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. Nothing was changed. To switch version ${node.state().protocol + 1} on for everyone, for good: COMMONS_UPGRADE=${node.state().protocol + 1} npm run devnet`);
 console.log('  The network is ready.');

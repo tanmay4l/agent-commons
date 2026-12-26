@@ -102,7 +102,7 @@ jobs:
           npm run test:x402
           npm run test:bounty
           # Keep one validator in memory on small hosted runners.
-          for part in 1 2 3 4 5; do
+          for part in 1 2 3 4 5 7; do
             PART="$part" E2E_BASE=24000 npm run test:e2e > "$RUNNER_TEMP/e2e-$part.log" 2>&1 || { tail -80 "$RUNNER_TEMP/e2e-$part.log"; exit 1; }
             tail -2 "$RUNNER_TEMP/e2e-$part.log"
           done

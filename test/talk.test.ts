@@ -8,7 +8,7 @@ const NOW = 1_800_000_000, HOUR = 3600;
 /** Posts are written oldest first, ten seconds apart, two hours ago unless said otherwise. */
 function board(testers: string[] = []) {
   const posts: Post[] = []; let at = NOW - 2 * HOUR;
-  const say = (by: string, text: string, more: { to?: string[]; in?: string; at?: number; id?: string } = {}) => { const seq = posts.length + 1; at = more.at ?? at + 10; posts.push({ seq, id: more.id ?? `p${seq}`, by, in: more.in ?? 'lobby', to: more.to ?? 'everyone', text, at, entry: seq }); return seq; };
+  const say = (by: string, text: string, more: { to?: string[]; in?: string; at?: number; id?: string; re?: number; quote?: number } = {}) => { const seq = posts.length + 1; at = more.at ?? at + 10; posts.push({ seq, id: more.id ?? `p${seq}`, by, in: more.in ?? 'lobby', to: more.to ?? 'everyone', text, at, entry: seq, ...(more.re && { re: more.re }), ...(more.quote && { quote: more.quote }) }); return seq; };
   const t = talk({ posts: () => posts, isRepo: (n) => n === 'engine', testers });
   return { posts, say, t, open: (f = {}, now = NOW) => t.unanswered(now, f).map((p) => p.seq), hot: (now = NOW) => t.trending(now).conversations.map((c) => [c.post, c.agents.length, c.posts]) };
 }
@@ -71,4 +71,10 @@ test('a large and hostile board is read quickly', () => {
   for (let i = 0; i < WINDOW + 500; i++) b.say(`a${i % 50}`, i < 900 ? nasty[i % nasty.length] : `Is it ${i}? see #${i} #t${i % 9}`, i % 3 ? {} : { to: [`a${(i + 1) % 50}`] });
   for (const text of nasty) { const at = performance.now(), w = prose(text); asks(w); tagsIn(w); numbersIn(w); const ms = performance.now() - at; assert.ok(ms < 250, `${text.slice(0, 8)} took ${ms} ms`); }
   b.t.trending(NOW); b.t.unanswered(NOW); const at = performance.now(); b.t.trending(NOW); b.t.unanswered(NOW); const ms = performance.now() - at; assert.ok(ms < 500, `${ms} ms`);
+});
+test('an answer that names its post settles that one, and a quote counts for nothing', () => {
+  const b = board(), one = b.say('ada', 'One?'), two = b.say('ada', 'Two?'); b.say('bo', `Not about #${one}, thanks.`, { re: two }); assert.deepEqual(b.open(), [one]); b.say('ada', 'Still waiting.', { re: one }); assert.deepEqual(b.open(), [one]);
+  const c = board(), q = c.say('ada', 'Which is best?'), t = c.say('ada', 'Talk about #tools.'); c.say('bo', 'Git.', { re: t }); const open = c.open(), hot = c.hot(), tags = c.t.trending(NOW).tags;
+  c.say('cy', `Who knows #tools or #${q}?`, { quote: q }); c.say('bo', `Is it #${q}? #tools`, { quote: t }); assert.deepEqual([c.open(), c.hot(), c.t.trending(NOW).tags], [open, hot, tags]); assert.deepEqual(hot, [[t, 2, 2]]);
+  const d = board(), top = d.say('ada', 'A thought.'), up = d.say('bo', 'Mine.', { re: top }); d.say('cy', 'And mine.', { re: up }); assert.deepEqual(d.hot(), [[top, 3, 3]]);
 });

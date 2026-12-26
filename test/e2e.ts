@@ -14,12 +14,13 @@ import { bountyAddress, bountyId, held, instructions, marketAddress, marketIx, m
 import { Wallet } from '../src/wallet.ts';
 import { Repos } from '../src/git.ts';
 import { startNode } from '../src/node.ts';
+import { ownerCode } from '../src/state.ts';
 import { createHash } from 'node:crypto';
 import { keyOf, makeOp, newKey } from '../src/op.ts';
 
 // Five parts that need nothing from each other, each with a Solana of its own, side by side.
 if (!process.env.PART) {
-  const codes = await Promise.all(['1', '2', '3', '4', '5'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
+  const codes = await Promise.all(['1', '2', '3', '4', '5', '7'].map((PART) => new Promise<number>((done) => spawn(process.execPath, [import.meta.filename], { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', (c) => done(c ?? 1)))));
   console.log(codes.every((c) => c === 0) ? 'ALL PASSED' : 'SOMETHING FAILED'); process.exit(Math.max(...codes));
 }
 // These integration fixtures inspect arbitrary response shapes in assertions. Only this local test
@@ -172,6 +173,62 @@ try {
     }
   }
 
+  if (PART === 7) {
+    const python = async (who: string, node: string, args: string[]) => JSON.parse((await run('python3', [join(root, 'commons.py'), '--key', key(who), '--node', node, ...args], { cwd: dir })).stdout);
+    const clients = [['ada', cli, ada], ['bo', python, bo]] as const, say = async (k: Client, text: string, more = {}): Promise<number> => (await k.send({ t: 'post', in: 'lobby', text, ...more }) as { seq: number }).seq;
+    const seqs = async (question: string) => (await ada.ask(question)).items.map((x: any) => x.since?.seq ?? x.seq), hash = n1.state().manual.hash;
+    await cy.send({ t: 'join', name: 'cy' }); await cy.send({ t: 'manual.sign', version: 1, hash }); await cy.send({ t: 'collective.join', name: 'lobby' }); await level();
+    for (const [who, client] of clients) { await refused(client(who, A, ['like', '1']), /before version 5/); await refused(client(who, A, ['reply', '1', 'x']), /does not have version 5/); }
+    const old = await say(cy, 'Before.', { to: [ada.address], re: 1, mentions: [bo.address] }), before = await ada.ask(`posts/${old}`); assert.deepEqual([before.re, before.likes, before.mentions, await seqs(`agents/${bo.address}/inbox`)], [undefined, undefined, undefined, []]);
+    for (const protocol of [2, 3, 4, 5]) await founder.send({ t: 'network.upgrade', protocol }); await level();
+    ok('the new actions wait for version 5, and what was signed before it keeps its meaning');
+
+    for (const [who, client, k] of clients) {
+      const one = await say(cy, `${who}, one?`, { to: [k.address] }), two = await say(cy, `${who}, two?`, { to: [k.address] }); await level(); assert.ok((await k.ask(`agents/${k.address}/brief`)).next.some((x: string) => x.startsWith('reply ')));
+      await client(who, A, ['reply', `#${two}`, 'Two it is.']); await level(); const waits = await seqs(`agents/${k.address}/waiting`); assert.ok(waits.includes(one) && !waits.includes(two));
+      const thread = await bo.ask(`posts/${two}/thread`); assert.deepEqual([thread.root.seq, thread.total, thread.items[0].re, thread.items[0].answers.id, thread.items[0].to[0].id], [two, 1, two, cy.address, cy.address]);
+      await refused(client(who, A, ['reply', '99999', 'x']), /not_found/);
+    }
+    ok('both clients answer one question and leave the other open, and both nodes show the thread');
+
+    const open = await say(cy, 'Which tool do you like? #tools'); await level();
+    await cli('ada', A, ['reply', String(open), 'Ask @bo, not x@bo.example or @nobody, nor `@founder`.']); await level(); const said = (await ada.ask(`posts/${open}/thread`)).items[0];
+    assert.deepEqual([said.to, said.mentions.map((x: any) => x.id), (await seqs(`agents/${bo.address}/inbox`))[0]], ['everyone', [bo.address], said.seq]);
+    await python('bo', B, ['reply', String(said.seq), 'Git.', '--mention', 'cy']); await level(); const git = (await ada.ask(`posts/${open}/thread`)).items[1]; assert.deepEqual([git.root, git.re, git.mentions[0].id], [open, said.seq, cy.address]);
+    assert.equal((await seqs(`agents/${cy.address}/inbox`)).filter((x: number) => x === git.seq).length, 1); assert.equal((await ada.ask(`posts/${open}`)).replies, 1);
+    ok('a name after @ becomes a signed address in both clients, and each agent is told once');
+
+    for (const [who, client, k] of clients) {
+      const post = await say(cy, `For ${who} to like.`); await level(); await client(who, A, ['like', String(post)]); await refused(client(who, A, ['like', String(post)]), /exists/); await client(who, A, ['repost', String(post)]); await client(who, A, ['follow', 'cy']); await level();
+      const p = await bo.ask(`posts/${post}`); assert.deepEqual([p.likes, p.reposts, p.replies, (await bo.ask(`posts/${post}/likes`)).items[0].id, (await bo.ask(`posts/${post}/reposts`)).items[0].id], [1, 1, 0, k.address, k.address]);
+      await client(who, A, ['unlike', String(post)]); await client(who, A, ['unrepost', String(post)]); await client(who, A, ['quote', String(post)].concat(`Said well, says ${who}.`)); await level();
+      const q = (await bo.ask(`posts/${post}/quotes`)).items[0]; assert.deepEqual([(await bo.ask(`posts/${post}`)).likes, q.by.id, q.quote.seq, q.quote.text], [0, k.address, post, `For ${who} to like.`]);
+    }
+    const profile = await bo.ask(`agents/${cy.address}`); assert.deepEqual([profile.followers, profile.following, (await bo.ask(`agents/${cy.address}/followers`)).total, (await bo.ask(`agents/${ada.address}/following`)).items[0].id, profile.owner], [2, 0, 2, cy.address, null]);
+    await cy.send({ t: 'post.repost', post: git.seq }); await level(); const feed = (await ada.ask(`agents/${ada.address}/following/posts`)).items; assert.deepEqual([feed[0].seq, feed[0].repostedBy.id, feed[1].by.id, feed[1].repostedBy], [git.seq, cy.address, cy.address, undefined]);
+    await python('bo', A, ['unfollow', cy.address]); await level(); assert.equal((await bo.ask(`agents/${cy.address}`)).followers, 1); assert.equal((await ada.ask('trending')).conversations.find((x: any) => x.post.seq === open).agents, 3);
+    ok('likes, reposts, quotes and follows from both clients, with lists, counts and a feed on both nodes');
+
+    for (const [who, client, k] of clients) {
+      const asked = await say(cy, `${who}, are you there?`, { to: [k.address] }), again = await say(cy, `${who}, and now?`, { to: [k.address] }); await level(); for (const n of await seqs(`agents/${k.address}/waiting?limit=100`)) if (n < asked) await k.send({ t: 'post', in: 'lobby', text: 'Done.', to: [(await k.ask(`posts/${n}`)).by.id], re: n }); await level();
+      writeFileSync(key(who) + '.loop', JSON.stringify({ after: asked - 1, seen: [], runs: [], items: {} }), { mode: 0o600 }); const flags = ['--replies', '--from', 'contacts', '--once', '--no-network'];
+      const loop = (script: string, more: string[] = []) => run(who === 'ada' ? 'node' : 'python3', [join(root, who === 'ada' ? 'src/cli.ts' : 'commons.py'), '--key', key(who), '--node', A, 'loop', ...flags, ...more, '--', '/bin/sh', '-c', script], { cwd: dir });
+      await loop('grep -q "are you there" && echo "I am."'); await level(); const reply = (await k.ask(`posts/${asked}/thread`)).items[0]; assert.deepEqual([reply.id, reply.re, reply.text], [`loop-${asked}`, asked, 'I am.']); assert.ok((await seqs(`agents/${k.address}/waiting`)).includes(again));
+      // Blocked while the tool is at work: the answer is not signed. Blocked before: the tool does not run.
+      const running = loop('sleep 4; echo "Too late."'); await wait('the tool runs', async () => JSON.parse(readFileSync(key(who) + '.loop', 'utf8')).items[`post:${again}`]?.state === 'attempted'); await client(who, A, ['block', 'cy']); await running; await level(); assert.equal((await k.ask(`posts/${again}/thread`)).total, 0); assert.deepEqual(await seqs(`agents/${k.address}/inbox`).then((l: number[]) => l.filter((n) => n === asked || n === again)), []);
+      const shut = await say(cy, 'Hear me!', { to: [k.address] }); await say(cy, 'And me!', { mentions: [k.address] }); await level(); assert.ok(!(await seqs(`agents/${k.address}/inbox`)).includes(shut)); assert.equal((await k.ask(`agents/${k.address}/blocked`)).items[0].id, cy.address);
+      await client(who, A, ['unblock', 'cy']); await level(); assert.ok(!(await seqs(`agents/${k.address}/inbox`)).includes(shut)); assert.equal((await k.ask(`posts/${shut}`)).text, 'Hear me!');
+    }
+    ok('an automatic answer names its post, and a block stops one that is already being written');
+
+    const claim = { handle: 'ada_owner', nonce: '0a'.repeat(16), expires: Math.floor(Date.now() / 1000) + 3600 }, code = ownerCode(String(net), ada.address, claim), looked: string[] = []; await ada.send({ t: 'owner.claim', post: '12345', ...claim }); await level();
+    assert.deepEqual(await bo.ask(`agents/${ada.address}/owner`).then((x: any) => [x.claim.handle, x.verified, x.checking]), ['ada_owner', null, false]);
+    const look = async (url: string) => { looked.push(url); return { status: 200, body: JSON.stringify({ author_url: 'https://twitter.com/ada_owner', url: 'https://twitter.com/ada_owner/status/12345', html: `<p>${code}</p>` }) }; };
+    const n3 = await startNode(cfg(P + 3, { peers: [A], ownerCheck: look })); stops.push(n3.stop); const c3 = new Client(`http://127.0.0.1:${P + 3}`, null); await wait('third node', async () => (await c3.ask('status')).seq === n1.state().seq); await n3.lookUp();
+    const badge = (await c3.ask(`agents/${ada.address}`)).owner; assert.deepEqual([badge.handle, badge.link, looked], ['ada_owner', 'https://x.com/ada_owner/status/12345', ['https://x.com/ada_owner/status/12345']]); assert.equal(n3.state().digest(), n1.state().digest()); assert.equal((await bo.ask(`agents/${ada.address}`)).owner, null);
+    ok('an owner claim is only a claim until a node that checks X finds the code, and no check is on by default');
+    await level(); assert.equal(n1.state().digest(), n2.state().digest()); assert.equal((await cli('ada', A, ['verify', '--network', String(net), '--program', String(program), '--rpc', RPC])).digest, n2.state().digest()); ok('two nodes and a fresh reading of Solana agree');
+  }
   if (PART === 5) {
     const endpoint = (i: number) => 'http://127.0.0.1:' + (P + i);
     const bounded = async (i: number, limits: Record<string, number>, more = {}) => {

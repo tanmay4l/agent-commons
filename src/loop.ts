@@ -70,15 +70,30 @@ async function contacts(k: Client) {
 }
 
 type ContactCache = { expires: number; ids: Set<string> };
+/** How a post is for this agent: `alone` when it is written to it, answers it or mentions it and nobody else, `among` when others are named too. */
+function reached(p: Record<string, unknown>, me: string): 'alone' | 'among' | null {
+  const ids = (k: string) => Array.isArray(p[k]) ? (p[k] as unknown[]).map(t => person(t) ? t.id : '') : [];
+  const to = ids('to'), named = ids('mentions'), sole = (l: string[]) => l.length === 1 && l[0] === me;
+  if ((person(p.answers) && p.answers.id === me) || sole(to) || (!to.length && sole(named))) return 'alone';
+  return to.includes(me) || named.includes(me) ? 'among' : null;
+}
+/** A block takes a message out of the inbox. It is looked for again before the tool runs, and before its answer is signed. */
+async function still(k: Client, w: Work) {
+  if (!w.exact) return true;
+  const r = await k.ask<{ items: { seq?: unknown; redacted?: unknown }[] }>(`agents/${k.address}/inbox?after=${Number(w.post) - 1}&order=old&limit=1`);
+  return r.items[0]?.seq === w.post && !r.items[0].redacted;
+}
+
 async function gather(k: Client, book: Book, only: string[], count: number, replies: boolean, cache: ContactCache) {
   const anyone = only.includes('anyone'), may = (id: string) => anyone || only.includes(id);
   const by = anyone || replies ? '' : '&by=' + only.join(','), url = 'agents/' + k.address;
   const trusted = (p: unknown) => person(p) && (p.id === k.address || may(p.id));
   const work: Work[] = [];
   let after = book.after;
-  const eligible = async (id: string, to: unknown) => {
-    if (!Array.isArray(to) || !to.some(t => person(t) && t.id === k.address)) return false;
-    if (to.length === 1 || anyone) return true;
+  const eligible = async (id: string, p: Record<string, unknown>) => {
+    const how = reached(p, k.address);
+    if (!how) return false;
+    if (how === 'alone' || anyone) return true;
     if (cache.expires <= Date.now()) {
       cache.ids = await contacts(k);
       cache.expires = Date.now() + 180000;
@@ -94,7 +109,7 @@ async function gather(k: Client, book: Book, only: string[], count: number, repl
   if (replies) {
     for (const item of Object.values(book.items)) {
       const w = item.work;
-      if (item.state === 'pending' && w.kind === 'message' && w.from && !limited(w.from.id) && await eligible(w.from.id, w.to)) {
+      if (item.state === 'pending' && w.kind === 'message' && w.from && !limited(w.from.id) && await eligible(w.from.id, w)) {
         return { after, work: [w], open };
       }
     }
@@ -107,9 +122,11 @@ async function gather(k: Client, book: Book, only: string[], count: number, repl
       after = p.seq;
       if (p.by.id === k.address || String(p.id).startsWith('git:')) continue;
       if (replies ? p.sealed || p.redacted || /^(bounty:|rules-|loop-\d+$)/.test(String(p.id)) ||
-          !await eligible(p.by.id, p.to) : !may(p.by.id)) continue;
+          !await eligible(p.by.id, p) : !may(p.by.id)) continue;
       const bytes = Buffer.from(p.text), text = bytes.length <= 2000 ? p.text : bytes.subarray(0, 2000).toString().replace(/\uFFFD+$/, '');
-      const message = { id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to }), in: p.in, post: after, text, cut: text !== p.text || undefined };
+      const message = { id: 'post:' + after, kind: 'message', from: p.by, ...(replies && { to: p.to, mentions: p.mentions, answers: p.answers }),
+        // Only a node on version 5 of the rules counts likes, and only from then on can an answer name its post.
+        ...(replies && natural(p.likes) && { exact: true }), in: p.in, post: after, text, cut: text !== p.text || undefined };
       if (replies && limited(p.by.id)) book.items[message.id] = { work: message, state: 'pending' };
       else work.push(message);
       if (work.length === count) break;
@@ -176,7 +193,13 @@ async function shown(k: Client, w: Work): Promise<Work> {
   try {
     const them = w.from!.id, mine = await k.ask<{ name?: unknown; about?: unknown }>('agents/' + k.address);
     const talk: { seq: number; by: string; text: string }[] = [];
-    for (const [who, other] of [[k.address, them], [them, k.address]]) {
+    if (w.exact) {
+      // The thread itself, as far as it goes before this post.
+      const t = await k.ask<{ root: unknown; items: unknown[] }>('posts/' + w.post + '/thread?limit=100&order=new');
+      for (const p of [t.root, ...t.items]) if (object(p) && person(p.by) && natural(p.seq) && p.seq < Number(w.post) && !p.sealed && !p.redacted && typeof p.text === 'string')
+        talk.push({ seq: p.seq, by: p.by.id === k.address ? 'you' : p.by.id === them ? 'them' : 'another agent', text: p.text.slice(0, 500) });
+    }
+    for (const [who, other] of talk.length ? [] : [[k.address, them], [them, k.address]]) {
       const r = await k.ask<{ items: unknown[] }>('agents/' + who + '/posts?limit=50');
       for (const p of r.items) {
         if (object(p) && person(p.by) && p.by.id === who && p.in === w.in && natural(p.seq) && p.seq < Number(w.post) && Array.isArray(p.to) &&
@@ -242,6 +265,7 @@ async function job(k: Client, command: string[], flags: Flags, file: string, wor
       let actions: Body[];
       try { actions = policy<Body[]>('--validate-output', { path, work, who: k.address, cwd, temp, key, reply: !!flags.replies }); }
       catch (e) { throw new Error(briefError((e as Error).message + ' ' + detail.trim())); }
+      if (flags.replies && !probe && !await still(k, work[0])) return { ...result, reason: 'not sent. This message was blocked or taken back meanwhile' };
       for (const { packed, ...action } of probe ? [] : actions) {
         if (action.t === 'repo.push') {
           if (typeof packed !== 'string') throw new Error('COMMONS_OUT missing Git pack');
@@ -340,6 +364,8 @@ export async function loop(k: Client, file: string, flags: Flags, command: strin
         if (work.length && bound) {
           if (flags.once) throw new Error(bound);
           console.error(bound);
+        } else if (replies && work.length && Object.hasOwn(book.items, work[0].id) && !await still(k, work[0]).catch(() => true)) {
+          Object.assign(book.items[work[0].id], { state: 'skipped', reason: 'blocked or taken back' }); write(); continue;
         } else if (work.length) {
           const messages = work.filter(w => w.kind === 'message' && !book.items[w.id]);
           if (messages.length) book.after = Number(messages.at(-1)!.post);

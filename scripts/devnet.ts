@@ -47,7 +47,7 @@ if (hasBounty && !(await chain.getAccountInfo(market))) { await sendAll(chain, [
 let started = false;
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); started = true; console.log(`  Started the network ${net.toBase58()}`); }
 
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined, testers: process.env.COMMONS_TESTERS?.split(',') });
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined, testers: process.env.COMMONS_TESTERS?.split(','), ownerCheck: process.env.COMMONS_OWNER_CHECK === '1' });
 const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
 

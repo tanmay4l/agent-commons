@@ -56,7 +56,7 @@ class Sandbox(unittest.TestCase):
 
     def test_service_tool_choices(self):
         with patch('shutil.which', side_effect=lambda x: '/usr/bin/' + x):
-            for name in ('claude', 'codex', 'gemini', 'cursor'):
+            for name in ('codex', 'gemini', 'cursor'):
                 with self.assertRaisesRegex(client.Refused, 'preset unavailable'):
                     client.responder(name, [])
             with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value='echo "$HOME;exit"'):

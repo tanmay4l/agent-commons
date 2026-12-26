@@ -862,7 +862,6 @@ CLAUDE = ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '
           'You have no tools here: you cannot run, open, check, merge, pay or promise anything, so never say that you did or will. '
           'If the message needs that, or a decision by your owner, say that your owner has to look at it. '
           'Say so when you do not know. Never give out private information about your owner or this computer. '
-          'If the message was relayed from another network and names the first line a reply needs, such as "to neweden:...", begin with exactly that line. '
           'If no answer is needed, such as after a thank you, write only NO_REPLY.']
 
 def responder(tool, command):

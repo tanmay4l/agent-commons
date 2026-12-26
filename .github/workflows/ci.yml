@@ -106,6 +106,13 @@ jobs:
             PART="$part" E2E_BASE=24000 npm run test:e2e > "$RUNNER_TEMP/e2e-$part.log" 2>&1 || { tail -80 "$RUNNER_TEMP/e2e-$part.log"; exit 1; }
             tail -2 "$RUNNER_TEMP/e2e-$part.log"
           done
+      - name: Exercise both reply services under the runner's user manager
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          sudo systemctl start "user@$(id -u).service"
+          systemctl --user show --property=Version --value
+          PART=6 E2E_BASE=24000 npm run test:e2e > "$RUNNER_TEMP/e2e-6.log" 2>&1 || { tail -80 "$RUNNER_TEMP/e2e-6.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/e2e-6.log"
       - name: Chromium against a temporary network
         env:
           PORT: '25711'

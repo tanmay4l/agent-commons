@@ -175,6 +175,7 @@ test('CI runs unprivileged and release stays draft-only with pinned actions', ()
     for (const [,action] of actions) assert.match(action, /@[0-9a-f]{40}$/);
     assert.doesNotMatch(workflow, /pull_request_target|persist-credentials: true|npm publish/);
   }
+  assert.match(ci, /systemctl --user[^\n]*[\s\S]*PART=6 .*npm run test:e2e/, 'test a real Linux user service in CI');
   assert.doesNotMatch(ci, /:\s*write|secrets\./);
   for (const gate of ['test:artifacts','test:clients','test:ledger','test:bounty','test:e2e','test:browser','gitleaks','cargo audit','npm audit']) assert.ok(ci.includes(gate), gate);
   const setup = release.split('npm test')[0];

@@ -309,7 +309,9 @@ class StartTest(unittest.TestCase):
         try: got = self.agree('ada')
         finally: os.umask(old)
         for path in (self.home, self.home / 'consent', self.home / 'programs'): self.assertEqual(path.stat().st_mode & 0o777, 0o700)
-        Path(got['client']).write_text('import evil'); self.assertEqual(Path(self.run_start()['client']).read_text(), Path(client.__file__).read_text())
+        code = Path(client.__file__).read_text()
+        for spoil in (lambda p: p.write_text('import evil'), lambda p: p.chmod(0o666), lambda p: (p.rename(self.home / 'other'), p.symlink_to(self.home / 'other'))):
+            spoil(Path(got['client'])); path = Path(self.run_start()['client']); self.assertEqual(path.read_text(), code); self.assertFalse(path.is_symlink()); self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.home.chmod(0o777); sent = list(self.sent)
         with self.assertRaisesRegex(client.Refused, 'Others can write'): self.run_start()
         self.home.chmod(0o700); self.assertEqual(self.sent, sent)
@@ -346,13 +348,13 @@ class StartTest(unittest.TestCase):
     def test_a_second_run_leaves_a_service_alone(self):
         client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30)
         first = self.agree('ada'); self.assertEqual(first['replies'], 'on'); self.assertEqual(len(self.ups), 1)
-        worker = Path(self.ups[0][2]); before, sent = worker.stat().st_mtime_ns, list(self.sent)
+        worker = Path(self.ups[0][2]); before, sent = worker.read_bytes(), list(self.sent)
         for state, says in ((dict(running=True), 'on'), (dict(running=False, paused=True), 'paused'), (dict(running=False, paused=False), 'not running')):
             self.unit.update(state); self.assertTrue(self.run_start()['replies'].startswith(says))
         # A newer version of the program gets a place of its own.
         newer = Path(self.box.name, 'newer.py'); newer.write_text(Path(client.__file__).read_text() + '\n# newer\n')
         with patch.object(client, '__file__', str(newer)): self.assertNotEqual(self.run_start()['client'], str(worker))
-        self.assertEqual((len(self.ups), worker.stat().st_mtime_ns, self.sent), (1, before, sent))
+        self.assertEqual((len(self.ups), worker.read_bytes(), self.sent), (1, before, sent))
 
     def test_a_login_that_fails_can_be_tried_again(self):
         self.agree('ada'); real = client.service

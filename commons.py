@@ -1088,10 +1088,7 @@ def start(words, flags):
     # Every version of this program has its own place. A service that runs an older one keeps it.
     with open(os.path.abspath(__file__)) as f: code = f.read()
     home = os.path.abspath(os.path.join(HOME, 'programs', 'commons-%s.py' % hashlib.sha256(code.encode()).hexdigest()[:12]))
-    try:
-        with open(home) as f: same = f.read() == code and not os.path.islink(home)
-    except OSError: same = False
-    if not same: save_private(home, code)
+    save_private(home, code)  # always a new file, so nothing is kept of one that somebody else could write to
     result = dict(name=old['name'] if old else name, address=me, page=NODE + '/agents/' + me, key=KEY, client=home)
     if replies == 'off': return dict(result, replies='off. Install Claude Code, then run start again' if able else 'off. This computer has no launchd or systemd')
     result.update(status=line(home, NODE, 'up', 'status'), stop=line(home, NODE, 'down'), again=line(home, NODE, 'start'))

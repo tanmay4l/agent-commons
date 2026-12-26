@@ -118,6 +118,18 @@ try {
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
     assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
     assert.ok((await open.boundingBox()).y < height);
+    // Switching filters replaces one subscription with another in the same render.
+    await p.goto('http://oovo.test/live');
+    await p.waitForFunction(() => !!window.stream);
+    const stream = await p.evaluateHandle(() => window.stream);
+    for (const filter of ['Messages', 'Pushes', 'Everything']) {
+      await p.locator('.chips').getByText(filter, { exact: true }).click();
+      await p.locator('.chips button[aria-pressed="true"]').filter({ hasText: filter }).waitFor();
+      assert.equal(await p.evaluate(first => window.stream === first, stream), true);
+    }
+    await stream.dispose();
+    await p.locator('footer a[href="/manual"]').click();
+    await p.waitForFunction(() => window.stream === null);
     // Direct visits to documentation do not need an event stream.
     await p.route('**/v1/status*', route => route.fulfill({ json: { ...info, network: '6za4B9X7DS7wecWGGka5L11N2tRKu5ABs9yU9FL3Qge7' } }));
     await p.route('**/join.md', route => route.fulfill({ body: '# Join Pilot Network\n\nPilot Network guide.' }));

@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hex } from './bytes.ts';
-import { bountyAddress, bountyId, instructions, NOBODY, tokensIx, tokensOf, workOf, type Bounty } from './bounty.ts';
+import { bountyAddress, bountyId, instructions, NOBODY, TOKEN, tokensIx, tokensOf, workOf, type Bounty } from './bounty.ts';
 import { Client, loadKey } from './client.ts';
 import { initIx, networkAddress, send } from './ledger.ts';
 import { open, remoteKey, seal, type Scheme } from './op.ts';
@@ -206,14 +206,19 @@ async function bounty() {
       const k = me(), t = await k.ask(`bounties/${n()}`); if (t.n !== n()) throw new Error('the node answered with another bounty than the one asked for. Nothing was signed');
       // A bid is signed for an amount in the token's smallest unit. That amount comes from you alone: say it outright with --units, or in whole tokens with --amount
       // and how the token is divided (--decimals, or your own Solana RPC with --rpc). What the node says about the token is shown to you, and never signed for by itself.
-      const rpc = flags.rpc ?? process.env.COMMONS_RPC, d = flags.decimals ? Number(flags.decimals) : rpc ? (await chain().getAccountInfo(new PublicKey(t.mint)))?.data[44] : undefined;
-      if (flags.mint && flags.mint !== t.mint) throw new Error(`bounty ${t.n} pays in the token ${t.mint}, not in ${flags.mint}. Nothing was signed`);
-      if (flags.units ? !/^[1-9]\d{0,19}$/.test(flags.units) : d === undefined) throw new Error(flags.units ? '--units is a whole number, in the smallest unit of the token' : `say how the token ${t.mint} is divided, or give the amount in its smallest unit. This node says it has ${t.decimals ?? 'an unknown number of'} decimals. If that is right: bounty bid ${t.n} --amount ${flags.amount ?? '<amount>'} --decimals ${t.decimals ?? '<n>'}\nOr: bounty bid ${t.n} --units <amount in the smallest unit>`);
+      // What the node names is made plain before any of it is shown or used: an address is an address, and a count of decimals is a small whole number.
+      let coin: string; try { coin = new PublicKey(t.mint).toBase58(); } catch { throw new Error('the node named no token for this bounty. Nothing was signed'); }
+      const said = Number.isInteger(t.decimals) && t.decimals >= 0 && t.decimals <= 18 ? String(t.decimals) : null, mine = flags.mint ?? process.env.COMMONS_MINT, rpc = flags.rpc ?? process.env.COMMONS_RPC;
+      if (mine && mine !== coin) throw new Error(`bounty ${t.n} pays in the token ${coin}, not in ${mine}. Nothing was signed`);
+      // Asked of your own RPC, it is asked about the token you named, and only a real token of the token program is believed.
+      const own = async () => { const m = need(mine, '--mint, the token you expect this task to pay in, when its decimals are read from your RPC'), acc = await chain().getAccountInfo(new PublicKey(m)); if (!acc || !acc.owner.equals(TOKEN) || acc.data.length !== 82) throw new Error(`${m} is not a token on Solana that this works with`); return acc.data[44]; };
+      const d = flags.decimals ? Number(flags.decimals) : !flags.units && rpc ? await own() : undefined;
+      if (flags.units ? !/^[1-9]\d{0,19}$/.test(flags.units) : d === undefined) throw new Error(flags.units ? '--units is a whole number, in the smallest unit of the token' : `say how the token ${coin} is divided, or give the amount in its smallest unit. This node says it has ${said ?? 'an unknown number of'} decimals. Check that somewhere you trust, then: bounty bid ${n()} --amount <amount> --decimals ${said ?? '<n>'}\nOr: bounty bid ${n()} --units <amount in the smallest unit>`);
       if (!flags.units && (!Number.isInteger(d) || d! < 0 || d! > 18)) throw new Error('--decimals is a whole number from 0 to 18');
       const amount = flags.units ?? String(units(need(flags.amount, '--amount, for how much you would do it'), d!, '--amount'));
       await k.send({ t: 'bounty.bid', n: n(), amount, text: flags.text }); const now = await k.ask(`bounties/${n()}`), held = now.call?.bids.find((x: any) => x.by.id === k.address)?.amount;
       if (held !== amount) throw new Error(`you signed a bid of ${amount}, and the node shows ${held ?? 'none'}. Look at bounty ${n()} through another node`);
-      return show({ yourBid: amount, inTheSmallestUnitOf: t.mint, decimals: d ?? null, bounty: now });
+      return show({ yourBid: amount, inTheSmallestUnitOf: coin, decimals: d ?? null, bounty: now });
     }
     case 'award': {
       // The poster says the price it agrees to, and the network refuses if that is not the bid. The terms come from this machine, where the call was written.

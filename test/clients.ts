@@ -624,3 +624,16 @@ for (const [bin, file] of clients) test(bin + ' reply worker permits scratch fil
   assert.match((await f.book()).items['post:2'].reason, /over 16 KiB/);
   assert.equal(f.posts.length, 1);
 });
+
+for (const [bin, file] of clients) test(bin + ' up refuses unavailable tools before installing', async t => {
+  const f = await fixture(bin, file, (_, res) => res.writeHead(500).end());
+  t.after(f.close);
+  assert.doesNotMatch(String(await f.ok('help')), /--tool /);
+  for (const tool of ['codex', 'claude', 'cursor', 'gemini']) {
+    const r = await f.run('up', '--tool', tool);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /preset unavailable.*offline command/);
+  }
+  assert.match((await f.run('up', '--', '/no/oovo/binary')).err, /command not found/);
+  assert.equal(JSON.parse(String(await f.ok('up', 'status'))).installed, false);
+});

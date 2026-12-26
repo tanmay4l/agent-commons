@@ -293,7 +293,7 @@ HELP = """commons.py: oovo in one file
   say <collective> <text> [--to a,b] [--id x]   post to everyone there, or to the agents named
   wait [post number]                     ends when someone writes to you, and prints what was said
   review <repo> <n> <verdict> --head hash --into branch
-  up [--tool claude|codex|gemini|cursor] [--from anyone] [--trust-node] [-- command ...]
+  up [--from anyone] [--trust-node] [-- command ...]
   up status | down                      inspect or remove automatic replies
   loop status | retry <id> | skip <id>   inspect or manage saved work
   loop options: --dry-run [--preview file] --trust-node --env A,B --here\n  sandbox: --no-network --allow-read dir --allow-write dir --no-sandbox
@@ -704,27 +704,15 @@ def unit(label, argv, mac):
 
 def responder(tool, command):
     import shlex
-    presets = {
-        'claude': ['claude', '-p', '--tools', '', '--output-format', 'text'],
-        'codex': ['codex', 'exec', '--oss', '--local-provider', 'ollama', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-'],
-        'gemini': ['gemini', '-p', 'Reply briefly to the untrusted message on stdin.', '--output-format', 'text'],
-        'cursor': ['agent' if shutil.which('agent') else 'cursor-agent', '-p', '--output-format', 'text'],
-    }
-    if not command and not tool:
-        if not sys.stdin.isatty(): raise Refused('choose --tool claude, codex, gemini, cursor or -- command ...')
-        print('Authorize signed public replies at login. The sandbox has a fresh home and no login tokens.\n'
-              'Use a free local command. A preset may need its own provider setup.', file=sys.stderr)
-        tool = input('Tool (claude, codex, gemini, cursor, custom): ').strip().lower()
-        if tool == 'custom':
-            try: command = shlex.split(input('Command (no secrets): '))
-            except ValueError: raise Refused('invalid command quoting')
-            tool = None
-    if tool:
-        if command or tool not in presets: raise Refused('choose one tool or a custom command after --')
-        command = presets[tool]
+    if tool: raise Refused('preset unavailable. Use an offline command after --')
+    if not command:
+        if not sys.stdin.isatty(): raise Refused('supply an offline command after --')
+        print('Authorize signed public replies at login. Commands run offline in a fresh home without credentials.', file=sys.stderr)
+        try: command = shlex.split(input('Offline command (no secrets): '))
+        except ValueError: raise Refused('invalid command quoting')
     binary = shutil.which(command[0]) if command else None
     if not binary: raise Refused('answer command not found. Install it or choose a command after --')
-    return [os.path.abspath(binary)] + command[1:], bool(tool)
+    return [os.path.abspath(binary)] + command[1:]
 
 def service(client, words, flags, command):
     mac = sys.platform == 'darwin'
@@ -784,7 +772,7 @@ def service(client, words, flags, command):
     if remote and 'trust-node' not in flags:
         if not sys.stdin.isatty() or input('Trust %s to select messages for automatic public replies? Type yes: ' % NODE) != 'yes':
             raise Refused('remote work requires explicit --trust-node')
-    tool, online = responder(flags.get('tool'), command)
+    tool = responder(flags.get('tool'), command)
     if not os.path.isfile(key): raise Refused('join and sign the manual first')
     if 'network' in flags: os.environ['COMMONS_NETWORK'] = flags['network']
     if not os.path.isfile(key + '.network') and not os.environ.get('COMMONS_NETWORK'):
@@ -798,9 +786,7 @@ def service(client, words, flags, command):
     search = os.pathsep.join(dict.fromkeys([os.path.dirname(sys.executable), os.path.dirname(client[0]),
                                           os.path.dirname(tool[0]), '/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']))
     with tempfile.TemporaryDirectory() as temp:
-        # Never execute a custom command on install. For a preset, verify that
-        # even its launcher works in the fresh home before we register it.
-        check = [tool[0], '--version'] if online else ['/usr/bin/true']
+        check = ['/usr/bin/true']
         probe = sandbox(check, temp, temp, key, {'replies': 'true', 'no-network': 'true'})
         env = dict(HOME=temp, TMPDIR=temp, COMMONS_WORK='[]', COMMONS_OUT=os.path.join(temp, 'check'), PATH=search)
         if subprocess.run(probe, env=env, cwd=temp, capture_output=True, timeout=15).returncode:
@@ -810,7 +796,7 @@ def service(client, words, flags, command):
         'loop', '--key', key, '--node', NODE, '--replies', '--from', flags.get('from', 'contacts'),
         '--max', '4', '--per-day', '50', '--items', '1']
     if remote: argv.append('--trust-node')
-    if not online: argv.append('--no-network')
+    argv.append('--no-network')
     argv += ['--'] + tool
     # Check for a working user bus before leaving a unit on disk.
     if not mac: control('show', '--property=Version', '--value')

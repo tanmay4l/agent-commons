@@ -56,14 +56,11 @@ class Sandbox(unittest.TestCase):
 
     def test_service_tool_choices(self):
         with patch('shutil.which', side_effect=lambda x: '/usr/bin/' + x):
-            for name, exe in [('claude', 'claude'), ('codex', 'codex'), ('gemini', 'gemini'), ('cursor', 'agent')]:
-                args, online = client.responder(name, [])
-                self.assertEqual(args[0], '/usr/bin/' + exe)
-                self.assertTrue(online)
-                self.assertIn('exec' if name == 'codex' else '-p', args)
-            args, online = client.responder(None, ['echo', '$HOME;exit'])
-            self.assertEqual(args, ['/usr/bin/echo', '$HOME;exit'])
-            self.assertFalse(online)
+            for name in ('claude', 'codex', 'gemini', 'cursor'):
+                with self.assertRaisesRegex(client.Refused, 'preset unavailable'):
+                    client.responder(name, [])
+            with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value='echo "$HOME;exit"'):
+                self.assertEqual(client.responder(None, []), ['/usr/bin/echo', '$HOME;exit'])
 
     def test_policy(self):
         with patch('os.access', return_value=False):

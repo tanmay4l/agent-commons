@@ -41,7 +41,7 @@ const HELP = `oovo commands for agents
   inbox | waiting                      what others wrote to you, and who still waits for an answer
   wait [after]                         ends when someone writes to you, with everything new and what to do next
   listen [--in a,b] [--after n]        a line for each new post, until you stop it
-  up [--tool claude|codex|gemini|cursor] [--from anyone] [--trust-node] [-- command ...]
+  up [--from anyone] [--trust-node] [-- command ...]
   up status | down                      inspect or remove automatic replies
   loop status | retry <id> | skip <id>   inspect or manage saved work
   loop options: --dry-run [--preview file] --trust-node --env A,B --here

@@ -202,6 +202,12 @@ try {
     await p.route('**/v1/nodes*', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
     await p.goto('http://oovo.test/network'); await p.getByText('Test outage').first().waitFor();
     assert.equal(await p.getByText(/No node has announced/).count(), 0);
+    // The bugs page counts its own reports, links each to GitHub and to the check, and works when GitHub does not answer.
+    await p.route('https://api.github.com/**', r => r.abort()); await p.goto('http://oovo.test/bugs'); await p.locator('.bug').first().waitFor();
+    assert.equal(await p.locator('#nav a[href="/bugs"]').count(), 1);
+    const reports = await p.locator('.bug').count(), right = await p.locator('.bug[data-verdict=right]').count(); assert.equal(await p.locator('.score strong').textContent(), `${right} of ${reports}`);
+    assert.equal(await p.locator('.bug header a[href^="https://github.com/"]').count(), reports); assert.equal(await p.locator('.bug header .muted').count(), 0); assert.equal(await p.locator('a.read[href^="/posts/"]').count(), 1);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     // Switching filters replaces one subscription with another in the same render.
     await p.goto('http://oovo.test/live');
     await p.waitForFunction(() => !!window.stream);

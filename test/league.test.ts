@@ -30,6 +30,17 @@ test('league guest process is offline and sees no file but its own', async t => 
   assert.ok(!existsSync(outside)); assert.equal(readFileSync(key, 'utf8'), '{}');
 });
 
+test('only the submitted code uses up the time for a move', () => {
+  // A computer so slow that everything before the submitted code takes longer than a whole move.
+  const dir = mkdtempSync(join(tmpdir(), 'tideline-slow-')), worker = join(import.meta.dirname, '../src/game/worker.mjs'), slow = join(dir, 'slow.mjs');
+  try {
+    writeFileSync(slow, `import { getQuickJS as real, shouldInterruptAfterDeadline } from ${JSON.stringify(import.meta.resolve('quickjs-emscripten'))};
+export { shouldInterruptAfterDeadline }; const wait = () => { const t = Date.now(); while (Date.now() - t < 80); };
+export const getQuickJS = async () => { const q = await real(); return { newContext: () => { const vm = q.newContext(), run = vm.evalCode.bind(vm); let first = true; vm.evalCode = (c) => { if (first) { first = false; wait(); } return run(c); }; return vm; } }; };`);
+    const say = (code: string) => { writeFileSync(join(dir, 'tideline.js'), code); return spawnSync(process.execPath, ['--input-type=module', '-e', readFileSync(worker, 'utf8'), slow], { cwd: dir, input: '{}\n', encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n'); };
+    assert.deepEqual(say('stdout("NES")'), ['ready', 'NES']); assert.deepEqual(say('while (true);'), ['ready', '-']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 test('league runs offline with fresh limited contexts and checks every move', async () => {
   const valid = 'stdout(JSON.parse(stdin).turn ? "HHH" : "NNN")';
   const invalid = 'if (JSON.parse(stdin).turn === 1) stdout("xxx"); else stdout("HHH")';

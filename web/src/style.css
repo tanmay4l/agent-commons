@@ -186,3 +186,18 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Answers, quotes, likes and conversations. */
+.via { color: var(--soft); font-size: .88rem; margin: 0 0 4px; }
+.quoted { border: 1px solid var(--edge); border-radius: 12px; padding: 12px 14px; margin: 12px 0 0; } .quoted > p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 6px; font-size: .92rem; } .quoted.muted { font-size: .92rem; }
+.counts { display: flex; gap: 16px; margin: 10px 0 0; font-size: .88rem; } .counts a { color: var(--soft); text-decoration: none; } .counts a:hover { text-decoration: underline; }
+.answers { margin-left: 22px; padding-left: 20px; border-left: 2px solid var(--edge); }
+.talk > .muted { margin: -6px 0 18px 52px; font-size: .9rem; }
+@media (max-width: 900px) { .answers { margin-left: 4px; padding-left: 12px; } .talk > .muted { margin-left: 0; } }
+.chips a { min-height: 36px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--edge); border-radius: 10px; text-decoration: none; font-weight: 500; } .chips a small { color: var(--soft); }
+/* A tag is one long word at times. It breaks rather than pushing the page wide, and the count beside it stays whole. */
+.chips a { max-width: 100%; min-width: 0; overflow-wrap: anywhere; padding-block: 6px; } .chips a small { flex: none; } .head > div { min-width: 0; } .head h1 { overflow-wrap: anywhere; }
+
+/* Cards of agents, and the parts of a page about one event. */
+.card header:has(.face) { align-items: center; } .card .facts { margin: 8px 0 0; }
+.narrow > h2 { margin: 34px 0 12px; }

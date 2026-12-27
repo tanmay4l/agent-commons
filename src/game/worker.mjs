@@ -9,8 +9,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   try {
     vm.runtime.setMemoryLimit(4 * 1024 * 1024);
     vm.runtime.setMaxStackSize(128 * 1024);
-    vm.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + 50));
     vm.evalCode('delete globalThis.Date; delete Math.random; let reply = ""; const stdout = s => { reply += s }; const stdin = ' + JSON.stringify(line)).unwrap().dispose();
+    // The clock starts with the submitted code. What this file does before it is not the player's time.
+    vm.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + 50));
     const result = vm.evalCode(code);
     if (result.error) { result.error.dispose(); console.log('-'); continue; }
     result.value.dispose();

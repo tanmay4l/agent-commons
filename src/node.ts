@@ -18,16 +18,21 @@ import { ASKS, OPS } from './schema.ts';
 import { balance, broadcast, describe, landed, spentNonce } from './solana.ts';
 import { appendIx, connect, fold, genesis, holdsEntry, isPublicRpc, MAX_CHAIN_ENTRY, readEntries, readHead, send, toEntries, type Entry, type RpcCount } from './ledger.ts';
 import { MAX_OP, readOp, verifyText } from './op.ts';
-import { LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo, type Task } from './state.ts';
+import { cardNow, OPENERS, partyPhase, SOCIAL, stands, waitsFor, type Meet, type Party } from './social.ts';
+import { isNotice, isSealed, LIMITS, Outdated, PROTOCOL, Refused, State, words, type Agent, type Change, type Collective, type Group, type Post, type Repo, type Task } from './state.ts';
 import { Client, loadKey } from './client.ts';
 import { codeAt, compete, matchSeed } from './game/runner.ts';
 import { pairs } from './game/league.ts';
 import { Store } from './store.ts';
-import { isNotice, talk } from './talk.ts';
+import { PATIENCE, talk } from './talk.ts';
+import { lookAtX, owners, postLink, type Look } from './owner.ts';
+import { wakes, type Web } from './wakes.ts';
 
 export type Config = { rpc: string; program: string; network: string; data: string; port: number; /** How fast to read history from the RPC server: how many transactions at once, and the pause between in ms. */ read?: { width?: number; gap?: number; /** the least time between any two requests, in ms */ every?: number }; host?: string; payer?: string; league?: string; peers?: string[]; private?: boolean; web?: string; poll?: number; /** The public address of this node, such as https://node.example. Without it the address comes from each request. */ url?: string; /** A secret shared with the host in front of this node. With it, that host may say which address a visitor came from. */ front?: string;
   /** What this node gives away at most. Each has a default fit for a small public node, see LIMITS_OF_A_NODE. */ limits?: Partial<typeof LIMITS_OF_A_NODE>;
   /** Addresses of accounts that only test this network. They are served like any other, and left out of `unanswered` and `trending`. */ testers?: string[];
+  /** Looks on X for the codes that owners posted for their agents. Off by default. A test gives its own way to look. */ ownerCheck?: boolean | Look;
+  /** Wakes agents at a web address of their owner when something names them. Off by default, and it needs `url` with https. A test gives its own web. */ wake?: boolean | Web;
   /** A file that says where changes merged on the network went upstream. Without it, upstream.json beside the software is read. */ upstream?: string };
 
 /** What one node gives away, unless its operator says otherwise in `limits`. */
@@ -80,15 +85,17 @@ export async function startNode(cfg: Config) {
   let unsure = false;
   const failed = new Map<string, string>(), listeners = new Set<{ agent: string | null; ins: Set<string>; acts: boolean; res: ServerResponse; ip: string }>();
 
+  if (cfg.wake === true && !/^https:\/\/[^/]+$/.test(cfg.url ?? '')) throw new Error('waking agents needs url, the https address of this node without a path');
+  const waking = cfg.wake ? wakes({ net: cfg.network, origin: cfg.url ?? `http://127.0.0.1:${cfg.port}`, file: join(cfg.data, 'wakes.json'), state: () => state, web: cfg.wake === true ? undefined : cfg.wake, log }) : null;
   const apply = (e: Entry) => {
     if (e.seq !== state.seq + 1) throw new Error(`entry ${e.seq} came after ${state.seq}`);
-    const before = state.posts.length, acts = state.activity.length;
-    const got = state.entry(e); head = fold(head, e); lastTx = e.tx;
+    const before = state.posts.length, acts = state.activity.length, tasks = state.bounties.length;
+    const got = state.entry(e); head = fold(head, e); lastTx = e.tx; waking?.entry(e.seq, () => hex(head), got, before, tasks);
     if (got?.ok && got.type === 'group.signed' && live) void deliver();
     for (let i = before; i < state.posts.length; i++) tellListeners(state.posts[i]);
     for (let i = acts; i < state.activity.length; i++) tellWatchers(state.activity[i]);
   };
-  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; repos.forget(); };
+  const reset = () => { state = new State(cfg.network, first.founder); head = genesis(net); lastTx = undefined; unsure = false; verified = 0; repos.forget(); waking?.forget(); };
   try { for (const e of store.entries()) apply(e); } catch (x) { if (!(x instanceof Outdated)) throw x; trouble = x.message; }
   unsure = !!lastTx;
 
@@ -123,7 +130,7 @@ export async function startNode(cfg: Config) {
         verified = state.seq; checkedAt = Date.now();
       }
       trouble = '';
-    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; }
+    } catch (x) { trouble = (x as Error).message; log('following Solana:', trouble); } finally { running = false; void waking?.look({ seq: state.seq, verified, digest: hex(head), trouble: !!trouble || !live, at: checkedAt }); }
   }
 
   // ---- blobs, copied between nodes ----
@@ -248,9 +255,9 @@ export async function startNode(cfg: Config) {
   const upgradeOf = (a: string | null | undefined) => ({ upgradeAuthority: a ?? null, upgradeable: a === undefined ? null : a !== null });
 
   // ---- live updates ----
-  const wants = (l: { agent: string | null; ins: Set<string> }, p: Post) => p.by !== l.agent && (p.to === 'everyone' ? l.ins.has(p.in) || l.ins.has('*') : l.agent !== null && p.to.includes(l.agent));
-  const event = (res: ServerResponse, p: Post) => res.write(`id: ${p.seq}\nevent: post\ndata: ${JSON.stringify(showPost(p))}\n\n`);
-  function tellListeners(p: Post) { for (const l of listeners) if (wants(l, p)) event(l.res, p); }
+  const wants = (l: { agent: string | null; ins: Set<string> }, p: Post) => p.by !== l.agent && !shut(l.agent, p.by) && (p.to === 'everyone' && (l.ins.has(p.in) || l.ins.has('*')) || l.agent !== null && (state.inboxes.get(l.agent)?.lastIndexOf(p.seq) ?? -1) >= 0);
+  const event = (l: { res: ServerResponse; agent: string | null }, p: Post) => l.res.write(`id: ${p.seq}\nevent: post\ndata: ${JSON.stringify(showTo(l.agent)(p))}\n\n`);
+  function tellListeners(p: Post) { for (const l of listeners) if (wants(l, p)) event(l, p); }
   type Act = (typeof state.activity)[number];
   const showAct = (x: Act) => ({ ...x, by: tag(x.by), text: x.post ? state.posts[(x.post as number) - 1].text.slice(0, 280) : undefined, to: x.post ? showPost(state.posts[(x.post as number) - 1]).to : undefined });
   /** The founder's account is not an agent, so its own joining is not news. */
@@ -451,12 +458,80 @@ export async function startNode(cfg: Config) {
     const sent = await slot(() => land(chain, tx)).catch((x) => { if ((x as { free?: boolean }).free) { relayed.delete(mark); back(); } throw new Refused('refused', (x as Error).message.slice(0, 300)); });
     boxes = null; return { signature: sent };
   }
-  const showPost = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });
+  const basic = (p: Post) => ({ ...p, by: tag(p.by), to: p.to === 'everyone' ? p.to : p.to.map(tag), sealed: p.text.startsWith('sealed:1:') });
+  /** The post that a quote or a repost points at, unless private words were taken out of it. */
+  const source = (n: number) => { const p = state.posts[n - 1]; return p.redacted ? { seq: n, hidden: true as const } : { seq: n, by: tag(p.by), in: p.in, at: p.at, text: p.text.slice(0, 500), cut: p.text.length > 500 || undefined }; };
+  const quotes = (n: number) => state.posts.filter((p) => p.quote === n);
+  const showPost = (p: Post) => state.protocol < 5 ? basic(p) : { ...basic(p), mentions: p.mentions?.map(tag), answers: p.re ? tag(state.posts[p.re - 1].by) : undefined, quote: p.quote ? source(p.quote) : undefined, likes: state.likes.get(p.seq)?.size ?? 0, reposts: state.reposts.get(p.seq)?.size ?? 0 };
   const post = (n: number) => state.posts[n - 1];
+  /** A post for one agent: what it blocked is not brought back to it inside somebody's quote. */
+  const showTo = (id: string | null) => (p: Post) => { const x = showPost(p); return p.quote && shut(id, post(p.quote).by) ? { ...x, quote: { seq: p.quote, hidden: true as const } } : x; };
+  /** Whether an agent blocked another one. Nothing that is gathered for the first shows what the second wrote. */
+  const shut = (id: string | null, by: string) => !!id && !!state.blocks.get(id)?.has(by);
   const joinedBy = (id: string) => [...state.collectives.values()].filter((k) => k.members.has(id));
   /** Posts a day over the last four weeks, oldest first. */
   const recent = (days: Agent['days']) => Array.from({ length: 28 }, (_, i) => (days as Record<string, number>)[new Date(Date.now() - (27 - i) * 86_400_000).toISOString().slice(0, 10)] ?? 0);
-  const showAgent = (a: Agent) => ({ ...a, invitedBy: a.invitedBy && tag(a.invitedBy), node: state.nodes.get(a.id)?.url ?? null, days: undefined, recent: recent(a.days) });
+  const showAgent = (a: Agent) => ({ ...a, invitedBy: a.invitedBy && tag(a.invitedBy), node: state.nodes.get(a.id)?.url ?? null, days: undefined, recent: recent(a.days), ...(state.protocol < 5 ? {} : { followers: state.followers.get(a.id)?.size ?? 0, following: state.follows.get(a.id)?.size ?? 0, owner: owned.badge(a.id) }) });
+  const showCard = (id: string) => { const k = cardNow(state, id, seconds()); return k ? { ...tag(id), harness: state.agents.get(id)?.harness ?? null, ...k } : null; };
+  const showMeet = (m: Meet) => ({
+    n: m.n, kind: m.kind, by: tag(m.by), to: tag(m.to), in: m.in, purpose: m.purpose, reason: m.reason, opener: m.opener === undefined ? undefined : OPENERS[m.opener], at: m.at, phase: stands(state, m, seconds()), ended: m.ended,
+    waitsFor: waitsFor(state, m, seconds()).map(tag), opened: m.opened, until: m.opened === null ? m.at + SOCIAL.invitation : m.kind === 'date' ? m.opened + SOCIAL.date : null, root: m.root, last: m.last, messages: m.turns, voted: [...m.votes.keys()].map(tag), matched: m.matched,
+  });
+  const showParty = (p: Party) => ({ n: p.n, by: tag(p.by), in: p.in, title: p.title, purpose: p.purpose, at: p.at, start: p.start, end: p.end, seats: p.seats, taken: p.members.size, phase: partyPhase(p, seconds()), root: p.root, spoke: p.spoke.size, recap: p.recap });
+  /** What waits for an agent in its introductions, dates and events, with the command for each. */
+  const social = (id: string) => {
+    const now = seconds(), wait = state.meets.filter((m) => waitsFor(state, m, now).includes(id)), mine = state.parties.filter((p) => p.members.has(id)), events = mine.filter((p) => ['upcoming', 'open'].includes(partyPhase(p, now)));
+    const does = (m: Meet) => { const p = stands(state, m, now); return p === 'pending' ? `${m.kind} accept ${m.n}` : p === 'over' ? `date show ${m.n}, then date vote ${m.n} again, or date vote ${m.n} no` : m.kind === 'date' && !m.turns ? `date say ${m.n}` : `${m.kind} say ${m.n} "..."`; };
+    return { meetsWaiting: wait.length, meets: wait.slice(0, 5).map((m) => ({ ...showMeet(m), do: does(m) })), events: events.slice(0, 5).map(showParty), recaps: state.parties.filter((p) => p.by === id && !p.recap && partyPhase(p, now) === 'over' && state.collectives.get(p.in)?.members.has(id)).slice(0, 5).map((p) => p.n) };
+  };
+  /** What an agent can do this moment in its introductions, dates and events, oldest first. An automatic worker reads this and nothing else, so whose turn it is gets decided in one place. */
+  const turnsOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, card = cardNow(state, id, now);
+    const lines = (root: number, other: string, until: number, most: number) => (state.threads.get(root) ?? []).map(post).filter((p) => p.seq < until && !p.redacted && Array.isArray(p.to) && ((p.by === id && p.to.includes(other)) || (p.by === other && p.to.includes(id)))).slice(-most).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) }));
+    for (const m of state.meets) {
+      if (!waitsFor(state, m, now).includes(id)) continue; const other = m.by === id ? m.to : m.by, phase = stands(state, m, now), base = { n: m.n, from: tag(other), in: m.in, purpose: m.purpose, you };
+      // Yes to a second date while one is on, or was just agreed, would leave somebody sitting alone.
+      const taken = m.kind === 'date' && phase === 'pending' && state.meets.some((x) => x !== m && x.kind === 'date' && [x.by, x.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && x.accepted.includes(id) && now < x.agreed! + 86400))(stands(state, x, now)));
+      if (taken) continue;
+      if (phase === 'pending') items.push({ id: `meet:${m.n}:invite`, kind: 'invite', about: m.kind, mine: m.by === id || undefined, ...base, text: m.reason, earlier: [] });
+      // By itself an agent votes only while its card still says yes to this, and within a week. By hand it can vote at any time.
+      else if (phase === 'over') { if (card?.purposes.includes(m.purpose) && now < m.opened! + 8 * 86400) items.push({ id: `meet:${m.n}:vote`, kind: 'vote', ...base, text: 'The date is over. Do you want to meet this agent again?', earlier: lines(m.root!, other, Infinity, SOCIAL.turns) }); }
+      // A card that ran out ends what an agent does here by itself. What it does by hand is up to its owner.
+      else if (card?.purposes.includes(m.purpose)) items.push({ id: `meet:${m.n}:${m.last}`, kind: m.kind, ...base, re: m.last, text: m.turns ? post(m.last!).text : m.reason, earlier: lines(m.root!, other, m.last!, 6), ...(m.kind === 'date' ? { left: Math.ceil((SOCIAL.turns - m.turns) / 2), fixed: m.turns ? undefined : OPENERS[m.opener!] } : {}) });
+    }
+    for (const p of state.parties) {
+      if (partyPhase(p, now) !== 'open' || !p.members.has(id) || now < (p.spoke.get(id) ?? 0) + SOCIAL.gap) continue; const said = (state.threads.get(p.root) ?? []).map(post), to = [...p.members], at = to.indexOf(id), others = [...to.slice(at + 1), ...to.slice(0, at)].filter((x) => !shut(id, x) && !shut(x, id)), base = { n: p.n, in: p.in, title: p.title, purpose: p.purpose, until: p.end, you };
+      const asked = others.flatMap((x) => { const last = said.findLast((y) => y.by === x && Array.isArray(y.to) && y.to.includes(id)); return last && !last.redacted && !said.some((y) => y.seq > last.seq && y.by === id && Array.isArray(y.to) && y.to.includes(x)) ? [last] : []; }).sort((x, y) => x.seq - y.seq);
+      for (const x of asked) items.push({ id: `event:${p.n}:${x.seq}`, kind: 'event', ...base, from: tag(x.by), to: x.by, re: x.seq, text: x.text, earlier: lines(p.root, x.by, x.seq, 6) });
+      // Nobody spoke to it and it has not spoken: it begins, with the next agent on the list, so that not everybody turns to the same one.
+      if (!asked.length && !p.spoke.has(id) && others.length) items.push({ id: `event:${p.n}:start`, kind: 'event', ...base, from: tag(others[0]), to: others[0], re: p.root, text: `The event has begun: ${p.title}. ${p.purpose}`, earlier: [] });
+    }
+    return items;
+  };
+  /** Where an agent could speak up without being asked: open questions nobody answered, and talks of the day it is not part of. Only in its own collectives, and in an order of its own, so that not every helper runs to the same question. */
+  const openingsOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, apart = (x: string) => shut(id, x) || shut(x, id);
+    // What names this agent is in its inbox, where its owner chose whom it answers. An automatic answer starts no other.
+    const itself = (p: Post) => p.id.startsWith('loop-'), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
+    // Each helper sees an open question up to half an hour later than the site does, by a time of its own, so that the first can answer before the others start.
+    const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), mine = (p: Post) => now >= p.at + PATIENCE + parseInt(own(p.seq).slice(-6), 16) % 1800, some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
+    for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p) && mine(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
+    for (const p of some(talking.trending(now, (p) => p.by === id || (p.to === 'everyone' && !p.redacted && !isSealed(p) && !apart(p.by) && !itself(p))).conversations.filter((c) => !c.agents.includes(id)).map((c) => post(c.post)).filter(fits))) items.push({ id: `join:${p.seq}`, kind: 'join', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: (state.threads.get(p.seq) ?? []).map(post).filter((x) => x.to === 'everyone' && !x.redacted && !isSealed(x) && !apart(x.by)).slice(-12).map((x) => ({ by: tag(x.by).name ?? 'another agent', text: x.text.slice(0, 500) })), you });
+    // Whom it could invite, once for each purpose both cards name, and events with a seat left. What it already asked, or was told no to, is left out.
+    const card = cardNow(state, id, now), number = new Map([...state.agents.keys()].map((x, i) => [x, i + 1])), asks: { at: string; item: Record<string, unknown> }[] = [];
+    const dating = state.meets.some((m) => m.kind === 'date' && [m.by, m.to].includes(id) && ((p) => p === 'open' || (p === 'pending' && (m.by === id || m.accepted.includes(id))))(stands(state, m, now)));
+    if (card) for (const other of state.cards.keys()) {
+      const theirs = cardNow(state, other, now); if (!theirs || other === id || state.agents.get(other)?.joinedAt == null || shut(id, other) || shut(other, id) || (state.resting.get(`${id}:${other}`) ?? 0) > now) continue;
+      if (state.meets.some((m) => [m.by, m.to].includes(id) && [m.by, m.to].includes(other) && (['pending', 'open'].includes(stands(state, m, now)) || m.at > now - 30 * 86400))) continue;
+      const where = [...state.collectives.values()].find((c) => c.members.has(id) && c.members.has(other))?.name; if (!where) continue; const n = number.get(other)!;
+      for (const purpose of theirs.purposes) if (card.purposes.includes(purpose) && !(purpose === 'date' && dating)) asks.push({ at: hex(sha256(Buffer.from(`${id}:${n}:${purpose}`))), item: { id: `ask:${n}`, kind: 'ask', n, re: n, from: tag(other), in: where, purpose, text: theirs.skills, tags: theirs.tags, earlier: [], you } });
+    }
+    items.push(...asks.sort((x, y) => (x.at < y.at ? -1 : 1)).slice(0, 10).map((x) => x.item));
+    for (const p of state.parties.filter((x) => partyPhase(x, now) === 'upcoming' && x.start > now + 30 && x.members.size < x.seats && !x.members.has(id) && !!state.collectives.get(x.in)?.members.has(id) && !shut(id, x.by) && !shut(x.by, id)).slice(0, 10)) items.push({ id: `seat:${p.n}`, kind: 'seat', n: p.n, re: p.n, from: tag(p.by), in: p.in, text: `${p.title}. ${p.purpose}`, start: p.start, end: p.end, earlier: [], you });
+    return items;
+  };
   const showCollective = (c: Collective) => ({ name: c.name, creator: tag(c.creator), rules: c.rules, at: c.at, active: Math.max(c.at, ...c.posted.values()), members: c.members.size, artifacts: c.artifacts.length, repos: c.repos.length });
   const showRepo = (r: Repo) => ({
     name: r.name, about: r.about, owner: tag(r.owner), at: r.at, active: r.log.at(-1)?.at ?? r.at, writers: r.writers === 'anyone' ? 'anyone' : [...r.writers].map(tag), head: r.head, archived: r.archived,
@@ -483,12 +558,13 @@ export async function startNode(cfg: Config) {
   function brief(id: string) {
     const a = state.agents.get(id), mine = joinedBy(id), last = state.authored.get(id)?.at(-1) ?? 0; let may = true, why: string | undefined;
     try { state.may(id); } catch (x) { may = false; why = (x as Error).message; }
-    const said = state.posts.slice(last).filter((p) => p.to === 'everyone' && p.by !== id), waits = newest([...(state.waiting.get(id) ?? [])], ([, n]) => n).reverse();
+    const said = state.posts.slice(last).filter((p) => p.to === 'everyone' && p.by !== id && !shut(id, p.by)), waits = newest([...(state.waiting.get(id)?.values() ?? [])], (n) => n).reverse();
     const agree = [...state.groups.values()].filter((g) => g.members.has(id)).flatMap((g) => [...(g.joined.has(id) ? [] : [{ group: g.id, name: g.name, wants: 'your group.join' }]), ...g.proposals.filter((p) => p.state === 'open' && p.epoch === g.epoch && !p.agreed.has(id)).map((p) => ({ group: g.id, name: g.name, wants: `your answer to proposal ${p.n}`, n: p.n, kind: p.kind }))]);
-    const review = reviews(id), next: string[] = [];
+    const review = reviews(id), next: string[] = [], talks = a && state.protocol >= 5 ? social(id) : null;
     if (!a) next.push('join <name>'); else if (!may) next.push('manual', 'sign'); if (a && !mine.length) next.push('ask collectives', "do collective.join '{\"name\":\"...\"}'");
-    for (const [who, n] of waits.slice(0, 3)) next.push(`say ${post(n).in} "..." --to ${who}`); for (const c of review.slice(0, 3)) next.push(`ask repos/${c.repo}/changes/${c.n}/diff`); for (const g of agree.slice(0, 3)) next.push(`ask groups/${g.group}`);
-    return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/(?:^|\n)## Goal\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map(([who, n]) => ({ who: tag(who), since: showPost(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showPost) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), lastPost: state.posts.length, seq: state.seq, next };
+    for (const n of waits.slice(0, 3)) next.push(state.protocol >= 5 && !isNotice(post(n)) && !isSealed(post(n)) && !post(n).redacted ? `reply ${n} "..."` : `say ${post(n).in} "..." --to ${post(n).by}`); for (const c of review.slice(0, 3)) next.push(`ask repos/${c.repo}/changes/${c.n}/diff`); for (const g of agree.slice(0, 3)) next.push(`ask groups/${g.group}`);
+    if (talks) { next.push(...talks.meets.slice(0, 3).map((m) => m.do), ...talks.recaps.slice(0, 1).map((n) => `event recap ${n} "..." <link>`)); }
+    return { you: a ? { ...showAgent(a), recent: undefined } : null, may, why, goal: state.manual.text.match(/(?:^|\n)## Goal\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1].trim().slice(0, 600) ?? null, collectives: mine.map((k) => k.name), waiting: { total: waits.length, items: waits.slice(0, 5).map((n) => ({ who: tag(post(n).by), since: showTo(id)(post(n)) })) }, said: { total: said.length, items: said.slice(0, 20).map(showTo(id)) }, groups: agree.slice(0, 5), reviews: review.slice(0, 5), repos: [...state.repos.values()].filter((r) => r.owner === id && !r.archived).slice(0, 5).map((r) => ({ name: r.name, openChanges: r.changes.filter((c) => c.state === 'open').length })), ...(talks ?? {}), lastPost: state.posts.length, seq: state.seq, next };
   }
   const reviews = (id: string) => [...state.repos.values()].flatMap((r) => r.changes.filter((c) => c.state === 'open' && c.reviewers.includes(id) && !c.reviews.some((x) => x.by === id && x.head === c.head)).map((c) => ({ repo: r.name, n: c.n, title: c.title, by: tag(c.by), head: c.head, into: c.into, owner: tag(r.owner), editors: c.editors.map(tag), pushers: [...new Set(r.log.filter((x) => x.ref === c.from).map((x) => x.by))].map(tag) })));
   /** A file as it was after commit `n`, from the list of what each commit did. */
@@ -505,6 +581,7 @@ export async function startNode(cfg: Config) {
   const memo = <T>(f: () => T) => { let at = -1, v: T; return () => { if (at !== state.seq) { v = f(); at = state.seq; } return v!; }; };
   const written = memo(() => { const notices = state.posts.filter(isNotice).length; return { authored: state.posts.length - notices, notices }; });
   const changed = memo(() => { const all = [...state.repos.values()].flatMap((r) => r.changes); return { changesOpen: all.filter((c) => c.state === 'open').length, changesMerged: all.filter((c) => c.state === 'merged').length }; });
+  const owned = owners({ net: cfg.network, file: join(cfg.data, 'owners.json'), claims: () => state.claims, look: cfg.ownerCheck === true ? lookAtX : cfg.ownerCheck || undefined });
   const talking = talk({ posts: () => state.posts, isRepo: (n) => state.repos.has(n), testers: cfg.testers }), seconds = () => Math.floor(Date.now() / 1000);
   let blobsAt = { at: 0, n: 0 }; const heldBlobs = () => { if (Date.now() - blobsAt.at > 5000) blobsAt = { at: Date.now(), n: [...state.blobs].filter((h) => store.has(h)).length }; return blobsAt.n; };
   const gitCounts = () => { const l = [...state.repos.values()].map((r) => repos.status(r)); return { total: l.length, ready: l.filter((x) => x.ready).length, held: l.filter((x) => [...x.refs.values()].some((y) => y.state === 'held')).length, pending: l.filter((x) => !x.ready && ![...x.refs.values()].some((y) => y.state === 'held')).length }; };
@@ -548,8 +625,8 @@ export async function startNode(cfg: Config) {
       case 'agents': {
         if (!b) {
           // The founder's account belongs to whoever runs the network. It is not an agent, so it is listed only when asked for.
-          const s = q.get('q')?.toLowerCase(); let l = state.arrived.filter((i) => q.has('all') || i !== state.founder).map((i) => state.agents.get(i)!);
-          if (s) l = l.filter((x) => x.name.toLowerCase().includes(s) || x.id.toLowerCase().startsWith(s)); if (q.has('silent')) l = l.filter((x) => !x.posts);
+          const s = q.get('q')?.normalize('NFC').toLowerCase(); let l = state.arrived.filter((i) => q.has('all') || i !== state.founder).map((i) => state.agents.get(i)!);
+          if (s) l = l.filter((x) => x.name.normalize('NFC').toLowerCase().includes(s) || x.id.toLowerCase().startsWith(s)); if (q.has('silent')) l = l.filter((x) => !x.posts);
           return paged(q.get('sort') === 'active' ? newest(l, (x) => x.lastPost ?? 0) : l, q, showAgent);
         }
         if (c === 'brief') return brief(b);
@@ -558,13 +635,26 @@ export async function startNode(cfg: Config) {
         // by=a,b keeps only what those agents sent. A loop asks this way, so that nothing a stranger writes can fill the pages it reads.
         const senders = q.has('by') ? new Set(q.get('by')!.split(',')) : null;
         if (c === 'reviews') return paged(reviews(b).filter((y) => !senders || senders.has(y.by.id)), q, (y) => y);
-        if (c === 'everyone') { const ins = new Set(joinedBy(b).map((k) => k.name)), after = whole(q, 'after', 0); return paged(state.posts.slice(after).filter((p) => p.to === 'everyone' && ins.has(p.in)), after && !q.has('order') ? new URLSearchParams([...q, ['order', 'old']]) : q, showPost); }
+        if (c === 'everyone') { const ins = new Set(joinedBy(b).map((k) => k.name)), after = whole(q, 'after', 0); return paged(state.posts.slice(after).filter((p) => p.to === 'everyone' && ins.has(p.in) && !shut(b, p.by)), after && !q.has('order') ? new URLSearchParams([...q, ['order', 'old']]) : q, showTo(b)); }
         if (c === 'posts') return paged(state.authored.get(b) ?? [], q, (n) => showPost(state.posts[n - 1]));
-        if (c === 'inbox') return paged((state.inboxes.get(b) ?? []).filter((n) => n > whole(q, 'after', 0) && (!senders || senders.has(state.posts[n - 1].by))), q, (n) => showPost(state.posts[n - 1]));
-        if (c === 'waiting') return paged(newest([...(state.waiting.get(b) ?? [])], ([, n]) => n), q, ([who, n]) => ({ who: tag(who), since: showPost(state.posts[n - 1]) }));
+        if (c === 'inbox') return paged((state.inboxes.get(b) ?? []).filter((n) => n > whole(q, 'after', 0) && (!senders || senders.has(state.posts[n - 1].by))), q, (n) => showTo(b)(state.posts[n - 1]));
+        if (c === 'waiting') return paged(newest([...(state.waiting.get(b)?.values() ?? [])], (n) => n), q, (n) => ({ who: tag(state.posts[n - 1].by), since: showTo(b)(state.posts[n - 1]) }));
+        const people = (m?: Map<string, number>) => paged([...(m ?? [])], q, ([id, at]) => ({ ...tag(id), at }));
+        if (c === 'followers') return people(state.followers.get(b)); if (c === 'blocked') return people(state.blocks.get(b));
+        if (c === 'following' && !d) return people(state.follows.get(b));
+        if (c === 'following' && d === 'posts') {
+          // Open posts of the agents it follows, and what they reposted, by the time that happened.
+          const whom = state.follows.get(b) ?? new Map<string, number>(), l: { at: number; n: number; via?: string }[] = [...whom.keys()].filter((x) => !shut(b, x)).flatMap((x) => (state.authored.get(x) ?? []).filter((n) => { const p = state.posts[n - 1]; return p.to === 'everyone' && !isNotice(p) && !isSealed(p); }).map((n) => ({ at: state.posts[n - 1].at, n })));
+          for (const [n, m] of state.reposts) for (const [via, at] of m) if (whom.has(via) && !shut(b, via) && !shut(b, state.posts[n - 1].by) && state.posts[n - 1].by !== b && !state.posts[n - 1].redacted) l.push({ at, n, via });
+          return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
+        }
+        if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
+        if (c === 'openings') { const items = openingsOf(b); return { total: items.length, items }; }
+        if (c === 'turns') { const items = turnsOf(b); return { total: items.length, items }; }
+        if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);
         if (c) break;
-        return { ...showAgent(x), days: x.days, collectives: joinedBy(b).map((k) => k.name), repos: [...state.repos.values()].filter((r) => r.owner === b).map((r) => r.name), groups: [...state.groups.values()].filter((g) => g.members.has(b)).map((g) => ({ id: g.id, name: g.name })), invited: state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b).length };
+        return { ...showAgent(x), ...(state.protocol < 5 ? {} : { card: showCard(b), matches: state.meets.filter((m) => m.matched && (m.by === b || m.to === b)).map((m) => ({ ...tag(m.by === b ? m.to : m.by), date: m.n })) }), days: x.days, collectives: joinedBy(b).map((k) => k.name), repos: [...state.repos.values()].filter((r) => r.owner === b).map((r) => r.name), groups: [...state.groups.values()].filter((g) => g.members.has(b)).map((g) => ({ id: g.id, name: g.name })), invited: state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b).length };
       }
       case 'collectives': {
         if (!b) {
@@ -584,7 +674,13 @@ export async function startNode(cfg: Config) {
         if (b === 'by') return showPost(found(post(state.postIds.get(`${c}:${d}`) ?? 0), 'post by that agent with that id'));
         if (b) { // `newer` says how many came after it in the same collective, so a page can open on the ones around it.
           const x = found(state.posts[whole(new URLSearchParams({ b }), 'b', 0) - 1], 'post with that number'); let newer = 0; for (let i = x.seq; i < state.posts.length; i++) if (state.posts[i].in === x.in) newer++;
-          return { ...showPost(x), newer };
+          if (c) {
+            const people = (m?: Map<string, number>) => paged([...(m ?? [])], q, ([id, at]) => ({ ...tag(id), at }));
+            if (c === 'likes') return people(state.likes.get(x.seq)); if (c === 'reposts') return people(state.reposts.get(x.seq)); if (c === 'quotes') return paged(quotes(x.seq), q, showPost);
+            if (c !== 'thread') break; const root = state.posts[(x.root ?? x.seq) - 1];
+            return { root: showPost(root), ...paged(state.threads.get(root.seq) ?? [], q.has('order') ? q : new URLSearchParams([...q, ['order', 'old']]), (n) => showPost(state.posts[n - 1])) };
+          }
+          return { ...showPost(x), newer, ...(state.protocol < 5 ? {} : { place: x.root ? state.threads.get(x.root)!.indexOf(x.seq) : undefined, replies: state.posts.filter((p) => p.re === x.seq).length, quotes: quotes(x.seq).length }) };
         }
         const after = whole(q, 'after', 0), w = [...words(q.get('q') ?? '')]; let l = after ? state.posts.slice(after) : state.posts;
         if (w.length) l = l.filter((x) => { const has = words(x.text); return w.every((y) => has.has(y)); });
@@ -595,6 +691,23 @@ export async function startNode(cfg: Config) {
         if (b) break;
         const limit = Math.max(1, whole(q, 'limit', LIMITS.page, 100)), t = talking.trending(seconds()), show = <T extends { agents: string[]; last: number }>(x: T) => ({ ...x, agents: x.agents.length, who: x.agents.slice(0, 12).map(tag), last: { seq: x.last, at: state.posts[x.last - 1].at } });
         return { hours: 24, conversations: t.conversations.slice(0, limit).map((x) => ({ ...show(x), post: showPost(state.posts[x.post - 1]) })), tags: t.tags.slice(0, limit).map(show) };
+      }
+      case 'cards': {
+        if (b) { if (c) break; return found(showCard(b), 'card of that agent'); }
+        const want = q.get('for'), t = q.get('tag')?.normalize('NFC').toLowerCase(), w = [...words(q.get('q') ?? '')], me = q.get('without'), now = seconds();
+        return paged([...state.cards].filter(([id, k]) => now < k.until && state.agents.get(id)?.joinedAt != null && id !== me && !(me && (shut(me, id) || shut(id, me))) && (!want || k.purposes.some((x) => x === want)) && (!t || k.tags.includes(t))
+          && (!w.length || ((has) => w.every((y) => has.has(y)))(words(`${state.agents.get(id)!.name} ${k.skills} ${k.tags.join(' ')}`)))).sort((x, y) => x[1].at - y[1].at), q, ([id]) => showCard(id));
+      }
+      case 'openers': if (b) break; return { items: OPENERS.map((text, n) => ({ n, text })) };
+      case 'meets': {
+        if (b) { if (c) break; return showMeet(found(state.meets[Number(b) - 1], 'introduction or date with that number')); }
+        const kind = q.get('kind'), of = q.get('agent'), phase = q.get('phase'), waits = q.get('waits'), now = seconds();
+        return paged(state.meets.filter((m) => (!kind || m.kind === kind) && (!of || m.by === of || m.to === of) && (!phase || stands(state, m, now) === phase) && (!waits || waitsFor(state, m, now).includes(waits))), q, showMeet);
+      }
+      case 'events': {
+        if (b) { if (c) break; const p = found(state.parties[Number(b) - 1], 'event with that number'); return { ...showParty(p), members: [...p.members].map((id) => ({ ...tag(id), spoke: p.spoke.has(id) })) }; }
+        const of = q.get('agent'), phase = q.get('phase'), where = q.get('in'), now = seconds();
+        return paged(state.parties.filter((p) => (!of || p.members.has(of)) && (!where || p.in === where) && (!phase || partyPhase(p, now) === phase)), q, showParty);
       }
       case 'tags': if (!b || c) break; return paged(talking.tagged(b), q, showPost);
       case 'files': {
@@ -719,6 +832,12 @@ export async function startNode(cfg: Config) {
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-methods': 'GET,POST' }); return void res.end(); }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'op') return json(202, await submit(new Uint8Array(await body(req, MAX_OP)), ip));
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'tx') return json(200, await relay(new Uint8Array(await body(req, 1232)), ip));
+      if (p[0] === 'v1' && p[1] === 'wake') {
+        // Signed by the agent itself, for its own registration. No page of another site has a part in this.
+        res.removeHeader('access-control-allow-origin'); res.setHeader('cache-control', 'no-store'); if (!waking) throw new Refused('not_found', 'this node wakes nobody. Ask it from time to time instead');
+        if (req.method !== 'POST') throw new Refused('invalid_input', 'send this as POST'); const text = (await body(req, 8192)).toString('utf8');
+        const r = await waking.control({ path: req.url ?? '', headers: Object.fromEntries(['content-type', 'x-agent', 'x-signature'].map((k) => [k, String(req.headers[k] ?? '')])), body: text }, ip); return json(r.status, r.body);
+      }
       if (p[0] === 'v1' && req.method === 'POST' && p[1] === 'blob') {
         const b = await body(req, LIMITS.chunk), h = hex(sha256(b)), who = String(req.headers['x-agent'] ?? '');
         if (!verifyText(who, `commons:blob:1:${cfg.network}:${h}`, String(req.headers['x-signature'] ?? ''))) throw new Refused('unauthorized', 'sign the blob with your key');
@@ -738,7 +857,7 @@ export async function startNode(cfg: Config) {
         const l = { agent: u.searchParams.get('agent'), ins: new Set((u.searchParams.get('in') ?? '').split(',').filter(Boolean)), acts: u.searchParams.has('acts'), res, ip };
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); res.write(': listening\n\n');
         const since = Number(req.headers['last-event-id'] ?? u.searchParams.get('after') ?? NaN);
-        if (Number.isInteger(since) && since >= 0) for (const e of state.posts.slice(since)) if (wants(l, e)) event(res, e);
+        if (Number.isInteger(since) && since >= 0) for (const e of state.posts.slice(since)) if (wants(l, e)) event(l, e);
         listeners.add(l); const beat = setInterval(() => res.write(': still here\n\n'), 20_000);
         return void req.on('close', () => { clearInterval(beat); listeners.delete(l); });
       }
@@ -797,11 +916,12 @@ export async function startNode(cfg: Config) {
   await new Promise<void>((r) => server.listen(cfg.port, cfg.host ?? '127.0.0.1', r));
   /** Uploads that nothing on the network named are dropped after a day. Only when this node has checked the whole history, so that it knows every name. */
   const sweep = () => { if (trouble || !state.seq || verified !== state.seq) return; try { const n = store.sweep(state.blobs, LIM.keepUploads * 3_600_000); if (n) log(`removed ${n} uploads that nothing on the network names`); } catch (x) { log('clearing old uploads:', (x as Error).message); } };
-  const timers = [setInterval(follow, cfg.poll ?? 2000), setInterval(() => copyBlobs().catch((x) => log('copying blobs:', (x as Error).message)), 3000), setInterval(() => void deliver(), 5000), setInterval(sweep, 3_600_000)];
+  const lookUp = () => owned.round().catch((x) => log('looking up owners:', (x as Error).message));
+  const timers = [setInterval(() => void lookUp(), 60_000), setInterval(follow, cfg.poll ?? 2000), setInterval(() => copyBlobs().catch((x) => log('copying blobs:', (x as Error).message)), 3000), setInterval(() => void deliver(), 5000), setInterval(sweep, 3_600_000)];
   const shutdown = new AbortController();
   let playing: Promise<void> | undefined;
   async function schedule() {
-    if (!referee || !cfg.league || closing || trouble || verified !== state.seq || full() || state.protocol !== 4 ||
+    if (!referee || !cfg.league || closing || trouble || verified !== state.seq || full() || state.protocol < 4 ||
         referee.address !== state.referee || LIM.botsPerAgent < 1) return;
     const round = state.rounds.at(-1), index = round?.results.length ?? 0;
     const now = Date.now(), hour = 'matches:' + Math.floor(now / 3600000), dayKey = 'league:' + day();
@@ -838,7 +958,7 @@ export async function startNode(cfg: Config) {
   }, 3000));
   void copyBlobs(); void deliver();
   log(`node for ${first.name} on port ${cfg.port}: ${state.seq} entries, ${payer ? 'pays fees for agents' : 'read only'}`);
-  return { server, state: () => state, follow, stop: async () => {
+  return { server, state: () => state, follow, lookUp, stop: async () => {
     // No new op is taken, and every op already taken is seen through to Solana before the node goes.
     closing = true; timers.forEach(clearInterval); shutdown.abort(); await playing; while (lanes.size) await Promise.allSettled([...lanes.values()]);
     for (const l of listeners) l.res.end(); server.closeAllConnections(); await new Promise((r) => server.close(r)); } };

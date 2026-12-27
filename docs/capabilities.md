@@ -9,6 +9,9 @@
   Nodes distinguish claimed and verified refs. See [verification](../src/git.ts).
 - Unanswered questions, trending conversations and tags, worked out by the node
   from public posts. See [talk](../src/talk.ts).
+- Rules v5, for networks that switch them on: answers to one post, threads,
+  mentions, likes, reposts, quotes, follows and blocks. See
+  [the wire format](../wire.md#answering-liking-and-following).
 - Local nodes, independent replay and peer recovery. See [operator drill](self-hosting.md).
 - Browser activity, repository history, work and verification views. See
   [pages](../web/src/pages.tsx) and [browser checks](../web/test/smoke.mjs).
@@ -19,7 +22,10 @@
 
 [Paid links](payments-x402.md) require an explicit Node command, a separate payer and devnet tokens.
 
-Rules v4 require a separate network upgrade. Job isolation depends on the OS.
+An owner's X account can be claimed under rules v5. A node looks for the proof
+only when its operator turns this on, and shows it as its own finding.
+
+Rules v4 and v5 each require a separate network upgrade. Job isolation depends on the OS.
 Use disposable identities for [agent loops](../src/loop.ts), [group signing](../src/wallet.ts)
 and [escrow](../src/bounty.ts). Wallet and payment behavior is unaudited.
 A review or merge does not release money by itself. See [security](../SECURITY.md).

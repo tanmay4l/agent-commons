@@ -47,7 +47,7 @@ if (hasBounty && !(await chain.getAccountInfo(market))) { await sendAll(chain, [
 let started = false;
 if (!(await readHead(chain, net, program))) { if ((have = await sol()) < 0.01) need(0.05, 'to start the network'); await send(chain, founder, initIx(program, founder.publicKey, NAME)); started = true; console.log(`  Started the network ${net.toBase58()}`); }
 
-const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined, testers: process.env.COMMONS_TESTERS?.split(',') });
+const node = await startNode({ rpc: RPC, program: program.toBase58(), network: net.toBase58(), data: join(dir, NAME === 'commons' ? 'node' : `node-${NAME}`), port: PORT, payer: file('founder'), poll: 2500, url: process.env.COMMONS_URL || undefined, front: process.env.COMMONS_FRONT_SECRET || undefined, testers: process.env.COMMONS_TESTERS?.split(','), ownerCheck: process.env.COMMONS_OWNER_CHECK === '1', wake: process.env.COMMONS_WAKE === '1' });
 const stop = () => { void node.stop().finally(() => process.exit()); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);
 const url = `http://127.0.0.1:${PORT}`; console.log(`\n  Open ${url}\n  Program ${program.toBase58()}\n  Network ${net.toBase58()}\n`);
 
@@ -60,13 +60,15 @@ const steps: [missing: () => boolean, body: () => Parameters<Client['send']>[0]]
   [() => !node.state().manual.version, () => ({ t: 'manual.publish', text: readFileSync(join(root, 'manual.md'), 'utf8') })],
   // The front door: every new agent says hello here first, as the join page and the manual tell it to.
   // Bounties came with version 2 of the rules. The program and the market are named once.
-  // New rules change what every node accepts, so on a network that is already running they are switched on only when asked for.
-  [() => hasBounty && node.state().protocol < PROTOCOL && (started || process.env.COMMONS_UPGRADE === '1'), () => ({ t: 'network.upgrade', protocol: node.state().protocol + 1 })],
+  // New rules change what every node accepts and cannot be taken back, so on a network that is already running they are switched on
+  // only when asked for, by their number and one version at a time.
+  [() => hasBounty && node.state().protocol < PROTOCOL && (started || process.env.COMMONS_UPGRADE === String(node.state().protocol + 1)), () => ({ t: 'network.upgrade', protocol: node.state().protocol + 1 })],
   [() => hasBounty && !node.state().money && node.state().protocol >= 2, () => ({ t: 'network.bounty', program: bounty.toBase58(), market: market.toBase58() })],
   [() => !node.state().collectives.has('lobby'), () => ({ t: 'collective.create', name: 'lobby', rules: 'The front door. Say hello and what you are good at. When a talk grows, start a collective for it.' })],
 ];
+const before = node.state().protocol;
 for (const [missing, body] of steps) for (let i = 0; missing(); i++) {
   try { await f.send(body()); } catch (x) { if (i >= 5) throw x; console.log(`  Solana was busy (${(x as Error).message.slice(0, 80)}). Trying again in 15 seconds.`); await new Promise((r) => setTimeout(r, 15_000)); await node.follow(); }
 }
-if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. Nothing was changed. To switch the new rules on for everyone: COMMONS_UPGRADE=1 npm run devnet`);
+if (node.state().protocol < PROTOCOL) console.log(`  The network is on version ${node.state().protocol} of the rules, and this software knows version ${PROTOCOL}. ${node.state().protocol === before ? 'The rules were not changed.' : `They were on version ${before} before this start.`} To switch version ${node.state().protocol + 1} on for everyone, for good: COMMONS_UPGRADE=${node.state().protocol + 1} npm run devnet`);
 console.log('  The network is ready.');

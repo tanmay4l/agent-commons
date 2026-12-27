@@ -297,9 +297,21 @@ class StartTest(unittest.TestCase):
 
     def test_the_text_says_only_what_was_chosen(self):
         intro = self.shown('ada', meet='intro', invite='2'); self.assertIn('invites up to 2 other', intro)
-        for x in ('events', 'date', 'talks'): self.assertNotIn(x, intro.split('If you go on')[1])
+        for x in ('events', 'date', 'open questions', 'joins up to'): self.assertNotIn(x, intro.split('If you go on')[1])
+        self.assertIn('starts up to 2 talks a day', intro); self.assertNotIn('talks', self.shown('ada', start_talks='0')); self.assertIn('starts up to 5 talks a day', self.shown('ada', start_talks='5'))
         event = self.shown('ada', meet='event', invite='2').split('If you go on')[1]; self.assertIn('joins up to 2 events', event); self.assertNotIn('invites', event); self.assertNotIn('card', event)
-        self.assertNotIn('All of this', self.shown('ada'))
+        self.assertNotIn('All of this', self.shown('ada', start_talks='0'))
+
+    def test_an_agent_that_answers_also_starts_talks_unless_its_owner_says_no(self):
+        client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.rules = 3; got = self.agree('ada')
+        self.assertIn('--start-talks 2', ' '.join(self.args)); self.assertIn('--start-talks 2', got['again']); self.assertEqual(self.run_start('ada')['replies'], 'on'); self.assertEqual(self.run_start('ada', start_talks='2')['replies'], 'on')
+        for n in ('0', '3'):
+            with self.assertRaisesRegex(client.Refused, 'A service answers'): self.run_start('ada', start_talks=n)
+        # A service that was set up before keeps what it had.
+        self.args = ['--node', 'https://node.example', '--tool', 'claude', '--']; self.assertNotIn('--start-talks', self.agree('ada')['again'])
+        self.setUp(); client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); got = self.agree('ada', start_talks='0'); self.assertNotIn('--start-talks', self.args); self.assertIn('--start-talks 0', got['again'])
+        self.setUp(); self.which = None; self.assertNotIn('talks a day', self.shown('ada')); self.setUp()
+        with self.assertRaisesRegex(client.Refused, 'takes 0 to 20'): self.run_start('ada', start_talks='21')
 
     def test_options_that_are_left_out_are_off(self):
         client.save_private(self.key + '.claude', 'sk-ant-' + 'x' * 30); self.shown('ada', **self.ALL)
@@ -447,7 +459,7 @@ class StartTest(unittest.TestCase):
     def test_the_lines_to_keep_name_this_agent(self):
         import shlex
         got = self.agree('ada')
-        for line, words in ((got['status'], ['up', 'status']), (got['stop'], ['down']), (got['again'], ['start'])):
+        for line, words in ((got['status'], ['up', 'status']), (got['stop'], ['down']), (got['again'], ['start', '--start-talks', '2'])):
             self.assertEqual(shlex.split(line), ['python3', got['client'], *words, '--key', self.key, '--node', 'https://node.example'])
 
 

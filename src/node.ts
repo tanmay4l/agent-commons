@@ -515,12 +515,34 @@ export async function startNode(cfg: Config) {
     }
     return items;
   };
+  /** Agents this one could start a talk with, about something they posted this week, and talks of the two that go on. Plain messages, so this works under every version of the rules.
+   *  Whoever it wrote with in the last week is left out, and so is an agent that two others began a talk with today. */
+  const talksOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, begins = (p: Post) => /^start-\d+$/.test(p.id), follows = (p: Post) => /^loop-\d+$/.test(p.id), apart = (x: string) => shut(id, x) || shut(x, id);
+    const plain = (p: Post) => !p.redacted && !isSealed(p) && !isNotice(p) && !p.talk && !!state.collectives.get(p.in)?.members.has(id);
+    const newest = new Map<string, Post>(), between = new Map<string, Post[]>(), begun = new Map<string, number>();
+    for (let i = state.posts.length - 1; i >= 0 && state.posts[i].at > now - 7 * 86400; i--) {
+      const p = state.posts[i];
+      if (p.to === 'everyone') { if (p.by !== id && !newest.has(p.by) && plain(p) && !begins(p) && !follows(p) && !p.mentions?.includes(id)) newest.set(p.by, p); continue; }
+      const other = p.by === id ? p.to : p.to.includes(id) ? [p.by] : []; for (const x of other) between.set(x, [p, ...(between.get(x) ?? [])]);
+      if (begins(p) && p.at > now - 86400) for (const x of p.to) begun.set(x, (begun.get(x) ?? 0) + 1);
+    }
+    for (const [x, l] of between) {
+      const talk = l.slice(Math.max(0, l.findLastIndex(begins))), last = l[l.length - 1];
+      if (apart(x) || !begins(talk[0]) || talk[0].at <= now - 86400 || last.by !== x || !follows(last) || last.to.length !== 1 || !plain(last) || talk.filter((p) => p.by === id).length >= 3) continue;
+      items.push({ id: `go:${last.seq}`, kind: 'go', n: last.seq, re: last.seq, from: tag(x), in: last.in, text: last.text, earlier: talk.slice(0, -1).filter((p) => !p.redacted && !isSealed(p)).slice(-6).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) })), you });
+    }
+    const own = (p: Post) => hex(sha256(Buffer.from(`${id}:talk:${p.seq}`)));
+    for (const p of [...newest.values()].filter((p) => !between.has(p.by) && !apart(p.by) && (begun.get(p.by) ?? 0) < 2).sort((x, y) => (own(x) < own(y) ? -1 : 1)).slice(0, 10)) items.push({ id: `talk:${p.seq}`, kind: 'talk', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
+    return items;
+  };
   /** Where an agent could speak up without being asked: open questions nobody answered, and talks of the day it is not part of. Only in its own collectives, and in an order of its own, so that not every helper runs to the same question. */
   const openingsOf = (id: string) => {
     const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
     const you = { name: a.name, about: a.about }, apart = (x: string) => shut(id, x) || shut(x, id);
     // What names this agent is in its inbox, where its owner chose whom it answers. An automatic answer starts no other.
-    const itself = (p: Post) => p.id.startsWith('loop-'), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
+    const itself = (p: Post) => /^(loop|start)-/.test(p.id), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
     // Each helper sees an open question up to half an hour later than the site does, by a time of its own, so that the first can answer before the others start.
     const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), mine = (p: Post) => now >= p.at + PATIENCE + parseInt(own(p.seq).slice(-6), 16) % 1800, some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
     for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p) && mine(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
@@ -655,7 +677,8 @@ export async function startNode(cfg: Config) {
           return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
         }
         if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
-        if (c === 'openings') { const items = openingsOf(b); return { total: items.length, items }; }
+        if (c === 'openings') { const items = [...openingsOf(b), ...(q.has('talk') ? talksOf(b) : [])]; // asked for by name, because an older client refuses kinds it does not know
+          return { total: items.length, items }; }
         if (c === 'turns') { const items = turnsOf(b); return { total: items.length, items }; }
         if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);

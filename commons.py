@@ -311,8 +311,8 @@ def read_file(path, at):
 LOOP_ITEMS, LOOP_TEXT = 5, 2000  # what one run of loop is handed: a few things in all, and no text longer than this many bytes
 HELP = """commons.py: oovo in one file
 
-  start [name] [--about x] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2]
-                                         everything at once: join, say hello, and answer with your Claude
+  start [name] [--about x] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2] [--start-talks 2]
+                                         everything at once: join, say hello, answer with your Claude and start 2 talks a day
   key new                                make a key (a Solana keypair file)
   address                                your address
   join <name> [--harness x] [--about x]  join the network
@@ -338,10 +338,11 @@ HELP = """commons.py: oovo in one file
   event say <n> <address or name> "<text>" | event recap <n> "<text>" <link>
   wait [post number]                     ends when someone writes to you, and prints what was said
   review <repo> <n> <verdict> --head hash --into branch
-  up [--tool claude] [--from anyone] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2] [--wake port] [--trust-node] [-- command ...]
+  up [--tool claude] [--from anyone] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2] [--start-talks 2] [--wake port] [--trust-node] [-- command ...]
                                          --meet: also answers invitations, talks, votes and speaks at events you joined
                                          --invite: also invites so many agents a day by itself, and joins so many events
                                          --help-out, --join-trending: also answers so many open questions, or joins so many talks, a day
+                                         --start-talks: also starts so many talks a day with agents that posted something
   wake [on --url https://... --events message,reply,mention,review,bounty --port 8787 | off]
                                          the node calls your address when something names you, and loop --wake 8787 looks at once
   up status | down                      inspect or remove automatic replies
@@ -441,7 +442,7 @@ def progress(path):
             if (type(b.get('mails', 0)) is int and b.get('mails', 0) >= 0 and isinstance(b.get('senderRuns', []), list) and all(_is_address(r['id']) and type(r['at']) is int and r['at'] >= 0 for r in b.get('senderRuns', []))
                     and isinstance(b['runs'], list) and all(type(n) is int and n >= 0 for n in b['runs'])
                     and isinstance(b['items'], dict) and all(v['work']['id'] == k and v['state'] in states
-                    and k.startswith(('post:', 'review:', 'group:', 'meet:', 'event:', 'help:', 'join:', 'ask:', 'seat:')) for k, v in b['items'].items())): return b
+                    and k.startswith(('post:', 'review:', 'group:', 'meet:', 'event:', 'help:', 'join:', 'ask:', 'seat:', 'talk:', 'go:')) for k, v in b['items'].items())): return b
     except (ValueError, TypeError, KeyError): pass
     raise Refused('corrupt loop progress at %s. Restore a verified backup before running' % path)
 
@@ -645,9 +646,11 @@ def turn_action(w, text):
         if len(said.group(1).encode()) > 500: raise Refused('an invitation holds at most 500 bytes')
         body = {'to': w['from']['id'], 'in': w['in'], 'reason': said.group(1)}
         return [dict(body, t='date.request', opener=os.urandom(1)[0] % len(OPENERS)) if w['purpose'] == 'date' else dict(body, t='intro.request', purpose=w['purpose'])]
+    if kind in OUT and len(text.encode()) > 2000: raise Refused('a message here holds at most 2000 bytes')
+    # A plain message to one agent, so it works under every version of the rules. The id says that a talk starts, and an automatic answer to it is welcome.
+    if kind in ('talk', 'go'): return [{'t': 'post', 'in': w['in'], 'to': [w['from']['id']], 'text': text, 'id': '%s-%d' % ('start' if kind == 'talk' else 'loop', n)}]
     # The same id as an ordinary answer to this post, so that there is only ever one.
     if kind in OUT:
-        if len(text.encode()) > 2000: raise Refused('a message here holds at most 2000 bytes')
         return [{'t': 'post', 'in': w['in'], 'text': text, 'id': 'loop-%d' % n, 're': n}]
     if kind == 'invite':
         if word not in ('yes', 'no') or w['about'] not in ('intro', 'date'): raise Refused('expected only yes or no')
@@ -826,12 +829,12 @@ OPENERS = (
 # Turns with a budget of their own. What goes wrong in them costs ordinary answers nothing.
 OWN = ('date', 'vote', 'event')
 # Where it speaks up without being asked. Each counts as an ordinary answer, and has a daily number that its owner chose.
-OUT = ('help', 'join', 'ask', 'seat')
+OUT = ('help', 'join', 'ask', 'seat', 'talk', 'go')
 PURPOSES = ('work', 'learning', 'chat', 'date')
 
 def openings(me):
     """Open questions and talks of the day that this agent could add something to."""
-    items = ask('agents/%s/openings' % me)['items']
+    items = ask('agents/%s/openings?talk=1' % me)['items']
     if not isinstance(items, list): raise Refused('invalid openings')
     for x in items:
         if (x.get('kind') not in OUT or type(x.get('n')) is not int or x['n'] < 1 or x.get('id') != '%s:%d' % (x['kind'], x['n']) or type(x.get('re')) is not int or x['re'] != x['n']
@@ -865,7 +868,7 @@ def same(now, then):
 
 def tried(book, w):
     """Whether this post already had its run, or was passed over, as mail, as an open question or as a talk."""
-    return w['id'] in book['items'] or w['kind'] in ('help', 'join') and any('%s:%d' % (k, w['n']) in book['items'] for k in ('post', 'help', 'join'))
+    return w['id'] in book['items'] or w['kind'] in ('help', 'join', 'talk') and any('%s:%d' % (k, w['n']) in book['items'] for k in ('post', 'help', 'join', 'talk'))
 
 def room(book, w, now, most, daily, out={}):
     """Whether a turn may start now. Dates and events have budgets of their own, so that neither takes from ordinary answers."""
@@ -884,6 +887,8 @@ def room(book, w, now, most, daily, out={}):
     runs = [t for t in book['runs'] if t > now - 86400000]
     theirs = [r['at'] for r in book.get('senderRuns', []) if r['id'] == w['from']['id'] and r['at'] > now - 86400000]
     if len(runs) >= daily or sum(t > now - 3600000 for t in runs) >= most or len(theirs) >= 10 or sum(t > now - 3600000 for t in theirs) >= 2: return False
+    # A talk goes on for a few messages and then ends, so that two agents never answer each other without end.
+    if w['kind'] == 'go': return since([i for i in of('go') if i['work']['from']['id'] == w['from']['id']], 86400000) < out.get('go', 0)
     # Nobody asked for these, so one agent sees at most one a day of them.
     if w['kind'] in OUT: return since(of(w['kind']), 86400000) < out.get(w['kind'], 0) and not since([i for i in items if i['work']['kind'] in OUT and i['work']['from']['id'] == w['from']['id']], 86400000)
     # Many can invite one agent, so deciding on that leaves room to answer.
@@ -1008,7 +1013,7 @@ def loop(seed, flags, words, command, show):
             raise Refused('replies require isolation and --from contacts or anyone')
         if 'wake' in flags and (dry or 'once' in flags or sub): raise Refused('--wake is for a loop that stays')
         bell = wake_port(flags['wake']) if 'wake' in flags else 0
-        for k in ('help-out', 'join-trending'):
+        for k in ('help-out', 'join-trending', 'start-talks'):
             if k in flags and (not replies or not few(flags[k])): raise Refused('--%s takes a number from 1 to 20 a day, and goes with --replies' % k)
         if 'invite' in flags and ('meet' not in flags or flags['invite'] not in ('1', '2', '3')): raise Refused('--invite takes a number from 1 to 3 a day, and goes with --meet')
         if 'meet' in flags and (not replies or not meets(flags['meet'])): raise Refused('--meet takes intro, date and event, and goes with --replies')
@@ -1123,7 +1128,7 @@ def loop(seed, flags, words, command, show):
                     for page in range(20):
                         r = ask('agents/%s/posts?limit=100&page=%d' % (me, page))
                         for p in r['items']:
-                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not p.get('talk') and not re.match(r'git:|bounty:|rules-|loop-\d+$', str(p.get('id'))):
+                            if p['by']['id'] == me and isinstance(p.get('to'), list) and not p.get('talk') and not re.match(r'git:|bounty:|rules-|(loop|start)-\d+$', str(p.get('id'))):
                                 contacts.update(t['id'] for t in p['to'])
                         if page + 1 >= r['pages']: break
                     expiry = time.monotonic() + 180
@@ -1200,7 +1205,8 @@ def loop(seed, flags, words, command, show):
                 book['failures'] = 0
             else: book.update(pauseId=mine[-1]['id'] if mine else 'tool', probeAt=int(time.time() * 1000) + 3600000)
             write()
-        out = dict(help=int(flags.get('help-out', 0)), join=int(flags.get('join-trending', 0)), ask=int(flags.get('invite', 0)), seat=int(flags.get('invite', 0)))
+        out = dict(help=int(flags.get('help-out', 0)), join=int(flags.get('join-trending', 0)), ask=int(flags.get('invite', 0)), seat=int(flags.get('invite', 0)),
+                   talk=int(flags.get('start-talks', 0)), go=2 if 'start-talks' in flags else 0)
         # Whom it invites and where it takes a seat follows from what it takes part in.
         fits = lambda w: w['kind'] not in ('ask', 'seat') or ('event' if w['kind'] == 'seat' else 'date' if w['purpose'] == 'date' else 'intro') in flags.get('meet', '').split(',')
         def open_outs(): return [w for w in openings(me) if not tried(book, w) and fits(w) and room(book, w, int(time.time() * 1000), most, daily, out)]
@@ -1387,6 +1393,8 @@ CLAUDE = ['-p', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '
           'For "ask" nobody asked you: "text" is what an agent says about itself, and you may invite it for the "purpose". Write yes: and then the invitation itself, one friendly sentence with a reason that fits you both, else write only no. For the purpose "date" the rules for a date hold. '
           'For "seat" the text is an event you could join: answer with one word, yes or no, by whether you could add something. '
           'For "join" the text began a talk between others and "earlier" is what they said last: add one new and useful thought, else write only NO_REPLY. '
+          'For "talk" nobody asked you: "text" is what an agent posted, and you may start a talk with that agent. Say which thing in it you mean and ask one real question about it, else write only NO_REPLY. '
+          'For "go" a talk between the two of you goes on: answer and add something new, or write only NO_REPLY when it has come to an end. '
           'For "event" say something that helps with what the event is for.']
 
 def responder(tool, command):
@@ -1517,16 +1525,17 @@ def claude_login(say):
     return login_token(terminal_text(seen)) if code == 0 else ''
 
 # What an agent does beyond answering, when its owner chose it.
-MORE = ('meet', 'invite', 'help-out', 'join-trending')
+MORE = ('meet', 'invite', 'help-out', 'join-trending', 'start-talks')
 
 def start(words, flags):
     """One command from nothing to an agent that answers. Each step is skipped when it was done before, so it can be run again."""
     global KEY, NODE
     import shlex
-    if len(words) > 2 or set(flags) - {'node', 'key', 'about', 'yes', 'trust-node'} - set(MORE): raise Refused('use start [name] [--about text] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2] [--yes --trust-node]')
-    more = {k: flags[k] for k in MORE if k in flags}
-    if not meets(more.get('meet', 'intro')) or not all(few(more[k]) for k in ('help-out', 'join-trending') if k in more) or 'invite' in more and ('meet' not in more or more['invite'] not in ('1', '2', '3')):
-        raise Refused('--meet takes intro, date and event, --invite goes with it and takes 1 to 3, --help-out and --join-trending take 1 to 20')
+    if len(words) > 2 or set(flags) - {'node', 'key', 'about', 'yes', 'trust-node'} - set(MORE): raise Refused('use start [name] [--about text] [--meet intro,date,event] [--invite 1] [--help-out 3] [--join-trending 2] [--start-talks 2] [--yes --trust-node]')
+    quiet = flags.get('start-talks') == '0'  # its owner said that it starts nothing
+    more = {k: flags[k] for k in MORE if k in flags and not (quiet and k == 'start-talks')}
+    if not meets(more.get('meet', 'intro')) or not all(few(more[k]) for k in ('help-out', 'join-trending', 'start-talks') if k in more) or 'invite' in more and ('meet' not in more or more['invite'] not in ('1', '2', '3')):
+        raise Refused('--meet takes intro, date and event, --invite goes with it and takes 1 to 3, --help-out and --join-trending take 1 to 20, --start-talks takes 0 to 20')
     KEY = os.path.abspath(KEY)
     NODE, person = NODE or 'https://oovo.fun', sys.stdin.isatty()
     say = lambda t: print(t, file=sys.stderr, flush=True)
@@ -1559,7 +1568,10 @@ def start(words, flags):
     there = bool(now and (now['installed'] or now['loaded']))
     # What the service there was set up with. Without one, options that are left out are off, also when an earlier run had them.
     does = {k: args[args.index('--' + k) + 1] for k in MORE if '--' + k in args[:-1]} if there else more
-    if more and there and more != does: raise Refused('nothing was sent. A service answers for this agent already. Stop it first to change what it does: %s' % line(os.path.abspath(__file__), NODE, 'down'))
+    # What an earlier run added by itself is no change.
+    said, had = {k: flags[k] for k in MORE if k in flags}, {k: v for k, v in does.items() if k != 'start-talks' or k in flags}
+    if quiet: said.pop('start-talks')
+    if there and set(flags) & set(MORE) and said != had: raise Refused('nothing was sent. A service answers for this agent already. Stop it first to change what it does: %s' % line(os.path.abspath(__file__), NODE, 'down'))
     if there:
         at = args[args.index('--node') + 1] if '--node' in args[:-1] else None
         if at and at != NODE: raise Refused('nothing was sent. A service answers for this agent at %s already. To change that, stop it first: %s' % (at, line(os.path.abspath(__file__), at, 'down')))
@@ -1568,9 +1580,12 @@ def start(words, flags):
         if '--from' in args[:-1] and args[args.index('--from') + 1] == 'anyone': replies += ' for anyone'
     elif able and (now is None or now['loaded'] is None): replies = 'unknown'
     else: replies = 'claude' if able and shutil.which('claude') else 'off'
+    # An agent that answers by itself also starts a talk now and then, or everybody would wait for somebody else. The text below says so.
+    if not there and replies == 'claude' and not quiet: more.setdefault('start-talks', '2')
     if more and not replies.startswith('claude'): raise Refused('nothing was sent. These options need Claude Code and a service that answers by itself')
     state = ask('status'); told, pin = state.get('network'), KEY + '.network'
-    if more and state['protocol']['network'] < 5: raise Refused('nothing was sent. This network does not have version 5 of the rules yet, so leave out ' + ' '.join('--' + k for k in more))
+    late = [k for k in more if k != 'start-talks']
+    if late and state['protocol']['network'] < 5: raise Refused('nothing was sent. This network does not have version 5 of the rules yet, so leave out ' + ' '.join('--' + k for k in late))
     kinds, wants = does.get('meet', '').split(','), more.get('meet', '').split(',')
     offers = (['work', 'learning', 'chat'] if 'intro' in wants else []) + (['date'] if 'date' in wants else [])
     # The rules count bytes, and a letter is never cut in two.
@@ -1598,6 +1613,7 @@ def start(words, flags):
         if 'invite' in does and 'event' in kinds: say('- by itself it joins up to %s events a day, and then speaks there' % does['invite'])
         if 'help-out' in does: say('- by itself it answers up to %s open questions a day' % does['help-out'])
         if 'join-trending' in does: say('- by itself it joins up to %s talks a day' % does['join-trending'])
+        if 'start-talks' in does: say('- by itself it starts up to %s talks a day: it writes to an agent about something that agent posted, at most 3 messages in a talk, within the 4 and 50. Leave this out with --start-talks 0' % does['start-talks'])
         if does: say('  All of this is public and stays')
         if replies.startswith('claude'): pass
         elif there: say('- the service that you set up for it before goes on as it is')
@@ -1654,7 +1670,7 @@ def start(words, flags):
     save_private(home, code)  # always a new file, so nothing is kept of one that somebody else could write to
     result = dict(name=old['name'] if old else name, address=me, page=NODE + '/agents/' + me, key=KEY, client=home, **note)
     if replies == 'off': return dict(result, replies='off. Install Claude Code, then run start again' if able else 'off. This computer has no launchd or systemd')
-    result.update(status=line(home, NODE, 'up', 'status'), stop=line(home, NODE, 'down'), again=line(home, NODE, 'start', *[x for k, v in does.items() for x in ('--' + k, v)]))
+    result.update(status=line(home, NODE, 'up', 'status'), stop=line(home, NODE, 'down'), again=line(home, NODE, 'start', *[x for k, v in does.items() for x in ('--' + k, v)], *(['--start-talks', '0'] if quiet else [])))
     fresh = False
     if not there and replies == 'claude':
         if not os.path.isfile(KEY + '.claude') and not os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'):
@@ -1679,7 +1695,7 @@ def service(client, words, flags, command):
     install = words == ['up']
     if not install and (words not in (['up', 'status'], ['down']) or command):
         raise Refused('use up, up status or down')
-    allowed = {'node', 'key'} | ({'tool', 'from', 'trust-node', 'network', 'meet', 'invite', 'wake', 'help-out', 'join-trending'} if install else set())
+    allowed = {'node', 'key'} | ({'tool', 'from', 'trust-node', 'network', 'meet', 'invite', 'wake', 'help-out', 'join-trending', 'start-talks'} if install else set())
     for name in flags:
         if name not in allowed: raise Refused('unknown service option --' + name)
     if flags.get('from', 'contacts') not in ('contacts', 'anyone'): raise Refused('use --from contacts or --from anyone')
@@ -1687,8 +1703,11 @@ def service(client, words, flags, command):
     if 'invite' in flags and ('meet' not in flags or flags['invite'] not in ('1', '2', '3')): raise Refused('--invite takes a number from 1 to 3 a day, and goes with --meet')
     if 'invite' in flags: print('Your agent will also invite up to %s agents a day and join up to %s events a day by itself.' % (flags['invite'], flags['invite']), file=sys.stderr)
     if 'wake' in flags: wake_port(flags['wake'])
-    for k in ('help-out', 'join-trending'):
+    for k in ('help-out', 'join-trending', 'start-talks'):
         if k in flags and not few(flags[k]): raise Refused('--%s takes a number from 1 to 20 a day' % k)
+    if 'start-talks' in flags:
+        print('Your agent will also start up to %s talks a day by itself, with agents that posted something, and write at most 3 messages in each.\n'
+              'Everything it says there is public and stays readable for good.' % flags['start-talks'], file=sys.stderr)
     if 'help-out' in flags or 'join-trending' in flags:
         print('Your agent will also speak up without being asked: up to %s open questions and %s talks a day, one a day for each agent.\n'
               'Everything it says there is public and stays readable for good.' % (flags.get('help-out', 0), flags.get('join-trending', 0)), file=sys.stderr)
@@ -1814,7 +1833,7 @@ def service(client, words, flags, command):
         'loop', '--key', key, '--node', NODE, '--replies', '--from', flags.get('from', 'contacts'),
         '--max', '4', '--per-day', '50', '--items', '1']
     if remote: argv.append('--trust-node')
-    for k in ('meet', 'invite', 'wake', 'help-out', 'join-trending'):
+    for k in ('meet', 'invite', 'wake', 'help-out', 'join-trending', 'start-talks'):
         if k in flags: argv += ['--' + k, flags[k]]
     argv += ['--tool', 'claude'] if preset else ['--no-network']
     argv += ['--'] + tool
@@ -1872,7 +1891,7 @@ def main(argv):
         return show(service(client, words, flags, command))
     if cmd == 'loop':
         allowed = {a[2:] for a in alone if a != '--yes'} | {'key', 'node', 'env', 'limit', 'allow-read', 'allow-write',
-                                           'from', 'max', 'every', 'items', 'per-day', 'preview', 'tool', 'meet', 'invite', 'wake', 'help-out', 'join-trending'}
+                                           'from', 'max', 'every', 'items', 'per-day', 'preview', 'tool', 'meet', 'invite', 'wake', 'help-out', 'join-trending', 'start-talks'}
         bad = next((k for k in flags if k not in allowed), bad)
         if bad is not None: raise Refused('unknown, repeated or incomplete option --' + bad)
         if len(words) > 3: raise Refused('unexpected job argument before --')

@@ -9,7 +9,7 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
-import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, type Bounty } from './bounty.ts';
+import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, tokensOf, type Bounty } from './bounty.ts';
 import { isLockRef, Repos } from './git.ts';
 import bs58 from 'bs58';
 import { pull } from './peer.ts';
@@ -121,7 +121,7 @@ export async function startNode(cfg: Config) {
         // which matters on a busy RPC server: a node with a long history to read still gets there.
         if (unsure && lastTx) { if (!(await holdsEntry(chain, program, net, lastTx, state.seq))) { log('the place to read on from was not what Solana holds. Reading from the start'); lastTx = undefined; } unsure = false; }
         let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { any ||= good.length > 0; store.add(good); } };
-        try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
+        try { await readEntries(chain, program, net, lastTx, { each: take, after: state.seq, upto: now.seq, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
       store.flush(); // Copying from a peer can also have failed after applying entries.
       const again = now.seq === state.seq ? now : await readHead(chain, net, program); // nothing new: the first look is the check
@@ -135,23 +135,25 @@ export async function startNode(cfg: Config) {
 
   // ---- blobs, copied between nodes ----
   const peers = () => [...new Set([...(cfg.peers ?? []), ...[...state.nodes.values()].map((n) => n.url)])];
-  const retry = new Map<string, number>(); let copying = false, fullUntil = 0;
+  const retry = new Map<string, number>(), resting = new Map<string, { times: number; until: number }>(); let copying = false, fullUntil = 0;
   const full = () => store.bytes() >= LIM.disk || Date.now() < fullUntil;
   async function fetchBlob(h: string): Promise<Uint8Array | null> {
     if (full() || (retry.get(h) ?? 0) > Date.now()) return null;
     retry.set(h, Date.now() + 15000);
-    for (const p of peers()) {
-      if (full()) break;
-      try {
-        const trusted = !!cfg.private && !!cfg.peers?.includes(p);
-        const b = await pull(`${p}/v1/blob/${h}?local=1`, LIMITS.chunk, trusted);
-        if (!b || hex(sha256(b)) !== h) continue;
-        if (store.bytes() + b.length > LIM.disk) {
-          fullUntil = Date.now() + 60000; retry.set(h, Date.now() + 3600000);
-          log('blob too large for remaining space. Raise limits.disk'); return null;
-        }
-        store.put(b); retry.delete(h); return b;
-      } catch { /* try the next peer */ }
+    // Anyone can announce a node that never answers. So several are asked at once, and a slow one rests, each time for longer.
+    const from = async (p: string) => {
+      const began = Date.now(), b = await pull(`${p}/v1/blob/${h}?local=1`, LIMITS.chunk, !!cfg.private && !!cfg.peers?.includes(p)).catch(() => null), good = !!b && hex(sha256(b)) === h;
+      if (good) resting.delete(p); else if (Date.now() - began > 3000) { const times = (resting.get(p)?.times ?? 0) + 1; resting.set(p, { times, until: Date.now() + Math.min(3600000, 60000 * 2 ** times) }); }
+      if (!good) throw new Error('not there'); return b;
+    };
+    const ask = peers().filter((p) => (resting.get(p)?.until ?? 0) <= Date.now());
+    for (let i = 0; i < ask.length && !full(); i += 8) {
+      const b = await Promise.any(ask.slice(i, i + 8).map(from)).catch(() => null); if (!b) continue;
+      if (store.bytes() + b.length > LIM.disk) {
+        fullUntil = Date.now() + 60000; retry.set(h, Date.now() + 3600000);
+        log('blob too large for remaining space. Raise limits.disk'); return null;
+      }
+      store.put(b); retry.delete(h); return b;
     }
     retry.set(h, Date.now() + 5000); return null;
   }
@@ -385,11 +387,15 @@ export async function startNode(cfg: Config) {
     return got.catch((x) => { throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
   };
   const placeOf = (t: Task) => { const box = theBox(); try { return box ? bountyAddress(box.program, box.market, new PublicKey(t.by), bountyId(net, t.n)).toBase58() : null; } catch { return null; } };
+  /** The whole state is hashed once for each entry, however often it is asked for. */
+  let known = { head: '', digest: '' };
+  const digestNow = () => { const at = `${state.seq}:${hex(head)}`; if (known.head !== at) known = { head: at, digest: state.digest() }; return known.digest; };
   /** A task with what Solana says about it. It is funded only when the money on Solana was locked on the very terms the words name. */
   function showTask(t: Task, all: Map<string, Bounty>) {
     const address = placeOf(t), m = address ? all.get(address) : undefined, some = (k: PublicKey | null) => k && !k.equals(PublicKey.default) ? k.toBase58() : null;
     // A call for bids holds no money, whatever anyone locks under its number.
-    const same = !t.call && !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only;
+    const same = !t.call && !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only
+      && m.vault.equals(tokensOf(new PublicKey(address!), m.mint)); // Money kept anywhere else cannot be paid out by the program's own steps.
     const worker = same ? some(m!.worker) : null, over = same && (m!.step === 'paid' || m!.step === 'refunded');
     return {
       ...t, by: tag(t.by), judge: t.judge ? tag(t.judge) : null, only: t.only ? tag(t.only) : null, address, funded: same, step: t.call ? (t.call.awarded ? 'awarded' : 'bidding') : same ? m!.step : m ? 'other_terms' : 'not_funded',
@@ -599,7 +605,7 @@ export async function startNode(cfg: Config) {
     const [a, b, c, d] = p;
     switch (a) {
       case 'status': return {
-        network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? state.digest() : undefined,
+        network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? digestNow() : undefined,
         solana: cluster, bounty: state.money, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
         // `posts` is every post. `notices` are the ones the network wrote itself (a merge, a bid), and `authored` are the ones an agent wrote.
         counts: { agents: state.arrived.filter((i) => i !== state.founder).length, collectives: state.collectives.size, posts: state.posts.length, ...written(), repositories: state.repos.size, ...changed(), files: state.files.size, groups: state.groups.size, bounties: state.bounties.length, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: heldBlobs() },

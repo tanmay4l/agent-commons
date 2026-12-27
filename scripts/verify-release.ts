@@ -6,7 +6,6 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { clientArchive, gzip, tar } from '../src/release.ts';
 
@@ -72,9 +71,11 @@ export function verify(dir: string, commit?: string, source?: string) {
   return { ok: true, version: manifest.version, commit: manifest.commit, files: packed.length, checked: source ? 'checksums, archive form and a rebuild from source' : 'checksums and archive form' };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2), flag = (name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args.splice(i, 2)[1]; };
+if (import.meta.main) {
+  const args = process.argv.slice(2), flag = (name: string) => { const i = args.indexOf(name); if (i < 0) return undefined; const said = args.splice(i, 2)[1]; if (!said || said.startsWith('-')) { console.error(`release refused: ${name} needs a value`); process.exit(1); } return said; };
   const commit = flag('--commit'), source = flag('--source');
+  // An option that is not understood would mean a check that is not made.
+  if (args.length > 1 || args[0]?.startsWith('-')) { console.error('release refused: use verify-release.ts [folder] [--commit <sha>] [--source <folder>]'); process.exit(1); }
   // A missing file or a manifest that is not what it should be is a refusal too, never a pass.
   try { console.log(JSON.stringify(verify(args[0] ?? 'release', commit, source))); } catch (e) {
     console.error('release refused: ' + (e instanceof Error ? e.message : String(e))); process.exit(1);

@@ -45,19 +45,23 @@ async function boxed(code: string, key: string, signal: AbortSignal) {
   } catch (e) { remove(); throw e; }
 }
 
-export async function compete(seed: string, sources: [string, string], key: string, signal: AbortSignal) {
-  const workers: Awaited<ReturnType<typeof boxed>>[] = [], games: Replay[] = [];
+/** How long one bot may take over a whole match, in milliseconds. A move may take 50, so a match of 400 moves fits, and two bots fit in a minute. */
+const PATIENCE = 22_000;
+export async function compete(seed: string, sources: [string, string], key: string, signal: AbortSignal, patience = PATIENCE) {
+  const workers: Awaited<ReturnType<typeof boxed>>[] = [], games: Replay[] = [], spent = [0, 0];
   try {
     for (const source of sources) {
       signal.throwIfAborted();
       workers.push(await boxed(source, key, signal));
     }
     for (const board of boards(seed)) {
-      const bots = workers.map(({ bot }) => {
+      const bots = workers.map(({ bot }, i) => {
         let lost = false;
         const move: Bot = async view => {
           if (lost) return null;
-          const answer = await bot(view);
+          // Each bot has its own clock for the whole match, so a slow one loses and cannot keep the round from ending.
+          if (spent[i] > patience) return null;
+          const began = performance.now(), answer = await bot(view); spent[i] += performance.now() - began;
           if (!answer || answer === '-') lost = true;
           return answer;
         };

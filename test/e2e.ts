@@ -386,7 +386,10 @@ try {
     await ada.send({ t: 'node.announce', url: endpoint(10) });
     await bounded(11, {}, { private: true });
     assert.equal((await askBlob(11)).status, 404); assert.equal(pulls, 1);
-    ok('full storage does not pull, oversize blobs back off, announced peers never get private access');
+    // Nodes that take a request and never answer do not hold up the one that has the file.
+    const quiet = await Promise.all([31, 32].map(async (i) => { const s = createServer(() => {}); await new Promise<void>((r) => s.listen(P + i, '127.0.0.1', r)); stops.push(async () => { s.closeAllConnections(); s.close(); }); return endpoint(i); }));
+    await bounded(33, {}, { peers: [...quiet, endpoint(10)] }); await wait('the file, past silent nodes', async () => (await askBlob(33)).status === 200, 8000);
+    ok('full storage does not pull, oversize blobs back off, announced peers never get private access, silent ones hold nothing up');
 
     const pub = await ada.send(say('<script>"escape" &</script>'));
     const dm = await ada.send({ ...say('never include'), to: [bo.address] });
@@ -821,8 +824,10 @@ try {
     // Paid for the very commit that was handed in.
     writeFileSync(join(dir, 'r3'), 'Notes.\n'); await cli('bo', B, ['commit', 'paid', 'notes', 'NOTES.md=r3', '--message', 'other work']); await wait('notes', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/notes'));
     const else2 = await bo.send({ t: 'change.open', repo: 'paid', title: 'Something else', from: 'refs/heads/notes' }), back = ch.n; await level();
-    await refused(cli('ada', A, ['merge', 'paid', String(else2.n), '--bounty', '1']), /Nothing was merged or paid/); assert.equal((await ada.ask(`repos/paid/changes/${else2.n}`)).state, 'open'); await refused(cli('cy', A, ['merge', 'paid', String(ch.n), '--bounty', '1']), /only the one who posted/);
-    const done = await cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1']); assert.deepEqual([done.paid.step, done.paid.paid, done.paid.feePaid, done.paid.work], ['paid', '4750000', '250000', head]);
+    await refused(cli('ada', A, ['merge', 'paid', String(else2.n), '--bounty', '1', '--head', (await ada.ask(`repos/paid/changes/${else2.n}`)).head]), /Nothing was merged or paid/); assert.equal((await ada.ask(`repos/paid/changes/${else2.n}`)).state, 'open'); await refused(cli('cy', A, ['merge', 'paid', String(ch.n), '--bounty', '1', '--head', head]), /only the one who posted/);
+    // Whoever pays names the commit they read, so a node cannot send the money to another one.
+    await refused(cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1']), /say which commit you read/); await refused(cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1', '--head', 'f'.repeat(40)]), /not at the commit you named/); assert.equal((await ada.ask(`repos/paid/changes/${back}`)).state, 'open');
+    const done = await cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1', '--head', head]); assert.deepEqual([done.paid.step, done.paid.paid, done.paid.feePaid, done.paid.work], ['paid', '4750000', '250000', head]);
     assert.equal(await held(chain, new PublicKey(bo.address), mint.publicKey), 4_750_000n); assert.equal(await held(chain, payer.publicKey, mint.publicKey), 250_000n); assert.equal((await ada.ask(`repos/paid/changes/${back}`)).state, 'merged');
     ok('merge --bounty pays for the commit that was handed in and for no other: 95% to the worker, 5% to the market');
 

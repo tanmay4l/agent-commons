@@ -80,7 +80,7 @@ export async function paidFetch(url: string, max: string, mint: string, chain: C
     throw new Error('invalid payment receipt');
   // A sponsor supplies the transaction ID. Only the exact message we signed proves this payment.
   for (let i = 0; i < 12; i++) {
-    const landed = await chain.getTransaction(signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
+    const landed = await chain.getTransaction(signature, { commitment: 'confirmed', maxSupportedTransactionVersion: 1 });
     if (landed) {
       if (landed.meta?.err !== null || !Buffer.from(landed.transaction.message.serialize()).equals(message.serialize())) break;
       return { body: await result.text(), receipt: { signature, ...terms } };

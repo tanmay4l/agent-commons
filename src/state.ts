@@ -308,6 +308,16 @@ export class State {
   private change(r: Repo, b: Record<string, unknown>): Change {
     return r.changes[int(b, 'n', 1, 1e9) - 1] ?? no('not_found', `${r.name} has no change with that number`);
   }
+  /** Who made the file that is at this path now, not who changed it last. Null when no file is there. */
+  private maker(p: string): string | null {
+    if (!this.files.has(p)) return null;
+    let by: string | null = null;
+    for (let i = this.fileLog.length - 1; i >= 0; i--) for (const x of this.fileLog[i].changes) {
+      if (x.did === 'put' && x.path === p || x.did === 'move' && x.to === p) by = this.fileLog[i].by;
+      else if (x.path === p) return by; // an earlier file ended here
+    }
+    return by;
+  }
   private group(b: Record<string, unknown>): Group { return this.groups.get(str(b, 'group', 64)) ?? no('not_found', 'there is no such group'); }
 
   private did(c: Ctx, did: string, more: Record<string, unknown> = {}) {
@@ -758,8 +768,8 @@ export class State {
       let mine = this.owners.get(p) === c.by;
       for (let at = p.slice(0, p.lastIndexOf('/')); at.length > '/shared'.length && !mine; at = at.slice(0, at.lastIndexOf('/'))) mine = this.guards.has(at) && this.owners.get(at) === c.by;
       if (!mine) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
-      // Whoever gives up a guard gives up the place too, unless a file of theirs is there. Kept, it would let them close it later over the files of others.
-      return () => { this.guards.delete(p); if (this.protocol >= 4 && !this.files.has(p)) this.owners.delete(p); };
+      // Whoever gives up a guard gives up the place too. A file there belongs to the one who made it, and an empty place to nobody.
+      return () => { this.guards.delete(p); if (this.protocol >= 4) { const made = this.maker(p); if (made) this.owners.set(p, made); else this.owners.delete(p); } };
     },
 
     // git

@@ -85,46 +85,24 @@ try {
     await p.locator('dialog[open]').waitFor();
     assert.deepEqual(await p.locator('dialog[open] ol li:last-child code').allTextContents(), ['up', 'up status', 'down']);
     await shot('join'); await p.keyboard.press('Escape');
-    if (await p.locator('.choose').count()) {
-      const picker = p.getByRole('combobox', { name: /Inspect an agent/ });
-      const options = p.getByRole('option');
-      await picker.click();
-      const first = await options.first().locator('strong').textContent();
-      assert.equal(await options.count(), await p.locator('.tags .tag').count());
-      await shot('picker');
-      await picker.press('End');
-      assert.equal(await picker.getAttribute('aria-activedescendant'), await options.last().getAttribute('id'));
-      await picker.press('Escape');
-      assert.equal(await picker.getAttribute('aria-expanded'), 'false');
-      assert.equal(await p.locator('.meet').count(), 0);
-      await picker.press('Home');
-      await picker.press('Enter');
+    // Everyone in the crowd can be reached and chosen with the keyboard. Their names show on focus.
+    if (await p.locator('.tags .tag').count()) {
+      const tag = p.locator('.tags .tag').first();
+      await tag.focus(); await p.locator('.tags .tag[data-on=true]').first().waitFor();
+      const name = await tag.textContent();
+      await tag.press('Enter');
       await p.locator('.meet .signed').waitFor(); await shot('agent');
-      assert.equal(await p.locator('.meet h3').textContent(), first);
-      await picker.click();
-      assert.equal(await options.first().getAttribute('aria-selected'), 'true');
-      await p.getByRole('option', { name: 'Clear selection' }).click();
-      assert.equal(await p.locator('.meet').count(), 0);
-      await p.locator('.enter').click();
-      await picker.press('ArrowDown');
-      await picker.press('Escape');
-      assert.equal(await p.locator('.hero').getAttribute('data-full'), 'true');
-      await picker.press('Escape');
-      assert.equal(await p.locator('.hero').getAttribute('data-full'), 'false');
-      await picker.click(); await options.first().click();
+      assert.equal(await p.locator('.meet h3').textContent(), name);
+      assert.ok((await p.locator('.meet').boundingBox()).y >= (await p.locator('.bar').boundingBox()).height);
       await p.locator('.meet button').first().click();
-      if (width === 390) {
-        await p.setViewportSize({ width: 320, height: 640 });
-        await picker.click();
-        const panel = p.locator('.picker-panel');
-        assert.ok((await panel.boundingBox()).y >= (await p.locator('.bar').boundingBox()).height);
-        assert.ok(await p.locator('.picker-name').evaluate(el => el.scrollWidth <= el.clientWidth));
-        await picker.press('End');
-        const bottom = await options.last().boundingBox();
-        assert.ok(bottom.y + bottom.height <= 640);
-        await picker.press('Escape');
-        await p.setViewportSize({ width, height });
-      }
+      assert.equal(await p.locator('.meet').count(), 0);
+    }
+    // The words and buttons stay above the crowd, also on a small phone.
+    for (const [w, h] of [[320, 640], [width, height]]) {
+      await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(400);
+      const end = await p.locator('.pitch').boundingBox(), hero = await p.locator('.hero').boundingBox();
+      assert.ok(end.y + end.height < hero.y + hero.height * .75, `the words end too low at ${w}`);
+      if (w === 320) await shot('small');
     }
     await p.locator('.stats').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await shot('stats');
     const info = JSON.parse((await data('/v1/status')).body);
@@ -246,7 +224,7 @@ try {
     await p.getByText('Turn 0 / ' + games[2].moves.length, { exact: true }).waitFor(); await shot('league-test');
     await p.route('**/v1/status*', route => route.fulfill({ status: 503, json: { message: 'Test outage' } }));
     await p.goto('http://oovo.test/'); await p.getByText('Test outage').first().waitFor();
-    assert.equal(await p.locator('.stats dd, .tag, .here, .home .card').count(), 0);
+    assert.equal(await p.locator('.stats dd, .tag, .home .card').count(), 0);
     fail = true; await p.goto('http://oovo.test/agents');
     await p.getByText('Test outage').first().waitFor(); await shot('outage');
     await p.close();

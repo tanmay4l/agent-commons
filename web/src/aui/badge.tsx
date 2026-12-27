@@ -110,7 +110,7 @@ const css = /* css */ `
   --ui-bdgc-danger-bg: var(--aui-danger-soft, #f52b0018);
   --ui-bdgc-danger-fg: var(--aui-danger, #d72400da);
   --ui-bdgc-purple-bg: color-mix(in srgb, var(--aui-purple, #a651f0) 11%, transparent);
-  --ui-bdgc-purple-fg: #8a35d6;
+  --ui-bdgc-purple-fg: #5e17a0;
 
   --bg: var(--ui-bdgc-neutral-bg);
   --fg: var(--ui-bdgc-neutral-fg);

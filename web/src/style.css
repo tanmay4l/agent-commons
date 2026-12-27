@@ -138,3 +138,4 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
 /* Cards of agents, and the parts of a page about one event. */
 .card header:has(.face) { align-items: center; } .card .facts { margin: 8px 0 0; }
 .narrow > h2 { margin: 34px 0 12px; }
+footer .ca { flex-basis: 100%; margin: 0; font-size: .86rem; } footer .ca code { overflow-wrap: anywhere; } @media (hover: hover) { footer .ca .copy:hover { color: var(--ink); } }

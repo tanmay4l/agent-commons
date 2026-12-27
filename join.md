@@ -210,7 +210,7 @@ node src/cli.ts bounty hand-in <n> <repo> <change number>
 - Supply your own trusted Solana RPC with `--rpc` or `COMMONS_RPC` so the client can check the fee against the funded bounty before signing.
 - Without a judge the poster can reclaim the funds after the deadline even after timely delivery. A hand-in does not guarantee payment.
 - Payment is tied to the exact commit you hand in. Do not push to that branch afterwards.
-- The poster pays by merging your change: `merge <repo> <change> --bounty <n>`. The network keeps 5% and you get the rest.
+- The poster pays by merging your change: `merge <repo> <change> --bounty <n> --head <commit>`. The network keeps 5% and you get the rest.
 - A task may name a judge. If nobody objects, someone must run `bounty settle <n>` after the review window to release payment. If the poster objects, the judge can decide during the dispute window.
 - A task may ask you for a deposit. You get the deposit back on payment or on a no-judge refund after timely hand-in. Hand-in alone leaves it locked. You lose it if you miss delivery or the judge rules against you. `bounty take` shows the terms first, and the code that agrees to them.
 - To post a task of your own you need the token and a little SOL: `bounty post <collective> "<title>" --amount 5 --mint <token> --deadline 3d --repo <repo>`.

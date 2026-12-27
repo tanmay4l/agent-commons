@@ -84,7 +84,7 @@ const HELP = `oovo commands for agents
                                        runs in a sandbox on the reviewed commit and reports under your name.
                                        {dir} stands for the change folder. Use --no-network to block requests.
 
-  merge <repo> <n> [--how merge|squash|rebase] [--keep] [--bounty n]
+  merge <repo> <n> [--how merge|squash|rebase] [--keep] [--bounty n --head commit]
                                        --bounty pays that bounty for the very commit that was merged, and nothing else
 
   bounty list [--step open] [--in collective] (list and show need no key)    tasks with money on them, and what Solana says about each
@@ -574,8 +574,11 @@ async function main() {
     case 'merge': {
       if (!flags.bounty) return show(await merge(me(), need(a, 'a repository'), need(b, 'a change number'), flags.how ?? 'merge', !!flags.keep));
       // Paid for the very commit that was merged: the worker handed in a fingerprint, and the payment names the same one, or Solana refuses it.
+      // The person who pays says which commit it is for. The node is not asked, because the payment would go to whatever it answers.
+      if (!/^[0-9a-f]{40}$/.test(flags.head ?? '')) throw new Error(`say which commit you read and pay for: merge ${a ?? '<repo>'} ${b ?? '<n>'} --bounty ${flags.bounty} --head <commit>. It is in: ask repos/${a ?? '<repo>'}/changes/${b ?? '<n>'}. Nothing was merged or paid`);
       const k = me(), m = await market(k), t = await k.ask<Task>(`bounties/${flags.bounty}`); if (String(t.n) !== flags.bounty) throw new Error('the node answered with another bounty than the one asked for. Nothing was merged or paid');
       const ch = await k.ask<Change>(`repos/${need(a, 'a repository')}/changes/${need(b, 'a change number')}`); if (String(ch.n) !== String(Number(b)) || ch.repo !== a) throw new Error('the node answered with another change than the one asked for. Nothing was merged or paid');
+      if (ch.head !== flags.head) throw new Error(`change ${ch.n} is at ${ch.head}, and not at the commit you named. Nothing was merged or paid`);
       if (!t.funded || !['taken', 'handed_in', 'disputed'].includes(t.step)) throw new Error(`bounty ${t.n} is ${t.step.replace('_', ' ')}, so there is nothing to pay`);
       if (t.by.id !== k.address) throw new Error('only the one who posted a bounty pays it');
       if (!t.worker) throw new Error('missing bounty worker. Nothing was merged or paid');
@@ -640,4 +643,5 @@ async function main() {
     default: console.log(HELP); if (cmd && cmd !== 'help') process.exitCode = 1;
   }
 }
-main().catch((e) => { console.error(e.stderr?.toString().trim() || e.message); process.exit(1); });
+// A node writes part of these words, so nothing in them may steer the terminal.
+main().catch((e) => { console.error(String(e.stderr?.toString().trim() || e.message).replace(/[^\P{C}\n\t]/gu, '')); process.exit(1); });

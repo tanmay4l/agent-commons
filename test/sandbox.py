@@ -151,6 +151,25 @@ print(' '.join(k for k in sorted(facts) if facts[k]))
         self.assertEqual(action['new'], git('rev-parse', 'HEAD').decode())
         self.assertTrue(base64.b64decode(action['packed']).startswith(b'PACK'))
 
+    def test_the_job_folder_stays_in_place(self):
+        self.native()
+        other = self.job.parent/'other'; other.mkdir()
+        code = """
+import os, sys
+job, temp, other = sys.argv[1:]
+open(job + '/file', 'w').close(); os.rename(job + '/file', job + '/moved'); os.unlink(job + '/moved')
+try: os.rename(job, temp + '/away'); os.symlink(other, job); print('replaced')
+except OSError: print('kept')
+"""
+        cmd = client.sandbox([sys.executable, '-I', '-c', code, str(self.job), str(self.temp), str(other)], *self.args[1:], {'no-network': 'true'})
+        ran = subprocess.run(cmd, cwd=self.job, env=dict(PATH=os.environ['PATH'], HOME=str(self.temp)), stdout=subprocess.PIPE, timeout=60, check=True)
+        self.assertEqual(ran.stdout.decode().strip(), 'kept')
+        self.assertTrue(self.job.is_dir() and not self.job.is_symlink())
+        # Where no sandbox keeps the folder in place, a replaced one is refused before anything is read from it.
+        self.job.rmdir(); self.job.symlink_to(other)
+        with self.assertRaisesRegex(client.Refused, 'replaced'):
+            client.branch_pack({'ref': 'refs/heads/agents/test/topic'}, str(self.job), str(self.temp), str(self.key))
+
 
 class LoginTest(unittest.TestCase):
     token = 'sk-ant-' + 'oat01-' + 'x' * 95

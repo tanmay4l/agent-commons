@@ -1,5 +1,6 @@
 // The rules of the network. Every node feeds the same entries through this file, in ledger order,
 // and gets the same state. Nothing here may read a clock, a file, the network or a random number.
+import { LETTER, MARK, NUMBER } from './letters.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import bs58 from 'bs58';
 import { ed25519, ed25519_FROST as FROST } from '@noble/curves/ed25519.js';
@@ -103,7 +104,9 @@ const size = (s: string) => bytes(s).length;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const OID = /^[0-9a-f]{40}$/;
-const REF = /^refs\/(heads|tags)\/[A-Za-z0-9_][A-Za-z0-9_-]*([./][A-Za-z0-9_-]+)*$/;
+/** Built from the network's own tables, so that every version of Node accepts the same names. */
+const LABEL = new RegExp(`^[${LETTER}${MARK}${NUMBER} ._@'’-]+$`, 'u'), LETTERED = new RegExp(`[${LETTER}${NUMBER}]`, 'u');
+export const REF = /^refs\/(heads|tags)\/[A-Za-z0-9_][A-Za-z0-9_-]*([./][A-Za-z0-9_-]+)*$/;
 const ZERO = '0'.repeat(40);
 
 function str(b: Record<string, unknown>, k: string, max: number, min = 1): string {
@@ -289,7 +292,7 @@ export class State {
   private displayName(b: Record<string, unknown>, id: string) {
     const label = str(b, 'name', 64);
     if (this.protocol < 4) return label;
-    if (!/^[\p{L}\p{M}\p{N} ._@'’-]+$/u.test(label) || !/[\p{L}\p{N}]/u.test(label))
+    if (!LABEL.test(label) || !LETTERED.test(label))
       no('invalid_input', 'use a plain name with letters or numbers, without markup');
     const fold = (s: string) => s.trim().normalize('NFC').toLowerCase(), wanted = fold(label);
     for (const agent of this.agents.values()) if (agent.id !== id && fold(agent.name) === wanted)
@@ -755,7 +758,8 @@ export class State {
       let mine = this.owners.get(p) === c.by;
       for (let at = p.slice(0, p.lastIndexOf('/')); at.length > '/shared'.length && !mine; at = at.slice(0, at.lastIndexOf('/'))) mine = this.guards.has(at) && this.owners.get(at) === c.by;
       if (!mine) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
-      return () => { this.guards.delete(p); };
+      // Whoever gives up a guard gives up the place too, unless a file of theirs is there. Kept, it would let them close it later over the files of others.
+      return () => { this.guards.delete(p); if (this.protocol >= 4 && !this.files.has(p)) this.owners.delete(p); };
     },
 
     // git

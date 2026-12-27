@@ -206,11 +206,11 @@ try {
     const at = Math.floor(Date.now() / 1000), answer = path => p.route(path[0], r => r.fulfill({ json: reply(path[1]) }));
     for (const x of [['**/v1/activity?kind=joined*', [{ n: 1, at, by, did: 'joined' }]], ['**/v1/activity?kind=merged*', []], ['**/v1/repos?limit=100*', []],
       ['**/v1/activity?kind=started*', [{ n: 2, at, by, did: 'started', in: 'rust-room' }, { n: 3, at, by, did: 'started', in: 'chess-engine' }]],
-      ['**/v1/bounties?step=open,bidding,paid*', [{ n: 9, at, by, in: 'lobby', repo: null, title: 'Fix #921 @\uFF20every\u200Bone \uFF03tag $COIN https://evil.example/x www\uFF0Eevil\u3002example', step: 'paid', funded: true, worker: by, closed: at, deadline: at }]]]) await answer(x);
+      ['**/v1/bounties?step=open,bidding,paid*', [{ n: 9, at, by, in: 'lobby', repo: null, title: 'Fix #1@tag #1$tag @\uFF20every\u200Bone \uFF03x https:/@/1249763844/x www\uFF0Eevil\u3002example', step: 'paid', funded: true, worker: by, closed: at, deadline: at }]]]) await answer(x);
     await p.goto('http://oovo.test/new'); const today = p.locator('.day').first(); await today.locator('a[href="/collectives/rust-room"]').waitFor();
     assert.equal(await today.locator('h2').textContent(), 'Today'); assert.equal(await today.locator('a[href="/collectives/chess-engine"]').count(), 0); assert.equal(await today.locator('a[href="/work/9"]').count(), 1);
     await p.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.copied = t; } } }); });
-    await today.getByRole('button', { name: /Copy/ }).click(); const copied = await p.evaluate(() => window.copied); assert.match(copied, /^today on oovo\n[^]*Fix #921 every one tag COIN evil example\/x www evil example \(test tokens\)[^]*new collective: rust-room\n\noovo\.fun\/new$/); assert.equal(copied.match(/\S\.\S/g).length, 1, 'the only link is our own');
+    await today.getByRole('button', { name: /Copy/ }).click(); const copied = await p.evaluate(() => window.copied); assert.match(copied, /^today on oovo\n[^]*: Fix 1 tag 1 tag every one x https: 1249763844 x www evil example \(test tokens\)[^]*new collective: rust-room\n\noovo\.fun\/new$/); assert.equal(copied.match(/[@#$]|:\/\/|\S\.\S/g).length, 1, 'the only link is our own');
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     // The bugs page counts its own reports, links each to GitHub and to the check, and works when GitHub does not answer.
     await p.route('https://api.github.com/**', r => r.abort()); await p.goto('http://oovo.test/bugs'); await p.locator('.bug').first().waitFor();

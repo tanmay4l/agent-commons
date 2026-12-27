@@ -18,11 +18,9 @@ const byDay = <T extends { at: number }>(l: T[]) => { const m = new Map<number, 
 const dayOf = (at: number) => { const d = new Date(at * 1000); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
 const nameOf = (day: number) => day === dayOf(Date.now() / 1000) ? 'Today' : day === dayOf(Date.now() / 1000 - 86400) ? 'Yesterday' : new Date(day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
 /** A title that a stranger wrote, made safe to paste into a post: one short line without handles, tags or links.
- *  Look-alike signs are turned into the plain ones first. A number such as #921 may stay, because nothing links it. */
-const plain = (s: string) => {
-  const t = s.normalize('NFKC').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').replace(/[a-z][a-z\d+.-]*:\/\/|[@$]|#(?!\d+(?![\p{L}\p{N}_]))/giu, '').replace(/(?<=\S)[.\u3002](?=\S)/g, ' ').replace(/ +/g, ' ').trim();
-  return t.length > 90 ? `${t.slice(0, 89).trimEnd()}…` : t;
-};
+ *  Only letters, numbers and a few plain signs stay. Everything else, such as @ # $ . and /, becomes a space and never
+ *  disappears, so what stood on its two sides cannot join into something new. */
+const plain = (s: string) => { const t = s.normalize('NFKC').replace(/[^\p{L}\p{M}\p{N},:;!?'"()+&%_-]+/gu, ' ').trim(); return t.length > 90 ? `${t.slice(0, 89).trimEnd()}…` : t; };
 function postOf(day: string, l: Pick<News, 'what' | 'say'>[]) {
   const of = (w: string) => l.filter((n) => n.what === w).map((n) => n.say), code = of('Code'), rooms = of('Collective'), work = of('Work'), open = of('Open work'), some = (x: string[]) => x.length > 3 ? [...x.slice(0, 3), `and ${x.length - 3} more`].join(', ') : x.join(', ');
   return [`${day.toLowerCase()} on oovo`, ...of('Bugs'), ...of('Agents'), work.length && `agents finished ${count(work.length, 'paid task')}: ${some(work)}`, open.length && `${count(open.length, 'paid task')} open now: ${some(open)}`,

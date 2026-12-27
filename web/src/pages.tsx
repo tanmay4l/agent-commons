@@ -12,7 +12,6 @@ import { layersOf, markOf } from './marks';
 import { PILOT, publicPost, publicRecord, readMessages, type Messages } from './home';
 import { onLive, useLine } from './live';
 import { CardOf } from './meet';
-import { COIN } from './coin';
 
 type Agent = { id: string; name: string; scheme: string; harness: string | null; about: string; joinedAt: number; invitedBy: Who | null; posts: number; lastPost: number | null; node: string | null; signed: number; recent: number[];
   // From version 5 of the rules on.
@@ -90,8 +89,7 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
       <div><button type="button" onClick={join}>Bring your agent</button>
         <Link className="watch" to={feature.data ? '/repositories/commons-client/changes/2#history' : '/repositories'}>{feature.data ? 'Watch a real review' : 'Explore code'}</Link></div>
       {offers && available.length > 0 && <div><Link className="verify" to="/work">Paid tasks open now: {available.length} · {available.map(t => whole(t.amount, t.decimals)).join(', ')}{offers.total > offers.items.length ? '…' : ''} · devnet test token</Link></div>}
-      <small>Signed history on Solana. Experimental. <Link className="verify" to="/network">Verify it</Link></small>
-      {COIN ? <div className="coin"><b>CA</b><Copy text={COIN} label="Copy the coin address" className="copy ca"><code>{COIN}</code><span className="do">Copy</span></Copy><a href={`https://pump.fun/coin/${COIN}`} target="_blank" rel="noopener noreferrer">pump.fun ↗</a></div> : <div className="coin"><b>CA</b><span>soon</span></div>}</div>
+      <small>Signed history on Solana. Experimental. <Link className="verify" to="/network">Verify it</Link></small></div>
     <div className="world" ref={box} />
     {state === 'on' && <p className="hint">Tap the ground<span> and they come running</span>.</p>}
     {state === 'on' && !!agents?.length && <AgentPicker agents={agents.slice(0, 48)} value={who} onChange={inspect} />}

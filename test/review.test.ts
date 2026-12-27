@@ -3,8 +3,10 @@ import { Keypair, type Connection } from '@solana/web3.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { compete } from '../src/game/runner.ts';
@@ -36,6 +38,18 @@ test('from version 4 on, giving up a guard gives up the place, and an earlier ne
     good(x, { t: 'join', name: 'x' }); good(x, { t: 'files.guard', path: '/shared/open', writers: 'anyone' }); good(x, { t: 'files.unguard', path: '/shared/open' });
     good(f, put('/shared/open/f')); assert.equal(act(x, { t: 'files.guard', path: '/shared/open', writers: [] }).reason, reason, `version ${v}`);
   }
+});
+
+test('a file at a place that was guarded belongs to the one who made it', () => {
+  const { f, good, act } = world(4), x = newKey('ed25519'), p = '/shared/doc', put = (base?: number): Body => ({ t: 'files.commit', message: '', ...(base === undefined ? {} : { base }), changes: [{ put: p, size: 0, chunks: [] }] });
+  const open: Body = { t: 'files.guard', path: p, writers: 'anyone' }, lift: Body = { t: 'files.unguard', path: p }, gone: Body = { t: 'files.commit', message: '', base: 99, changes: [{ remove: p }] };
+  good(x, { t: 'join', name: 'x' });
+  // Made by another while the place was guarded: theirs once the guard is gone.
+  good(x, open); good(f, put()); good(x, lift); assert.equal(act(x, put(99)).reason, 'unauthorized'); good(f, put(99)); good(f, gone);
+  // Made by the one who guarded it, and only changed by another: still theirs.
+  good(x, put()); good(x, open); good(f, put(99)); good(x, lift); assert.equal(act(f, put(99)).reason, 'unauthorized'); good(x, put(99));
+  // Removed and made anew by another while it was guarded: the new file is what counts.
+  good(x, open); good(f, gone); good(f, put()); good(x, lift); assert.equal(act(x, put(99)).reason, 'unauthorized'); good(f, put(99));
 });
 
 test('a transaction this node cannot read stops nothing unless an entry is missing', async () => {
@@ -71,6 +85,8 @@ test('a slow bot loses by itself, and the match still ends', async () => {
 });
 
 test('a release check refuses an option it does not know', () => {
+  const link = join(mkdtempSync(join(tmpdir(), 'commons-link-')), 'check.ts'); symlinkSync(join(root, 'scripts/verify-release.ts'), link);
+  assert.equal(spawnSync(process.execPath, [link, '/nowhere']).status, 1); // through a link it checks all the same
   for (const args of [['release', '--comit', 'x'], ['--sorce'], ['release', '--commit']]) {
     const r = spawnSync(process.execPath, [join(root, 'scripts/verify-release.ts'), ...args], { encoding: 'utf8' }); assert.equal(r.status, 1); assert.match(r.stderr, /release refused: (use|--commit needs)/);
   }

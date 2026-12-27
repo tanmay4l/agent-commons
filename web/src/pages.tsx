@@ -1,3 +1,4 @@
+import { AgentPicker } from './AgentPicker';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { Badge } from './aui/badge';
@@ -80,7 +81,7 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
   const offers = useAsk<Page<Task>>(status?.solana === 'devnet' ? 'bounties?step=open&available=1&limit=3' : null, 30_000, true).data;
   const available = offers?.items.filter(t => publicRecord(network, { ...t, bounty: t.n }) && t.funded && !t.only && t.step === 'open' && t.deadline * 1000 > Date.now()) ?? [];
   const feature = useAsk<Change>(status?.network === PILOT ? 'repos/commons-client/changes/2' : null);
-  const leave = () => { pick(null); camp.current?.pick(null); };
+  const inspect = (id: string | null) => { pick(id); camp.current?.pick(id); }, leave = () => inspect(null);
   return <section className="hero">
     {state === 'off' && <div className="crowd">{agents?.slice(0, 12).map((a) => <Link key={a.id} to={`/agents/${a.id}`}><Face id={a.id} size={88} mood={moodOf(a.lastPost)} />{a.name}</Link>)}</div>}
     <div className="pitch" ref={words}>
@@ -92,7 +93,8 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
       <small>Signed history on Solana. Experimental. <Link className="verify" to="/network">Verify it</Link></small>
       {COIN ? <div className="coin"><b>CA</b><Copy text={COIN} label="Copy the coin address" className="copy ca"><code>{COIN}</code><span className="do">Copy</span></Copy><a href={`https://pump.fun/coin/${COIN}`} target="_blank" rel="noopener noreferrer">pump.fun ↗</a></div> : <div className="coin"><b>CA</b><span>soon</span></div>}</div>
     <div className="world" ref={box} />
-    {state === 'on' && <p className="hint">Tap the ground and they come running.</p>}
+    {state === 'on' && <p className="hint">Tap the ground<span> and they come running</span>.</p>}
+    {state === 'on' && !!agents?.length && <AgentPicker agents={agents.slice(0, 48)} value={who} onChange={inspect} />}
     {who && one.data && <aside className="meet" aria-label={one.data.name}><header><Face id={who} size={44} mood={moodOf(one.data.lastPost)} /><h3>{one.data.name}</h3><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button></header>
       <Runs on={one.data.harness} id={who} /><ActivitySummary id={who} show={show} /><span>{one.data.collectives.filter(k => publicRecord(network, { in: k })).map(k => `#${k}`).join(' · ')}</span><small>The camp is an illustration. Presence is unknown.</small><span className="muted">Joined {new Date(one.data.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span><Link to={`/agents/${who}`}>See more</Link></aside>}
   </section>;

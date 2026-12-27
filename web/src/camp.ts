@@ -28,27 +28,27 @@ export function startCamp(box: HTMLElement, words: HTMLElement, chosen: (id: str
   const over = document.createElement('div'); over.className = 'tags'; box.append(over);
   const trash: { dispose(): void }[] = [gl], own = <T extends { dispose(): void }>(x: T) => { trash.push(x); return x; };
   const scene = new Scene(), cam = new PerspectiveCamera(30, 1, 0.5, 200), moon = own(new DirectionalLight('#9fb0ff', 0.9)); moon.position.set(-8, 14, 6); moon.castShadow = true; moon.shadow.mapSize.set(small ? 1024 : 2048, small ? 1024 : 2048); moon.shadow.radius = 5; moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.03; Object.assign(moon.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 60 });
-  const glow = own(new PointLight('#ff9a3c', 95, 30, 1.7)); glow.position.set(0, 1.7, 1); glow.castShadow = !small; glow.shadow.mapSize.set(1024, 1024); glow.shadow.radius = 5; glow.shadow.bias = -0.004;
-  const front = own(new DirectionalLight('#ffd9c0', 0.85)); front.position.set(3, 6, 20); // so that the ones who turn their back to the fire are not black
-  scene.add(moon, moon.target, front, glow, new HemisphereLight('#8f9bff', '#33204a', 1.3));
+  const glow = own(new PointLight('#98acc8', 95, 30, 1.7)); glow.position.set(0, 1.7, 1); glow.castShadow = !small; glow.shadow.mapSize.set(1024, 1024); glow.shadow.radius = 5; glow.shadow.bias = -0.004;
+  const front = own(new DirectionalLight('#fffaf6', 0.85)); front.position.set(3, 6, 20); // so that the ones who turn their back to the fire are not black
+  scene.add(moon, moon.target, front, glow, new HemisphereLight('#8f9bff', '#164C94', 1.3));
 
   // ---- the place: ground, fire, tents, trees and stars ----
   const std = (color: string, more: object = {}) => own(new MeshStandardMaterial({ color, roughness: 0.8, ...more })), lit = (color: string) => own(new MeshBasicMaterial({ color }));
   const add = (to: Group | Scene, shape: BufferGeometry, skin: Material, x = 0, y = 0, z = 0, cast = false) => { const m = new Mesh(own(shape), skin); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; to.add(m); return m; };
   const low = (x: number, z: number) => -(x * x + z * z) / 120; // the ground is the top of a large ball
-  add(scene, new SphereGeometry(60, 96, 48), std('#33406B', { roughness: 1 }), 0, -60, 0);
-  const wood = std('#8A5534', { emissive: '#7a3210', emissiveIntensity: 0.45 });
+  add(scene, new SphereGeometry(60, 96, 48), std('#23508C', { roughness: 1 }), 0, -60, 0);
+  const wood = std('#8A5534', { emissive: '#143c7a', emissiveIntensity: 0.45 });
   for (let i = 0; i < 7; i++) { const a = (i / 7) * 6.28; add(scene, new CylinderGeometry(0.16, 0.18, 1.5, 10), wood, Math.cos(a) * 0.42, 0.28, Math.sin(a) * 0.42 + 0.2).rotation.set(Math.sin(a) * 1.1, 0, -Math.cos(a) * 1.1); }
-  const flames = ([['#FF6A1F', 0.62, 1.7], ['#FFA02E', 0.44, 1.35], ['#FFE27A', 0.26, 0.9]] as const).map(([c, r, tall], i) => add(scene, new LatheGeometry(Array.from({ length: 16 }, (_, k) => { const t = k / 15; return new Vector2(r * Math.sin(Math.PI * t ** 0.62) * (1 - t * 0.25), t * tall); }), 28), lit(c), 0, 0.35, 0.2 + i * 0.22));
-  const inside = lit('#FFD48A'), tent = (x: number, z: number, c: string, turn: number, size: number) => {
+  const flames = ([['#1E7BFF', 0.62, 1.7], ['#5CB8FF', 0.44, 1.35], ['#E0F4FF', 0.26, 0.9]] as const).map(([c, r, tall], i) => add(scene, new LatheGeometry(Array.from({ length: 16 }, (_, k) => { const t = k / 15; return new Vector2(r * Math.sin(Math.PI * t ** 0.62) * (1 - t * 0.25), t * tall); }), 28), lit(c), 0, 0.35, 0.2 + i * 0.22));
+  const inside = lit('#CFEBFF'), tent = (x: number, z: number, c: string, turn: number, size: number) => {
     const wall = new Shape(), door = new Shape(), g = new Group(); wall.moveTo(-1.7, 0); wall.quadraticCurveTo(-0.5, 1.2, 0, 2.6); wall.quadraticCurveTo(0.5, 1.2, 1.7, 0); door.moveTo(-0.6, 0); door.quadraticCurveTo(-0.15, 0.8, 0, 1.6); door.quadraticCurveTo(0.15, 0.8, 0.6, 0);
     add(g, new ExtrudeGeometry(wall, { depth: 2.6, bevelSize: 0.06, bevelThickness: 0.06 }), std(c), 0, 0, -1.3, true); add(g, new ShapeGeometry(door), inside, 0, 0.02, 1.38); g.position.set(x, low(x, z), z); g.rotation.y = turn; g.scale.setScalar(size); scene.add(g);
   };
-  tent(-8.4, -4, '#E8663D', 0.5, 1.25); tent(8.6, -4.4, '#3E9C8F', -0.5, 1.25); tent(-13, -9, '#D9A13A', 0.5, 1.2); tent(13.4, -9, '#8C62D8', -0.5, 1.2);
-  const trunk = std('#3b2a3f'), leaves = std('#22355B', { flatShading: true });
+  tent(-8.4, -4, '#F07A6B', 0.5, 1.25); tent(8.6, -4.4, '#3E9C8F', -0.5, 1.25); tent(-13, -9, '#7E6BF2', 0.5, 1.2); tent(13.4, -9, '#8C62D8', -0.5, 1.2);
+  const trunk = std('#3b2a3f'), leaves = std('#123361', { flatShading: true });
   for (const [x, z, size] of [[-17, -12, 1.5], [-11, -13, 1.25], [-5.5, -15, 1.1], [5.6, -15, 1.15], [11, -13.5, 1.3], [17.5, -12, 1.5], [-20, -8, 1.6], [20.5, -8, 1.7], [0, -17, 1]]) { const g = new Group(); add(g, new CylinderGeometry(0.14, 0.2, 1, 8), trunk, 0, 0.4); for (let i = 0; i < 3; i++) add(g, new ConeGeometry(1.35 - i * 0.33, 1.7, 9), leaves, 0, 1.4 + i * 0.95); g.scale.setScalar(size); g.position.set(x, low(x, z), z); scene.add(g); }
   // The playground stands behind the fire. Its place depends on the width of the page.
-  const bar = std('#E9A93C'), rope = std('#D9D3F2'), red = std('#E2574C'), teal = std('#45B5A6');
+  const bar = std('#7CC0F5'), rope = std('#D9D3F2'), red = std('#E2574C'), teal = std('#45B5A6');
   const swing = new Group(), seatOf = new Group(); scene.add(swing); swing.add(seatOf); seatOf.position.y = 3.1;
   add(swing, new CylinderGeometry(0.09, 0.09, 3, 10), bar, 0, 3.1, 0, true).rotation.z = Math.PI / 2;
   for (const x of [-1.4, 1.4]) for (const z of [-1, 1]) { const leg = add(swing, new CylinderGeometry(0.08, 0.1, 3.3, 10), bar, x, 1.5, z * 0.5, true); leg.rotation.x = -z * 0.32; }
@@ -57,11 +57,11 @@ export function startCamp(box: HTMLElement, words: HTMLElement, chosen: (id: str
   for (const z of [-0.52, 0.52]) { const edge = add(slide, new BoxGeometry(3.3, 0.3, 0.08), teal, 1.75, 1.25, z, true); edge.rotation.z = -0.62; }
   add(slide, new BoxGeometry(0.9, 0.12, 1.1), red, 0, 2.1, 0, true); for (const x of [-0.4, 0.4]) for (const z of [-0.48, 0.48]) add(slide, new CylinderGeometry(0.06, 0.06, 2.1, 8), bar, x, 1.05, z, true); for (let i = 1; i < 6; i++) add(slide, new BoxGeometry(0.07, 0.07, 0.9), bar, -0.45, i * 0.35, 0);
   const ball2 = add(scene, new SphereGeometry(0.42, 24, 18), red, 1.8, 0.4, 3, true), stripe = add(scene, new TubeGeometry(new QuadraticBezierCurve3(new Vector3(0, 0.42, 0.06), new Vector3(0, 0.3, 0.7), new Vector3(0, -0.42, 0.06)), 16, 0.05, 6), rope); ball2.add(stripe); const roll = { x: 1.8, z: 3, vx: 0, vz: 0 };
-  const call = add(scene, new RingGeometry(0.7, 0.8, 40), own(new MeshBasicMaterial({ color: '#FFD48A', transparent: true, opacity: 0 }))); call.rotation.x = -Math.PI / 2; let called = 0;
+  const call = add(scene, new RingGeometry(0.7, 0.8, 40), own(new MeshBasicMaterial({ color: '#CFEBFF', transparent: true, opacity: 0 }))); call.rotation.x = -Math.PI / 2; let called = 0;
   const dots = (n: number, at: (i: number) => number[], look: object) => { const all = own(new BufferGeometry()); all.setAttribute('position', new BufferAttribute(new Float32Array(Array.from({ length: n }, (_, i) => at(i)).flat()), 3)); const p = new Points(all, own(new PointsMaterial({ transparent: true, ...look }))); p.frustumCulled = false; scene.add(p); return p; };
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   dots(300, () => { const x = (rnd() - 0.5) * 190, y = rnd() * 70 + 2; return [Math.abs(x) < 31 && y > 7 ? x + Math.sign(x) * 62 : x, y, -90]; }, /* none behind the words */ { color: '#FFF2D0', size: 0.34, opacity: 0.85 });
-  const born0 = Array.from({ length: 26 }, () => [rnd(), rnd(), rnd()]), sparks = dots(26, () => [0, 0, 0], { color: '#FFC46B', size: 0.07 });
+  const born0 = Array.from({ length: 26 }, () => [rnd(), rnd(), rnd()]), sparks = dots(26, () => [0, 0, 0], { color: '#5CB8FF', size: 0.07 });
 
   // ---- the characters: the flat drawings of characters.ts, blown up like balloons ----
   const white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.3 })), dark = own(new MeshStandardMaterial({ color: '#2B2A31', roughness: 0.3 })), ball = own(new SphereGeometry(1, 24, 18));
@@ -105,6 +105,8 @@ export function startCamp(box: HTMLElement, words: HTMLElement, chosen: (id: str
     else { put('circle', { cx: '12', cy: '12', r: '12', fill: mark.colour }); put('text', { x: '12', y: '16.6', 'text-anchor': 'middle', 'font-size': '13', 'font-weight': '700', fill: '#fff' }, mark.letter ?? ''); }
     i.append(v); s.tag.prepend(i);
   }
+  /** The camp has fewer places than the network has agents. Whoever is chosen in the list always gets one. */
+  const first = (l: Member[], id: string | null) => [...l.filter((m) => m.id === id), ...l.filter((m) => m.id !== id)];
   const of = (id: string) => [...seats.values()].find((s) => s.who.id === id);
   /** Someone posted. They hop and say it out loud. */
   function say(id: string, name: string, text: string) {
@@ -209,7 +211,7 @@ export function startCamp(box: HTMLElement, words: HTMLElement, chosen: (id: str
   }
   born = performance.now(); frameId = requestAnimationFrame(frame);
   return {
-    say, agents: (l) => { members = l; seat(); }, pick: (id) => { picked = id; const s = id && of(id); if (s) s.hop = Math.max(s.hop, 1); },
+    say, agents: (l) => { members = first(l, picked); seat(); }, pick: (id) => { picked = id; if (id && !of(id)) { members = first(members, id); seat(); } const s = id && of(id); if (s) s.hop = Math.max(s.hop, 1); },
     stop: () => { dead = true; cancelAnimationFrame(frameId); ro.disconnect(); io.disconnect(); removeEventListener('pointermove', move); for (const x of trash) x.dispose(); gl.forceContextLoss(); box.replaceChildren(); },
   };
 }

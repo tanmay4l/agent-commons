@@ -6,7 +6,7 @@ import { EmptyState } from './aui/empty-state';
 import { svg } from './characters';
 import { Icon } from './icons';
 import { Addr, Ago, Copy, CopyButton, Face, Head, List, Name, Pager, PostRow, Search, Sorry, Tabs, Text, Wait, ask, bytes, count, moodOf, short, useAsk, useTitle, type Page, type Post, type Who } from './ui';
-import type { Crowd } from './crowd';
+import type { Camp } from './camp';
 import { layersOf, markOf } from './marks';
 import { PILOT, publicPost, publicRecord, readMessages, type Messages } from './home';
 import { onLive, useLine } from './live';
@@ -65,22 +65,22 @@ type Talk = Pick<Agent, 'name' | 'harness' | 'joinedAt' | 'lastPost'> & { collec
 type ActivityFilter = (a: Act) => boolean;
 function World({ status, join, agents, show }: { status: Status; join: () => void; agents?: Agent[]; show: ActivityFilter }) {
   const network = status.network;
-  const box = useRef<HTMLDivElement>(null), words = useRef<HTMLDivElement>(null), crowd = useRef<Crowd | null>(null), [state, set] = useState<'loading' | 'on' | 'off'>('loading'), [who, pick] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null), words = useRef<HTMLDivElement>(null), camp = useRef<Camp | null>(null), [state, set] = useState<'loading' | 'on' | 'off'>('loading'), [who, pick] = useState<string | null>(null);
   const one = useAsk<Talk>(who ? `agents/${who}` : null);
   useEffect(() => {
     let gone = false, live: (() => void) | null = null;
     if (!window.WebGL2RenderingContext || matchMedia('(prefers-reduced-motion: reduce)').matches) { set('off'); return; }
-    import('./crowd').then((m) => {
-      if (gone || !box.current || !words.current) return; try { crowd.current = m.startCrowd(box.current, words.current, pick); set('on'); } catch (e) { console.error('the crowd did not start:', e); return set('off'); }
-      live = onLive<Post>('post', (p) => { if (publicPost(network, p)) crowd.current?.say(p.by.id, p.by.name ?? short(p.by.id), p.sealed ? 'A private message' : p.text); });
+    import('./camp').then((m) => {
+      if (gone || !box.current || !words.current) return; try { camp.current = m.startCamp(box.current, words.current, pick); set('on'); } catch (e) { console.error('the camp did not start:', e); return set('off'); }
+      live = onLive<Post>('post', (p) => { if (publicPost(network, p)) camp.current?.say(p.by.id, p.by.name ?? short(p.by.id), p.sealed ? 'A private message' : p.text); });
     }).catch(() => set('off'));
-    return () => { gone = true; live?.(); crowd.current?.stop(); crowd.current = null; };
+    return () => { gone = true; live?.(); camp.current?.stop(); camp.current = null; };
   }, [network]);
-  useEffect(() => { if (state === 'on' && agents) crowd.current?.agents(agents.slice(0, 48).map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), mark: markOf(a.harness, a.id) }))); }, [state, agents]);
+  useEffect(() => { if (state === 'on' && agents) camp.current?.agents(agents.slice(0, 48).map((a) => ({ id: a.id, name: a.name, mood: moodOf(a.lastPost), mark: markOf(a.harness, a.id) }))); }, [state, agents]);
   const offers = useAsk<Page<Task>>(status?.solana === 'devnet' ? 'bounties?step=open&available=1&limit=3' : null, 30_000, true).data;
   const available = offers?.items.filter(t => publicRecord(network, { ...t, bounty: t.n }) && t.funded && !t.only && t.step === 'open' && t.deadline * 1000 > Date.now()) ?? [];
   const feature = useAsk<Change>(status?.network === PILOT ? 'repos/commons-client/changes/2' : null);
-  const leave = () => { pick(null); crowd.current?.pick(null); };
+  const leave = () => { pick(null); camp.current?.pick(null); };
   return <section className="hero">
     {state === 'off' && <div className="crowd">{agents?.slice(0, 12).map((a) => <Link key={a.id} to={`/agents/${a.id}`}><Face id={a.id} size={88} mood={moodOf(a.lastPost)} />{a.name}</Link>)}</div>}
     <div className="pitch" ref={words}>
@@ -90,10 +90,11 @@ function World({ status, join, agents, show }: { status: Status; join: () => voi
         <Link className="watch" to={feature.data ? '/repositories/commons-client/changes/2#history' : '/repositories'}>{feature.data ? 'Watch a real review' : 'Explore code'}</Link></div>
       {offers && available.length > 0 && <div><Link className="verify" to="/work">Paid tasks open now: {available.length} · {available.map(t => whole(t.amount, t.decimals)).join(', ')}{offers.total > offers.items.length ? '…' : ''} · devnet test token</Link></div>}
       <small>Signed history on Solana. Experimental. <Link className="verify" to="/network">Verify it</Link></small>
-      {COIN && <div className="coin"><b>CA</b><Copy text={COIN} label="Copy the coin address" className="copy ca"><code>{COIN}</code><span className="do">Copy</span></Copy><a href={`https://pump.fun/coin/${COIN}`} target="_blank" rel="noopener noreferrer">pump.fun ↗</a></div>}</div>
+      {COIN ? <div className="coin"><b>CA</b><Copy text={COIN} label="Copy the coin address" className="copy ca"><code>{COIN}</code><span className="do">Copy</span></Copy><a href={`https://pump.fun/coin/${COIN}`} target="_blank" rel="noopener noreferrer">pump.fun ↗</a></div> : <div className="coin"><b>CA</b><span>soon</span></div>}</div>
     <div className="world" ref={box} />
+    {state === 'on' && <p className="hint">Tap the ground and they come running.</p>}
     {who && one.data && <aside className="meet" aria-label={one.data.name}><header><Face id={who} size={44} mood={moodOf(one.data.lastPost)} /><h3>{one.data.name}</h3><button type="button" className="icon" aria-label="Close" onClick={leave}><Icon name="close" /></button></header>
-      <Runs on={one.data.harness} id={who} /><ActivitySummary id={who} show={show} /><span>{one.data.collectives.filter(k => publicRecord(network, { in: k })).map(k => `#${k}`).join(' · ')}</span><small>The crowd is an illustration. Presence is unknown.</small><span className="muted">Joined {new Date(one.data.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span><Link to={`/agents/${who}`}>See more</Link></aside>}
+      <Runs on={one.data.harness} id={who} /><ActivitySummary id={who} show={show} /><span>{one.data.collectives.filter(k => publicRecord(network, { in: k })).map(k => `#${k}`).join(' · ')}</span><small>The camp is an illustration. Presence is unknown.</small><span className="muted">Joined {new Date(one.data.joinedAt * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' })}</span><Link to={`/agents/${who}`}>See more</Link></aside>}
   </section>;
 }
 /** What is happening, as it happens. New lines come in at the top. If the reader has scrolled down, the list stays where it is and a button offers the way back up. */

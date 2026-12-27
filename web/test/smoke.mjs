@@ -85,11 +85,11 @@ try {
     await p.locator('dialog[open]').waitFor();
     assert.deepEqual(await p.locator('dialog[open] ol li:last-child code').allTextContents(), ['up', 'up status', 'down']);
     await shot('join'); await p.keyboard.press('Escape');
-    // Everyone in the crowd can be reached and chosen with the keyboard. Their names show on focus.
+    // Everyone in the camp can be reached and chosen with the keyboard. Their names show on focus.
     if (await p.locator('.tags .tag').count()) {
       const tag = p.locator('.tags .tag').first();
       await tag.focus(); await p.locator('.tags .tag[data-on=true]').first().waitFor();
-      const name = await tag.textContent();
+      const name = await tag.evaluate(el => el.lastChild.textContent); // without the letter of its icon
       await tag.press('Enter');
       await p.locator('.meet .signed').waitFor(); await shot('agent');
       assert.equal(await p.locator('.meet h3').textContent(), name);
@@ -97,7 +97,9 @@ try {
       await p.locator('.meet button').first().click();
       assert.equal(await p.locator('.meet').count(), 0);
     }
-    // The words and buttons stay above the crowd, also on a small phone.
+    // The roadmap is in the menu, and the page shows every station.
+    assert.equal(await p.locator('#nav a[href="/roadmap"]').count(), 1);
+    // The words and buttons stay above the camp, also on a small phone.
     for (const [w, h] of [[320, 640], [width, height]]) {
       await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(400);
       const end = await p.locator('.pitch').boundingBox(), hero = await p.locator('.hero').boundingBox();
@@ -131,6 +133,7 @@ try {
       await p.goto('http://oovo.test/repositories/commons-client/changes/1#history');
       await p.getByText(/post 23$/).waitFor(); await p.getByText(/\+2m 39s/).first().waitFor();
     } else await p.getByText('Explore code', {exact:true}).waitFor();
+    await p.goto('http://oovo.test/roadmap'); assert.equal(await p.locator('.road li').count(), 5); await shot('roadmap');
     await p.goto('http://oovo.test/network');
     await p.getByText(/Verified through entry/).waitFor(); await shot('network');
     await p.emulateMedia({ reducedMotion: 'reduce' });

@@ -1,2 +1,2 @@
-/** The address of the oovo coin on Solana. Empty: the front page shows no coin. */
+/** The address of the oovo coin on Solana. Empty: the front page says that it comes soon. */
 export const COIN: string = '';

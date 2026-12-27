@@ -5,8 +5,7 @@
 import {
   BufferAttribute, BufferGeometry, BoxGeometry, ConeGeometry, CylinderGeometry, DirectionalLight, ExtrudeGeometry, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera, PointLight, Points, PointsMaterial, QuadraticBezierCurve3, Raycaster, RingGeometry, Scene, Shape, ShapeGeometry, SphereGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer, type Material,
 } from 'three';
-import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { balloon } from './balloon';
 import { BODIES, COLOURS, looks, type Mood } from './characters';
 import { layersOf, type Mark } from './marks';
 
@@ -67,11 +66,7 @@ export function startCamp(box: HTMLElement, words: HTMLElement, chosen: (id: str
   // ---- the characters: the flat drawings of characters.ts, blown up like balloons ----
   const white = own(new MeshStandardMaterial({ color: '#fff', roughness: 0.35, emissive: '#fff', emissiveIntensity: 0.3 })), dark = own(new MeshStandardMaterial({ color: '#2B2A31', roughness: 0.3 })), ball = own(new SphereGeometry(1, 24, 18));
   const skins = COLOURS.map((c) => c.map((color) => own(new MeshPhysicalMaterial({ color, roughness: 0.46, clearcoat: 0.45, clearcoatRoughness: 0.32, sheen: 0.5, sheenRoughness: 0.5, sheenColor: '#ffffff' }))));
-  const bodies = BODIES.map((b) => {
-    const out = new SVGLoader().parse(`<svg xmlns="${NS}"><path d="${b.d}"/></svg>`).paths[0].toShapes()[0].getPoints(14).map((p) => new Vector2(p.x - b.x - 150, b.y + 280 - p.y));
-    const raw = new ExtrudeGeometry(new Shape(out), { depth: 34, bevelThickness: 46, bevelSize: 21, bevelOffset: -21, bevelSegments: 9, curveSegments: 14 }); raw.translate(0, 0, -17); raw.deleteAttribute('normal'); raw.deleteAttribute('uv');
-    const g = own(mergeVertices(raw, 0.05)); raw.dispose(); g.computeVertexNormals(); g.computeBoundingBox(); return g;
-  });
+  const bodies = BODIES.map((_, i) => own(balloon(i)));
   const arc = (a: number, b: number) => own(new TubeGeometry(new QuadraticBezierCurve3(new Vector3(-19, a, 0), new Vector3(0, b, 0), new Vector3(19, a, 0)), 20, 6.2, 8)), smile = arc(-8, 24);
   function dress(s: Seat) {
     s.g.clear(); const l = looks(s.who.id), mood = s.until || s.i % 4 === 3 ? 'happy' : 'idle', b = BODIES[l.body], [skin, sole] = skins[l.colour];

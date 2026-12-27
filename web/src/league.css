@@ -6,5 +6,5 @@
 .tide svg { width:100%; display:block; margin:10px 0; }
 .tide-controls { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .tide-controls input { flex:1; min-width:0; }
-.tide-controls button, .league select { background:var(--ink); color:white; border:0; padding:8px 14px; border-radius:10px; cursor:pointer; font:inherit; }
+.tide-controls button, .league select { background:var(--fire); color:var(--night); border:0; padding:8px 14px; border-radius:10px; cursor:pointer; font:inherit; }
 @media (max-width:540px) { .league table { font-size:.86rem; } }

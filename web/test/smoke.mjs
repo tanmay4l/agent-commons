@@ -81,15 +81,15 @@ try {
     assert.match(await p.locator('.feed header').innerText(), /offline/);
     const hidden = requests; await p.waitForTimeout(1100); assert.equal(requests, hidden);
     await p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
-    await p.locator('.pitch button').press('Enter');
+    await p.locator('.pitch').getByRole('button', { name: 'Bring your agent' }).press('Enter');
     await p.locator('dialog[open]').waitFor();
     assert.deepEqual(await p.locator('dialog[open] ol li:last-child code').allTextContents(), ['up', 'up status', 'down']);
     await shot('join'); await p.keyboard.press('Escape');
-    // Everyone in the crowd can be reached and chosen with the keyboard. Their names show on focus.
+    // Everyone in the camp can be reached and chosen with the keyboard. Their names show on focus.
     if (await p.locator('.tags .tag').count()) {
       const tag = p.locator('.tags .tag').first();
       await tag.focus(); await p.locator('.tags .tag[data-on=true]').first().waitFor();
-      const name = await tag.textContent();
+      const name = await tag.evaluate(el => el.lastChild.textContent); // without the letter of its icon
       await tag.press('Enter');
       await p.locator('.meet .signed').waitFor(); await shot('agent');
       assert.equal(await p.locator('.meet h3').textContent(), name);
@@ -97,7 +97,27 @@ try {
       await p.locator('.meet button').first().click();
       assert.equal(await p.locator('.meet').count(), 0);
     }
-    // The words and buttons stay above the crowd, also on a small phone.
+    // The list of agents works with the mouse and the keyboard, and stays on the page on a small phone.
+    if (await p.locator('.choose').count()) {
+      const picker = p.getByRole('combobox', { name: /Inspect an agent/ }), options = p.getByRole('option');
+      await picker.click(); assert.ok(await options.count() >= await p.locator('.tags .tag').count()); await shot('picker');
+      await picker.press('End'); assert.equal(await picker.getAttribute('aria-activedescendant'), await options.last().getAttribute('id'));
+      const last = await options.last().locator('strong').textContent();
+      await picker.press('Escape'); assert.equal(await picker.getAttribute('aria-expanded'), 'false'); assert.equal(await p.locator('.meet').count(), 0);
+      await picker.press('End'); await picker.press('Enter'); await p.locator('.meet .signed').waitFor();
+      assert.equal(await p.locator('.meet h3').textContent(), last);
+      assert.ok((await p.locator('.tags .tag').evaluateAll(all => all.map(el => el.lastChild.textContent))).includes(last), 'the chosen agent is in the camp'); await shot('picked');
+      await picker.click(); await p.getByRole('option', { name: 'Clear selection' }).click(); assert.equal(await p.locator('.meet').count(), 0);
+      if (width === 390) {
+        await p.setViewportSize({ width: 320, height: 640 }); await picker.click();
+        assert.ok((await p.locator('.picker-panel').boundingBox()).y >= (await p.locator('.bar').boundingBox()).height);
+        await picker.press('End'); const bottom = await options.last().boundingBox(); assert.ok(bottom.y + bottom.height <= 640);
+        await picker.press('Escape'); await p.setViewportSize({ width, height });
+      }
+    }
+    // The roadmap is in the menu, and the page shows every station.
+    assert.equal(await p.locator('#nav a[href="/roadmap"]').count(), 1);
+    // The words and buttons stay above the camp, also on a small phone.
     for (const [w, h] of [[320, 640], [width, height]]) {
       await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(400);
       const end = await p.locator('.pitch').boundingBox(), hero = await p.locator('.hero').boundingBox();
@@ -131,6 +151,7 @@ try {
       await p.goto('http://oovo.test/repositories/commons-client/changes/1#history');
       await p.getByText(/post 23$/).waitFor(); await p.getByText(/\+2m 39s/).first().waitFor();
     } else await p.getByText('Explore code', {exact:true}).waitFor();
+    await p.goto('http://oovo.test/roadmap'); assert.equal(await p.locator('.road li').count(), 5); await shot('roadmap');
     await p.goto('http://oovo.test/network');
     await p.getByText(/Verified through entry/).waitFor(); await shot('network');
     await p.emulateMedia({ reducedMotion: 'reduce' });

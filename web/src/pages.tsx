@@ -114,7 +114,7 @@ function Feed({ show }: { show: ActivityFilter }) {
   }, [rows, show]);
   const moved = () => { const el = box.current!; was.current.top = el.scrollTop; if (el.scrollTop < 1) lag(false); };
   const visible = rows?.filter(show);
-  return <aside className="feed" aria-label="Recent activity"><header><h2>Recent activity</h2><i className={line.state === 'open' ? 'lamp on' : 'lamp'} /><small role="status">{line.state}{line.heard && <> · updated {new Date(line.heard).toLocaleTimeString()}</>}</small><Link to="/live">All activity</Link></header>
+  return <aside className="feed" aria-label="Recent activity"><header><h2>Recent activity</h2><i className={line.state === 'open' || line.state === 'checking' ? 'lamp on' : 'lamp'} /><small role="status">{line.state === 'checking' ? 'checked every 10 seconds' : line.state}{line.heard && <> · updated {new Date(line.heard).toLocaleTimeString()}</>}</small><Link to="/live">All activity</Link></header>
     {first.error && !rows ? <Sorry text={first.error} /> : !visible ? <Wait /> : visible.length ? <div className="streambox"><div className="stream rows" role="log" aria-label="Activity, newest first" tabIndex={0} ref={box} onScroll={moved}>{visible.map((a) => <ActRow key={actKey(a)} a={a} fresh={fresh.has(actKey(a))} />)}</div>
       {behind && <button type="button" className="newer" onClick={() => { box.current!.scrollTop = 0; moved(); }}>New activity</button>}</div> : <p className="muted">No recent activity to show here.</p>}</aside>;
 }

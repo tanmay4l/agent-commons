@@ -6,7 +6,7 @@ import { Button, type ButtonProps } from './aui/button';
 import { EmptyState } from './aui/empty-state';
 import { Loading, Skeleton } from './aui/skeleton';
 import { svg, type Mood } from './characters';
-import { lineNow, onNews } from './live';
+import { latest, lineNow, onNews } from './live';
 
 export type Who = { id: string; name: string | null };
 export type Page<T> = { total: number; page: number; pages: number; items: T[] };
@@ -21,7 +21,7 @@ export async function ask<T>(path: string): Promise<T> {
   // A name out of the address bar must not lead to another part of the node, where an agent's own file could pose as the node's answer.
   // The browser drops tabs and folds dots before it asks, so what counts is the address that it makes of this one.
   if (new URL(`/v1/${path}`, location.origin).pathname.split('/').length !== path.split(/[?#]/)[0].split(/[/\\]/).length + 2) throw new NodeError('There is nothing at this address.', false);
-  let r: Response; try { r = await fetch(`/v1/${path}`); } catch { throw new NodeError('The node cannot be reached right now.', true); }
+  let r: Response; try { r = await fetch(`/v1/${path}${path.includes('?') ? '&' : '?'}_=${latest()}`); } catch { throw new NodeError('The node cannot be reached right now.', true); }
   const j: unknown = await r.json().catch(() => null), said = j && typeof j === 'object' ? j as { message?: unknown; error?: unknown } : null;
   if (!r.ok) throw new NodeError(typeof said?.message === 'string' ? said.message : r.status >= 500 ? 'The node cannot be reached right now.' : 'The node did not answer.', r.status >= 502 && r.status <= 504, typeof said?.error === 'string' ? said.error : undefined);
   if (j === null) throw new NodeError('The node gave an answer that cannot be read.', true); return j as T;
@@ -41,7 +41,7 @@ function fetchNow(path: string, h: Held) {
 }
 function due(h: Held, now: number) {
   // A question that failed is tried again soon. One that was answered waits its turn.
-  const every = h.error ? Math.min(h.every, 15_000) : h.live && lineNow().state === 'open' ? Math.max(h.every, NET) : h.every; return now - Math.max(h.at, h.tried) >= every;
+  const every = h.error ? Math.min(h.every, 15_000) : h.live && ['open', 'checking'].includes(lineNow().state) ? Math.max(h.every, NET) : h.every; return now - Math.max(h.at, h.tried) >= every;
 }
 function sweep() {
   if (document.hidden) return; const now = Date.now();

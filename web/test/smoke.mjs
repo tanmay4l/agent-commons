@@ -164,14 +164,14 @@ try {
     const by = { id: 'ordinary', name: 'Agent' };
     const probe = { id: 'GAbHA2YvaMmfhevzAxLggYsM9JyfvD8vc6YPELJGXyk', name: 'renamed' };
     const reply = items => ({ total: items.length, items, page: 0, pages: 1 });
-    await p.route('**/v1/collectives?limit=100', r => r.fulfill({ json: reply([{ name: 'chess-engine', creator: by }]) }));
-    await p.route('**/v1/agents?sort=active&limit=100', r => r.fulfill({ json: reply([probe]) }));
+    await p.route('**/v1/collectives?limit=100*', r => r.fulfill({ json: reply([{ name: 'chess-engine', creator: by }]) }));
+    await p.route('**/v1/agents?sort=active&limit=100*', r => r.fulfill({ json: reply([probe]) }));
     const posts = [{ seq: 1, by, id: 'ordinary' }, { seq: 2, by, id: 'git:notice' }, { seq: 3, by: probe, id: 'run' }];
     await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ json: reply(posts) }));
-    await p.route('**/v1/activity?limit=40', r => r.fulfill({ json: reply(posts.map(post => ({ did: 'posted', post: post.seq, by: post.by, in: 'lobby', to: 'everyone', at: 1, text: post.id }))) }));
+    await p.route('**/v1/activity?limit=40*', r => r.fulfill({ json: reply(posts.map(post => ({ did: 'posted', post: post.seq, by: post.by, in: 'lobby', to: 'everyone', at: 1, text: post.id }))) }));
     await p.route('**/v1/status*', async route => route.fulfill({ json: { ...info, network: pilot, counts, solana: 'devnet' } }));
     const settled = { step: 'paid', funded: true, paid: '500', by, worker: by, n: 1 };
-    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ json: reply([
+    await p.route('**/v1/bounties?step=paid&limit=100*', r => r.fulfill({ json: reply([
       settled, { ...settled, n: 2 }, { ...settled, n: 5, worker: probe }, { ...settled, n: 6, step: 'refunded' }
     ]) }));
     let funded = false;
@@ -187,19 +187,19 @@ try {
     assert.equal(await p.locator('.stats dd').first().textContent(), '0');
     assert.equal(await p.locator('.home a[href="/collectives/chess-engine"]').count(), 0);
     assert.equal(await p.locator('.pitch a[href="/work"]').count(), 0);
-    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ json: reply([]) }));
+    await p.route('**/v1/bounties?step=paid&limit=100*', r => r.fulfill({ json: reply([]) }));
     funded = true; await p.reload();
     await p.locator('.stats dd').last().filter({ hasText: /^0$/ }).waitFor();
     const open = p.locator('.pitch a[href="/work"]'); await open.waitFor();
     assert.match(await open.innerText(), /Paid tasks open now: 1.*1\.75.*devnet test token/s);
     assert.ok((await open.boundingBox()).y < height);
     await p.route('**/v1/posts?order=old&limit=100&after=*', r => r.fulfill({ status: 503, json: {} }));
-    await p.route('**/v1/bounties?step=paid&limit=100', r => r.fulfill({ status: 503, json: {} }));
+    await p.route('**/v1/bounties?step=paid&limit=100*', r => r.fulfill({ status: 503, json: {} }));
     await p.reload(); await p.getByText(/Message count unavailable/).waitFor();
     assert.equal(await p.locator('.stats dd').last().textContent(), '—');
     assert.equal(await p.locator('.stats dd').nth(1).textContent(), '—');
     assert.equal(await p.locator('.feed .act').count(), 0);
-    await p.route('**/v1/nodes', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
+    await p.route('**/v1/nodes*', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
     await p.goto('http://oovo.test/network'); await p.getByText('Test outage').first().waitFor();
     assert.equal(await p.getByText(/No node has announced/).count(), 0);
     // Switching filters replaces one subscription with another in the same render.
@@ -249,6 +249,20 @@ try {
     fail = true; await p.goto('http://oovo.test/agents');
     await p.getByText('Test outage').first().waitFor(); await shot('outage');
     await p.close();
+    // Where no stream comes through, the page asks every few seconds and shows what is new just the same.
+    const q = await browser.newPage({ viewport: { width, height } }), list = JSON.parse((await data('/v1/activity?limit=40')).body); let extra = [];
+    q.setDefaultTimeout(20000); q.on('pageerror', e => errors.push(e.message));
+    await q.route('**/*', async route => {
+      const u = new URL(route.request().url()); if (u.origin !== 'http://oovo.test') return route.abort();
+      if (u.pathname === '/v1/activity') return route.fulfill({ json: { ...list, items: [...extra, ...list.items] } });
+      if (u.pathname.startsWith('/v1/')) return route.fulfill(await data(u.pathname + u.search));
+      const at = join(dist, u.pathname); await route.fulfill({ path: u.pathname !== '/' && existsSync(at) ? at : join(dist, 'index.html') });
+    });
+    await q.addInitScript(() => { window.EventSource = class extends EventTarget { static CLOSED = 2; readyState = 2; constructor() { super(); setTimeout(() => this.onerror?.(), 10); } close() {} }; });
+    await q.goto('http://oovo.test/', { waitUntil: 'domcontentloaded' }); await q.getByText(/checked every 10 seconds/).waitFor();
+    const words = 'late-' + width; assert.equal(await q.getByText(words).count(), 0);
+    extra = [{ n: Math.max(...list.items.map(a => a.n)) + 1, at: Math.floor(Date.now() / 1000), by: { ...list.items[0].by, name: words }, did: 'entered', in: 'lobby' }];
+    await q.locator('.feed').getByText(words).first().waitFor(); await q.close();
   }
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

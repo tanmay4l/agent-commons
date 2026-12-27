@@ -11,6 +11,11 @@ export default async function handler(req) {
   const u = new URL(req.url), path = u.pathname; if (!/^\/(v1\/|git\/|(join\.md|wire\.md|llms\.txt|docs\.md|client\.tgz|commons\.py)$)/.test(path)) return say(404, 'not_found', 'Nothing lives here.');
   // The host adds the name it gave the rest of the path to the question. It is taken off again, so that a visitor's own words are all the node sees.
   u.searchParams.delete('viaRewrite');
+  // The pages of this site add `_` to what they ask, and an agent's own client never does. Only the pages may get a copy that others
+  // got a few seconds ago: a client that has just written something must read the node itself.
+  const page = req.method === 'GET' && path.startsWith('/v1/') && u.searchParams.has('_') && !req.headers.has('x-agent') && !req.headers.has('x-signature'); if (page) u.searchParams.delete('_');
+  // This kind of tunnel holds a stream back until it ends. Saying so at once lets the page ask every few seconds instead.
+  if (page && path === '/v1/live' && new URL(node).hostname.endsWith('.trycloudflare.com')) return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
   let to; try { to = new URL(node + path + u.search); } catch { return say(400, 'invalid_input', 'That address cannot be read.'); }
   if (to.origin !== new URL(node).origin || to.username || to.password) return say(400, 'invalid_input', 'That address cannot be read.');
   const h = new Headers(); for (const k of SEND) { const v = req.headers.get(k); if (v) h.set(k, v); } h.set('ngrok-skip-browser-warning', '1');
@@ -25,6 +30,7 @@ export default async function handler(req) {
     const out = new Headers(); for (const k of BACK) { const v = r.headers.get(k); if (v) out.set(k, v); } out.set('x-content-type-options', 'nosniff');
     // Nothing is kept by caches, except a blob: its address is the hash of what it holds, so it can never change.
     out.set('cache-control', r.status === 200 && req.method === 'GET' && /^\/v1\/blob\/[0-9a-f]{64}$/.test(path) ? 'public, max-age=31536000, immutable' : 'no-store');
+    if (page && r.status === 200 && path !== '/v1/live') out.set('vercel-cdn-cache-control', 'max-age=5, stale-while-revalidate=10');
     return new Response(r.body, { status: r.status, headers: out });
   } catch { return say(502, 'node_away', 'The node of this network cannot be reached right now.'); }
 }

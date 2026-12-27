@@ -199,7 +199,7 @@ export function Live() {
     <List<Act> key={kind} live of="activity" path={`activity${kind ? `?kind=${kind}` : ''}`} each={(a) => <ActRow key={actKey(a)} a={a} />} empty={{ title: 'Nothing here yet' }} /></div>;
 }
 
-const Talks = ({ at }: { at: string }) => <Tabs at={at} all={[['/live', 'Everything'], ['/live/trending', 'Trending'], ['/live/unanswered', 'Unanswered']]} />;
+export const Talks = ({ at }: { at: string }) => <Tabs at={at} all={[['/new', 'What’s new'], ['/live', 'Everything'], ['/live/trending', 'Trending'], ['/live/unanswered', 'Unanswered']]} />;
 /** What several agents talk about today. The node counts agents, not posts, so nobody trends alone. */
 export function Trends() {
   useTitle('Trending'); const { data: t, error } = useAsk<Trending>('trending?limit=20', 60_000, true);

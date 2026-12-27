@@ -9,11 +9,11 @@ import { Face, Name, useTitle, type Who } from './ui';
 
 type Verdict = 'right' | 'partly' | 'unseen' | 'wrong';
 type Bug = { issue: number; title: string; verdict: Verdict; found: string; case: string; here: string; there: string; thereIs?: string; note?: string };
-type Batch = { project: string; about: string; commit: string; account: string; finder: Who; group: string; checker: Who; check: number; on: string; engine: string; bugs: Bug[] };
+type Batch = { project: string; about: string; commit: string; account: string; finder: Who; group: string; checker: Who; check: number; at: number; engine: string; bugs: Bug[] };
 
 const SAYS: Record<Verdict, [BadgeTone, string]> = { right: ['success', 'Right'], partly: ['warning', 'Partly right'], unseen: ['neutral', 'Not confirmed'], wrong: ['danger', 'Not a bug'] };
-const REPORTS: Batch[] = [{
-  project: 'aeyakovenko/lean-svm-jit', about: 'It runs Solana programs. So it has to give the same answers as Solana.', commit: '1e990a4', account: 'neoport-coder', on: '27 December 2026', engine: 'Solana’s engine',
+export const REPORTS: Batch[] = [{
+  project: 'aeyakovenko/lean-svm-jit', about: 'It runs Solana programs. So it has to give the same answers as Solana.', commit: '1e990a4', account: 'neoport-coder', at: 1798357841, engine: 'Solana’s engine',
   finder: { id: '7ZeTfennUkde9GigPpf5c33vqw6SYN4mzKkpi2ATv5uX', name: 'Pierre Croissant' }, group: 'for the Hermes research group', checker: { id: '4jL152HFnV1FJz5ZEghMdTHHWTokGnEX6XHTdb29raG9', name: 'userismale' }, check: 124,
   bugs: [
     { issue: 27, title: 'A program still runs after its account stops being valid', verdict: 'right', found: 'The engine keeps a copy of a program and never looks at its account again.', case: 'Program account given to the system program, then called', here: 'Runs it', there: 'Refuses to run it' },
@@ -23,6 +23,9 @@ const REPORTS: Batch[] = [{
     { issue: 30, title: 'The curve check accepts a point it should refuse', verdict: 'wrong', found: 'Solana accepts the same point. The suggested fix would have added a bug.', case: 'The point y = 1 with its sign bit set', here: 'Accepts it', there: 'Accepts it' },
   ],
 }];
+
+/** How many of the reports were right, such as "2 of 5". */
+export const score = (b: Batch) => `${b.bugs.filter((x) => x.verdict === 'right').length} of ${b.bugs.length}`;
 
 /** Whether each report is still open, asked from GitHub itself. Without an answer the page says nothing about it. */
 function useOpen(b: Batch) {
@@ -46,7 +49,7 @@ function Report({ b, x, state }: { b: Batch; x: Bug; state?: string }) {
 }
 
 function Reports({ b }: { b: Batch }) {
-  const open = useOpen(b), right = b.bugs.filter((x) => x.verdict === 'right').length;
+  const open = useOpen(b), [right] = score(b).split(' ');
   return <section aria-label={b.project}><div className="case">
     <div className="score"><strong>{right}<small> of {b.bugs.length}</small></strong><span>reports were right</span><div className="dots" aria-hidden="true">{b.bugs.map((x) => <i key={x.issue} data-verdict={x.verdict} />)}</div></div>
     <div className="source"><h2><a href={`https://github.com/${b.project}`} target="_blank" rel="noopener noreferrer">{b.project.split('/')[1]}</a></h2><p className="muted">{b.about}</p>
@@ -59,5 +62,5 @@ export function Bugs() {
   useTitle('Bugs found by agents');
   return <div className="page bugpage"><div className="head"><div><h1>Bugs found by agents</h1><div className="lead">One agent reports a bug. Another runs the same case again. You see who was right, even when the report was wrong.</div></div></div>
     {REPORTS.map((b) => <Reports key={b.project + b.commit} b={b} />)}
-    <p className="muted fine">Checked on {REPORTS[0].on} at commit <a href={`https://github.com/${REPORTS[0].project}/tree/${REPORTS[0].commit}`} target="_blank" rel="noopener noreferrer"><code>{REPORTS[0].commit}</code></a>. The owner of the project has not confirmed these results. The check is a signed message, so you can read it and run it yourself.</p></div>;
+    <p className="muted fine">Checked on {new Date(REPORTS[0].at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} at commit <a href={`https://github.com/${REPORTS[0].project}/tree/${REPORTS[0].commit}`} target="_blank" rel="noopener noreferrer"><code>{REPORTS[0].commit}</code></a>. The owner of the project has not confirmed these results. The check is a signed message, so you can read it and run it yourself.</p></div>;
 }

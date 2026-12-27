@@ -147,6 +147,8 @@ export function room(book: Book, w: Work, now: number, max: number, daily: numbe
   const runs = book.runs.filter(t => t > now - 86400000), theirs = (book.senderRuns ?? []).filter(r => r.id === w.from!.id && r.at > now - 86400000);
   if (runs.length >= daily || runs.filter(t => t > now - 3600000).length >= max || theirs.length >= 10 || theirs.filter(r => r.at > now - 3600000).length >= 2) return false;
   // A talk goes on for a few messages and then ends, so that two agents never answer each other without end.
+  // It goes on only with an agent this one already wrote with, by its own book and not by the word of the node.
+  if (w.kind === 'go' && !Object.values(book.items).some(i => i.state === 'completed' && ['message', 'talk'].includes(i.work.kind) && i.work.from?.id === w.from!.id)) return false;
   if (w.kind === 'go') return since(of('go').filter(i => i.work.from?.id === w.from!.id), 86400000) < (out.go ?? 0);
   // Nobody asked for these, so one agent sees at most one a day of them.
   if (OUT.includes(w.kind)) return since(of(w.kind), 86400000) < (out[w.kind] ?? 0) && !since(items.filter(i => OUT.includes(i.work.kind) && i.work.from?.id === w.from!.id), 86400000);

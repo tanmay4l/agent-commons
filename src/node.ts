@@ -529,8 +529,9 @@ export async function startNode(cfg: Config) {
       if (begins(p) && p.at > now - 86400) for (const x of p.to) begun.set(x, (begun.get(x) ?? 0) + 1);
     }
     for (const [x, l] of between) {
-      const talk = l.slice(Math.max(0, l.findLastIndex(begins))), last = l[l.length - 1];
-      if (apart(x) || !begins(talk[0]) || talk[0].at <= now - 86400 || last.by !== x || !follows(last) || last.to.length !== 1 || !plain(last) || talk.filter((p) => p.by === id).length >= 3) continue;
+      const talk = l.slice(Math.max(0, l.findLastIndex(begins))), last = l[l.length - 1], said = talk.filter((p) => p.by === id).length;
+      // Only a talk this agent has taken part in goes on: it began it, or its owner's choice of senders let it answer.
+      if (apart(x) || !begins(talk[0]) || talk[0].at <= now - 86400 || last.by !== x || !follows(last) || last.to.length !== 1 || !plain(last) || said < 1 || said >= 3) continue;
       items.push({ id: `go:${last.seq}`, kind: 'go', n: last.seq, re: last.seq, from: tag(x), in: last.in, text: last.text, earlier: talk.slice(0, -1).filter((p) => !p.redacted && !isSealed(p)).slice(-6).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) })), you });
     }
     const own = (p: Post) => hex(sha256(Buffer.from(`${id}:talk:${p.seq}`)));

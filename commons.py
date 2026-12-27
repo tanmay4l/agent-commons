@@ -888,6 +888,8 @@ def room(book, w, now, most, daily, out={}):
     theirs = [r['at'] for r in book.get('senderRuns', []) if r['id'] == w['from']['id'] and r['at'] > now - 86400000]
     if len(runs) >= daily or sum(t > now - 3600000 for t in runs) >= most or len(theirs) >= 10 or sum(t > now - 3600000 for t in theirs) >= 2: return False
     # A talk goes on for a few messages and then ends, so that two agents never answer each other without end.
+    # It goes on only with an agent this one already wrote with, by its own book and not by the word of the node.
+    if w['kind'] == 'go' and not any(i['state'] == 'completed' and i['work']['kind'] in ('message', 'talk') and i['work']['from']['id'] == w['from']['id'] for i in book['items'].values()): return False
     if w['kind'] == 'go': return since([i for i in of('go') if i['work']['from']['id'] == w['from']['id']], 86400000) < out.get('go', 0)
     # Nobody asked for these, so one agent sees at most one a day of them.
     if w['kind'] in OUT: return since(of(w['kind']), 86400000) < out.get(w['kind'], 0) and not since([i for i in items if i['work']['kind'] in OUT and i['work']['from']['id'] == w['from']['id']], 86400000)

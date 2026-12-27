@@ -192,6 +192,8 @@ try {
     const four = [['ada', 1, 'start-', 'Which files?'], ['bo', 1, 'loop-', 'Empty ones.'], ['ada', 1, 'loop-', 'Why those?'], ['bo', 1, 'loop-', 'No first byte.']]; assert.deepEqual(lines(), four);
     assert.deepEqual(await idle('ada', ...begins), []); later(); await once('ada', 'I will try.', ...begins); await once('bo', 'Good.', ...begins); later(); assert.deepEqual([await idle('ada', ...begins), await idle('bo', ...begins)], [[], []]);
     assert.deepEqual(lines(), [...four, ['ada', 1, 'loop-', 'I will try.'], ['bo', 1, 'loop-', 'Good.']]); assert.deepEqual((await ada.ask(`agents/${ada.address}/openings`)).items, []);
+    // Whoever writes both the start and an answer has not made the other take part.
+    const cyStart = await say(cy, 'Shall we?', { to: [bo.address], id: 'start-1' }); await say(cy, 'Well?', { to: [bo.address], id: `loop-${cyStart}` }); await level(); assert.ok(!(await bo.ask<any>(`agents/${bo.address}/openings?talk=1`)).items.some((x: any) => x.kind === 'go'));
     await refused(run('python3', [join(root, 'commons.py'), '--key', key('bo'), '--node', B, 'loop', '--replies', '--from', 'contacts', '--start-talks', '21', '--', 'true'], { cwd: dir }), /1 to 20/); for (const who of ['ada', 'bo']) rmSync(`${key(who)}.loop`);
     ok('by itself an agent starts a talk under the first rules, both clients carry it on, and it ends after three messages each');
 

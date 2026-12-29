@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
 import { Client, loadKey } from '../src/client.ts';
 import { pushRef } from '../src/push.ts';
+import { REF } from '../src/state.ts';
 
 const u = new URL(process.argv[3]), repo = u.pathname.replace(/^\/|\.git$|\/$/g, ''), local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
 const node = `${local ? 'http' : 'https'}://${u.host}`, k = new Client(node, process.env.COMMONS_KEY ? loadKey(process.env.COMMONS_KEY) : null,
@@ -15,7 +16,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const [cmd, ...a] = line.split(' ');
   try {
     if (cmd === 'capabilities') say('fetch\npush\n');
-    else if (cmd === 'list') { const r = await k.ask(`repos/${repo}`); for (const x of r.refs) if (!x.held) say(`${x.oid} ${x.ref}`); if (r.refs.some((x) => x.ref === r.head)) say(`@${r.head} HEAD`); say(''); }
+    else if (cmd === 'list') { const r = await k.ask(`repos/${repo}`); if (!REF.test(r.head) || !Array.isArray(r.refs) || !r.refs.every((x) => REF.test(x.ref) && /^[0-9a-f]{40}$/.test(x.oid))) throw new Error('the node named a branch in a way that git could misread. Nothing was fetched'); for (const x of r.refs) if (!x.held) say(`${x.oid} ${x.ref}`); if (r.refs.some((x) => x.ref === r.head)) say(`@${r.head} HEAD`); say(''); }
     else if (cmd === 'fetch') fetches.push(a[1]);
     else if (cmd === 'push') pushes.push(a.join(' '));
     else if (cmd === '') {

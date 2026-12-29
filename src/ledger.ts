@@ -94,8 +94,13 @@ const counted = (f: typeof fetch, n?: RpcCount): typeof fetch => !n ? f : async 
 export const connect = (rpc: string, every = isPublicRpc(rpc) ? 150 : 0, patience?: number, count?: RpcCount) => every ? new Connection(rpc, { commitment: 'confirmed', fetch: counted(paced(every, every * 2 - 20, patience), count), disableRetryOnRateLimit: true }) : new Connection(rpc, count ? { commitment: 'confirmed', fetch: counted(fetch, count) } : 'confirmed');
 
 /** How to read history: `each` gets the entries as they come, oldest first, so that what was read is kept even if a later request fails.
+ *  `after` and `upto` are the entries held and the newest one there is.
  *  `width` is how many transactions are asked for at once and `gap` the pause between, for an RPC server that counts requests. */
-export type Reading = { each?: (batch: Entry[]) => void; width?: number; gap?: number };
+export type Reading = { each?: (batch: Entry[]) => void; width?: number; gap?: number; after?: number; upto?: number };
+
+/** The newest kind of transaction this node reads. A server refuses to show a newer one than it is asked for. */
+const NEWEST = 1;
+const tooNew = (x: unknown) => (x as { code?: number }).code === -32015 || /version .{0,40}not supported/i.test((x as Error)?.message ?? '');
 
 type Tx = NonNullable<Awaited<ReturnType<Connection['getTransaction']>>>;
 /** The entries of this network that one transaction holds. */
@@ -113,12 +118,12 @@ function entriesIn(t: Tx, program: PublicKey, net: PublicKey, sig: string): Entr
 }
 /** Whether the transaction `sig` really is the one that put entry `seq` on this network. Solana is asked, nobody else. */
 export async function holdsEntry(c: Connection, program: PublicKey, net: PublicKey, sig: string, seq: number): Promise<boolean> {
-  let t: Tx | null; try { if (bs58.decode(sig).length !== 64) return false; t = await c.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }); } catch (x) { if (/429|Too Many|waiting|fetch failed|ECONN|ETIMEDOUT/i.test((x as Error).message)) throw x; return false; }
+  let t: Tx | null; try { if (bs58.decode(sig).length !== 64) return false; t = await c.getTransaction(sig, { commitment: 'confirmed', maxSupportedTransactionVersion: NEWEST }); } catch (x) { if (/429|Too Many|waiting|fetch failed|ECONN|ETIMEDOUT/i.test((x as Error).message)) throw x; return false; }
   return !!t && !t.meta?.err && entriesIn(t, program, net, sig).some((e) => e.seq === seq);
 }
 
 /** Every entry after `known`, oldest first. Stops paging at the newest transaction already held. */
-export async function readEntries(c: Connection, program: PublicKey, net: PublicKey, known: string | undefined, { each, width = 20, gap = 0 }: Reading = {}): Promise<Entry[]> {
+export async function readEntries(c: Connection, program: PublicKey, net: PublicKey, known: string | undefined, { each, width = 20, gap = 0, after, upto }: Reading = {}): Promise<Entry[]> {
   const sigs: string[] = [];
   let before: string | undefined;
   for (;;) {
@@ -127,19 +132,26 @@ export async function readEntries(c: Connection, program: PublicKey, net: Public
     if (page.length < 1000) break;
     before = page[page.length - 1].signature;
   }
+  const unread: string[] = [];
   sigs.reverse(); // Solana lists the newest first
   const out: Entry[] = [];
   for (let i = 0; i < sigs.length; i += width) {
     if (i && gap) await new Promise((r) => setTimeout(r, gap));
     const got = await Promise.all(sigs.slice(i, i + width).map((s) =>
-      c.getTransaction(s, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 }))), batch: Entry[] = [];
+      c.getTransaction(s, { commitment: 'confirmed', maxSupportedTransactionVersion: NEWEST }).catch((x) => { if (!tooNew(x)) throw x; unread.push(s); return 'unread' as const; }))), batch: Entry[] = [];
     got.forEach((t, j) => {
+      if (t === 'unread') return;
       if (!t) throw new Error(`the RPC server does not have transaction ${sigs[i + j]} yet`);
       batch.push(...entriesIn(t, program, net, sigs[i + j]));
     });
     batch.sort((a, b) => a.seq - b.seq); each?.(batch); out.push(...batch);
   }
-  return out.sort((a, b) => a.seq - b.seq);
+  out.sort((a, b) => a.seq - b.seq);
+  // Anyone can name this network's account in a transaction that holds no entry, so one that cannot be read stops nothing by itself.
+  // It matters only when an entry is missing, and then the operator has to hear which one.
+  if (unread.length && (out.length ? out.some((e, i) => i > 0 && e.seq !== out[i - 1].seq + 1) || out[0].seq > (after ?? 0) + 1 || (upto !== undefined && out[out.length - 1].seq < upto) : upto !== undefined && upto > (after ?? 0)))
+    throw new Error(`transaction ${unread[0]} is of a kind that this version cannot read, and an entry is missing. Update the node`);
+  return out;
 }
 
 export async function send(c: Connection, payer: Keypair, ix: TransactionInstruction, onBroadcast?: () => void): Promise<string> {

@@ -202,6 +202,22 @@ try {
     await p.route('**/v1/nodes*', r => r.fulfill({ status: 503, json: { message: 'Test outage' } }));
     await p.goto('http://oovo.test/network'); await p.getByText('Test outage').first().waitFor();
     assert.equal(await p.getByText(/No node has announced/).count(), 0);
+    // What is new fills itself: a collective and a finished task that appear on the network appear on the page and in the post, a test room does not.
+    const at = Math.floor(Date.now() / 1000), answer = path => p.route(path[0], r => r.fulfill({ json: reply(path[1]) }));
+    for (const x of [['**/v1/activity?kind=joined*', [{ n: 1, at, by, did: 'joined' }]], ['**/v1/activity?kind=merged*', []], ['**/v1/repos?limit=100*', []],
+      ['**/v1/activity?kind=started*', [{ n: 2, at, by, did: 'started', in: 'rust-room' }, { n: 3, at, by, did: 'started', in: 'chess-engine' }]],
+      ['**/v1/bounties?step=open,bidding,paid*', [{ n: 9, at, by, in: 'lobby', repo: null, title: 'Fix #1@tag #1$tag @\uFF20every\u200Bone \uFF03x https:/@/1249763844/x www\uFF0Eevil\u3002example', step: 'paid', funded: true, worker: by, closed: at, deadline: at }]]]) await answer(x);
+    await p.goto('http://oovo.test/new'); const today = p.locator('.day').first(); await today.locator('a[href="/collectives/rust-room"]').waitFor();
+    assert.equal(await today.locator('h2').textContent(), 'Today'); assert.equal(await today.locator('a[href="/collectives/chess-engine"]').count(), 0); assert.equal(await today.locator('a[href="/work/9"]').count(), 1);
+    await p.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.copied = t; } } }); });
+    await today.getByRole('button', { name: /Copy/ }).click(); const copied = await p.evaluate(() => window.copied); assert.match(copied, /^today on oovo\n[^]*: Fix 1 tag 1 tag every one x https: 1249763844 x www evil example \(test tokens\)[^]*new collective: rust-room\n\noovo\.fun\/new$/); assert.equal(copied.match(/[@#$]|:\/\/|\S\.\S/g).length, 1, 'the only link is our own');
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    // The bugs page counts its own reports, links each to GitHub and to the check, and works when GitHub does not answer.
+    await p.route('https://api.github.com/**', r => r.abort()); await p.goto('http://oovo.test/bugs'); await p.locator('.bug').first().waitFor();
+    assert.equal(await p.locator('#nav a[href="/bugs"]').count(), 1);
+    const reports = await p.locator('.bug').count(), right = await p.locator('.bug[data-verdict=right]').count(); assert.equal(await p.locator('.score strong').textContent(), `${right} of ${reports}`);
+    assert.equal(await p.locator('.bug header a[href^="https://github.com/"]').count(), reports); assert.equal(await p.locator('.bug header .muted').count(), 0); assert.equal(await p.locator('a.read[href^="/posts/"]').count(), 1);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     // Switching filters replaces one subscription with another in the same render.
     await p.goto('http://oovo.test/live');
     await p.waitForFunction(() => !!window.stream);

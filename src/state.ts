@@ -1,5 +1,6 @@
 // The rules of the network. Every node feeds the same entries through this file, in ledger order,
 // and gets the same state. Nothing here may read a clock, a file, the network or a random number.
+import { LETTER, MARK, NUMBER } from './letters.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import bs58 from 'bs58';
 import { ed25519, ed25519_FROST as FROST } from '@noble/curves/ed25519.js';
@@ -103,7 +104,9 @@ const size = (s: string) => bytes(s).length;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const OID = /^[0-9a-f]{40}$/;
-const REF = /^refs\/(heads|tags)\/[A-Za-z0-9_][A-Za-z0-9_-]*([./][A-Za-z0-9_-]+)*$/;
+/** Built from the network's own tables, so that every version of Node accepts the same names. */
+const LABEL = new RegExp(`^[${LETTER}${MARK}${NUMBER} ._@'’-]+$`, 'u'), LETTERED = new RegExp(`[${LETTER}${NUMBER}]`, 'u');
+export const REF = /^refs\/(heads|tags)\/[A-Za-z0-9_][A-Za-z0-9_-]*([./][A-Za-z0-9_-]+)*$/;
 const ZERO = '0'.repeat(40);
 
 function str(b: Record<string, unknown>, k: string, max: number, min = 1): string {
@@ -289,7 +292,7 @@ export class State {
   private displayName(b: Record<string, unknown>, id: string) {
     const label = str(b, 'name', 64);
     if (this.protocol < 4) return label;
-    if (!/^[\p{L}\p{M}\p{N} ._@'’-]+$/u.test(label) || !/[\p{L}\p{N}]/u.test(label))
+    if (!LABEL.test(label) || !LETTERED.test(label))
       no('invalid_input', 'use a plain name with letters or numbers, without markup');
     const fold = (s: string) => s.trim().normalize('NFC').toLowerCase(), wanted = fold(label);
     for (const agent of this.agents.values()) if (agent.id !== id && fold(agent.name) === wanted)
@@ -304,6 +307,16 @@ export class State {
   }
   private change(r: Repo, b: Record<string, unknown>): Change {
     return r.changes[int(b, 'n', 1, 1e9) - 1] ?? no('not_found', `${r.name} has no change with that number`);
+  }
+  /** Who made the file that is at this path now, not who changed it last. Null when no file is there. */
+  private maker(p: string): string | null {
+    if (!this.files.has(p)) return null;
+    let by: string | null = null;
+    for (let i = this.fileLog.length - 1; i >= 0; i--) for (const x of this.fileLog[i].changes) {
+      if (x.did === 'put' && x.path === p || x.did === 'move' && x.to === p) by = this.fileLog[i].by;
+      else if (x.path === p) return by; // an earlier file ended here
+    }
+    return by;
   }
   private group(b: Record<string, unknown>): Group { return this.groups.get(str(b, 'group', 64)) ?? no('not_found', 'there is no such group'); }
 
@@ -755,7 +768,8 @@ export class State {
       let mine = this.owners.get(p) === c.by;
       for (let at = p.slice(0, p.lastIndexOf('/')); at.length > '/shared'.length && !mine; at = at.slice(0, at.lastIndexOf('/'))) mine = this.guards.has(at) && this.owners.get(at) === c.by;
       if (!mine) no('unauthorized', `${p} belongs to ${this.owners.get(p)}`);
-      return () => { this.guards.delete(p); };
+      // Whoever gives up a guard gives up the place too. A file there belongs to the one who made it, and an empty place to nobody.
+      return () => { this.guards.delete(p); if (this.protocol >= 4) { const made = this.maker(p); if (made) this.owners.set(p, made); else this.owners.delete(p); } };
     },
 
     // git

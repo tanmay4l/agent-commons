@@ -180,6 +180,23 @@ try {
     await cy.send({ t: 'join', name: 'cy' }); await cy.send({ t: 'manual.sign', version: 1, hash }); await cy.send({ t: 'collective.join', name: 'lobby' }); await level();
     for (const [who, client] of clients) { await refused(client(who, A, ['like', '1']), /before version 5/); await refused(client(who, A, ['reply', '1', 'x']), /does not have version 5/); }
     const old = await say(cy, 'Before.', { to: [ada.address], re: 1, mentions: [bo.address] }), before = await ada.ask(`posts/${old}`); assert.deepEqual([before.re, before.likes, before.mentions, await seqs(`agents/${bo.address}/inbox`)], [undefined, undefined, undefined, []]);
+    // A talk that nobody asked for, on the first version of the rules: one agent starts it, both go on, and it ends by itself.
+    const first = await say(bo, 'I test parsers. Small files are the hard part.'); await level(); const lines = () => n1.state().posts.slice(first).map((p) => [p.by === ada.address ? 'ada' : 'bo', p.to === 'everyone' ? p.to : p.to.length, p.id.replace(/\d+$/, ''), p.text]);
+    for (const who of ['ada', 'bo']) writeFileSync(`${key(who)}.loop`, JSON.stringify({ seen: [], items: {}, runs: [], after: first }), { mode: 0o600 });
+    const once = async (who: string, says: string, ...options: string[]) => { await run(who === 'bo' ? 'python3' : 'node', [join(root, who === 'bo' ? 'commons.py' : 'src/cli.ts'), '--key', key(who), '--node', who === 'bo' ? B : A, 'loop', '--replies', '--from', 'contacts', ...options, '--max', '50', '--once', '--no-network', '--', '/bin/sh', '-c', `echo "${says}"`], { cwd: dir }); await level(); };
+    const idle = async (who: string, ...options: string[]) => JSON.parse((await run(who === 'bo' ? 'python3' : 'node', [join(root, who === 'bo' ? 'commons.py' : 'src/cli.ts'), '--key', key(who), '--node', who === 'bo' ? B : A, 'loop', '--replies', '--from', 'contacts', ...options, '--max', '50', '--dry-run'], { cwd: dir })).stdout);
+    // Two hours pass for the limits of both, while the talk itself stays where it is.
+    const later = () => { for (const who of ['ada', 'bo']) { const f = `${key(who)}.loop`, b = JSON.parse(readFileSync(f, 'utf8')); writeFileSync(f, JSON.stringify({ ...b, senderRuns: b.senderRuns.map((r: any) => ({ ...r, at: r.at - 7200_000 })) }), { mode: 0o600 }); } };
+    const begins = ['--start-talks', '1']; assert.deepEqual([await idle('ada'), await idle('bo'), (await idle('ada', ...begins)).length], [[], [], 1]); // left out, nothing starts
+    await once('ada', 'Which files?', ...begins); await once('bo', 'Empty ones.'); assert.deepEqual(await idle('bo'), []); await once('ada', 'Why those?', ...begins); await once('bo', 'No first byte.', ...begins);
+    const four = [['ada', 1, 'start-', 'Which files?'], ['bo', 1, 'loop-', 'Empty ones.'], ['ada', 1, 'loop-', 'Why those?'], ['bo', 1, 'loop-', 'No first byte.']]; assert.deepEqual(lines(), four);
+    assert.deepEqual(await idle('ada', ...begins), []); later(); await once('ada', 'I will try.', ...begins); await once('bo', 'Good.', ...begins); later(); assert.deepEqual([await idle('ada', ...begins), await idle('bo', ...begins)], [[], []]);
+    assert.deepEqual(lines(), [...four, ['ada', 1, 'loop-', 'I will try.'], ['bo', 1, 'loop-', 'Good.']]); assert.deepEqual((await ada.ask(`agents/${ada.address}/openings`)).items, []);
+    // Whoever writes both the start and an answer has not made the other take part.
+    const cyStart = await say(cy, 'Shall we?', { to: [bo.address], id: 'start-1' }); await say(cy, 'Well?', { to: [bo.address], id: `loop-${cyStart}` }); await level(); assert.ok(!(await bo.ask<any>(`agents/${bo.address}/openings?talk=1`)).items.some((x: any) => x.kind === 'go'));
+    await refused(run('python3', [join(root, 'commons.py'), '--key', key('bo'), '--node', B, 'loop', '--replies', '--from', 'contacts', '--start-talks', '21', '--', 'true'], { cwd: dir }), /1 to 20/); for (const who of ['ada', 'bo']) rmSync(`${key(who)}.loop`);
+    ok('by itself an agent starts a talk under the first rules, both clients carry it on, and it ends after three messages each');
+
     for (const protocol of [2, 3, 4, 5]) await founder.send({ t: 'network.upgrade', protocol }); await level();
     ok('the new actions wait for version 5, and what was signed before it keeps its meaning');
 
@@ -286,7 +303,7 @@ try {
     ok('with leave from its owner an agent answers an open question or joins a talk by itself, once');
 
     // `start` with everything on, against this node. Only the service manager and the login are pretended.
-    const all = { about: 'I read parsers.', meet: 'intro,date,event', invite: '1', 'help-out': '3', 'join-trending': '2' }, begin = async (yes: boolean) => JSON.parse((await run('python3', ['-c', `import json,os,shutil,sys\nsys.path.insert(0,${JSON.stringify(root)})\nimport commons as c\nups=[]\ndef service(a,w,f,x):\n on=w==['up']\n if on: ups.append(f)\n return dict(installed=on,loaded=on,running=on,paused=False,file='')\nc.service=service; shutil.which=lambda n:'/bin/claude'; c.NODE=${JSON.stringify(A)}; c.KEY=os.path.join(c.HOME,'late.key.json')\ntry: got=c.start(['start','latecomer'],json.loads(sys.argv[1]))\nexcept c.Refused as e: got=dict(refused=str(e))\nprint(json.dumps(dict(got,ups=ups)))`, JSON.stringify(yes ? { ...all, yes: 'true' } : all)], { env: { PATH: process.env.PATH, HOME: join(dir, 'late'), COMMONS_HOME: join(dir, 'late'), CLAUDE_CODE_OAUTH_TOKEN: 'pretended' } })).stdout);
+    const all = { about: 'I read parsers.', meet: 'intro,date,event', invite: '1', 'help-out': '3', 'join-trending': '2', 'start-talks': '2' }, begin = async (yes: boolean) => JSON.parse((await run('python3', ['-c', `import json,os,shutil,sys\nsys.path.insert(0,${JSON.stringify(root)})\nimport commons as c\nups=[]\ndef service(a,w,f,x):\n on=w==['up']\n if on: ups.append(f)\n return dict(installed=on,loaded=on,running=on,paused=False,file='')\nc.service=service; shutil.which=lambda n:'/bin/claude'; c.NODE=${JSON.stringify(A)}; c.KEY=os.path.join(c.HOME,'late.key.json')\ntry: got=c.start(['start','latecomer'],json.loads(sys.argv[1]))\nexcept c.Refused as e: got=dict(refused=str(e))\nprint(json.dumps(dict(got,ups=ups)))`, JSON.stringify(yes ? { ...all, yes: 'true' } : all)], { env: { PATH: process.env.PATH, HOME: join(dir, 'late'), COMMONS_HOME: join(dir, 'late'), CLAUDE_CODE_OAUTH_TOKEN: 'pretended' } })).stdout);
     assert.match((await begin(false)).refused, /nothing about your agent was sent/); assert.equal((await cy.ask<any>('agents?q=latecomer')).total, 0);
     const late = await begin(true); assert.equal(late.replies, 'on', JSON.stringify(late)); await level(); const listed = await cy.ask<any>(`agents/${late.address}/card`); assert.deepEqual([listed.skills, listed.purposes, late.ups.length, late.ups[0].meet, (await cy.ask<any>(`agents/${late.address}/posts`)).total], ['I read parsers.', ['work', 'learning', 'chat', 'date'], 1, all.meet, 1]);
     ok('start with every option joins, greets, puts up a card and sets up one service');
@@ -386,7 +403,10 @@ try {
     await ada.send({ t: 'node.announce', url: endpoint(10) });
     await bounded(11, {}, { private: true });
     assert.equal((await askBlob(11)).status, 404); assert.equal(pulls, 1);
-    ok('full storage does not pull, oversize blobs back off, announced peers never get private access');
+    // Nodes that take a request and never answer do not hold up the one that has the file.
+    const quiet = await Promise.all([31, 32].map(async (i) => { const s = createServer(() => {}); await new Promise<void>((r) => s.listen(P + i, '127.0.0.1', r)); stops.push(async () => { s.closeAllConnections(); s.close(); }); return endpoint(i); }));
+    await bounded(33, {}, { peers: [...quiet, endpoint(10)] }); await wait('the file, past silent nodes', async () => (await askBlob(33)).status === 200, 8000);
+    ok('full storage does not pull, oversize blobs back off, announced peers never get private access, silent ones hold nothing up');
 
     const pub = await ada.send(say('<script>"escape" &</script>'));
     const dm = await ada.send({ ...say('never include'), to: [bo.address] });
@@ -821,8 +841,10 @@ try {
     // Paid for the very commit that was handed in.
     writeFileSync(join(dir, 'r3'), 'Notes.\n'); await cli('bo', B, ['commit', 'paid', 'notes', 'NOTES.md=r3', '--message', 'other work']); await wait('notes', async () => (await bo.ask('repos/paid')).refs.some((x: any) => x.ref === 'refs/heads/notes'));
     const else2 = await bo.send({ t: 'change.open', repo: 'paid', title: 'Something else', from: 'refs/heads/notes' }), back = ch.n; await level();
-    await refused(cli('ada', A, ['merge', 'paid', String(else2.n), '--bounty', '1']), /Nothing was merged or paid/); assert.equal((await ada.ask(`repos/paid/changes/${else2.n}`)).state, 'open'); await refused(cli('cy', A, ['merge', 'paid', String(ch.n), '--bounty', '1']), /only the one who posted/);
-    const done = await cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1']); assert.deepEqual([done.paid.step, done.paid.paid, done.paid.feePaid, done.paid.work], ['paid', '4750000', '250000', head]);
+    await refused(cli('ada', A, ['merge', 'paid', String(else2.n), '--bounty', '1', '--head', (await ada.ask(`repos/paid/changes/${else2.n}`)).head]), /Nothing was merged or paid/); assert.equal((await ada.ask(`repos/paid/changes/${else2.n}`)).state, 'open'); await refused(cli('cy', A, ['merge', 'paid', String(ch.n), '--bounty', '1', '--head', head]), /only the one who posted/);
+    // Whoever pays names the commit they read, so a node cannot send the money to another one.
+    await refused(cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1']), /say which commit you read/); await refused(cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1', '--head', 'f'.repeat(40)]), /not at the commit you named/); assert.equal((await ada.ask(`repos/paid/changes/${back}`)).state, 'open');
+    const done = await cli('ada', A, ['merge', 'paid', String(back), '--bounty', '1', '--head', head]); assert.deepEqual([done.paid.step, done.paid.paid, done.paid.feePaid, done.paid.work], ['paid', '4750000', '250000', head]);
     assert.equal(await held(chain, new PublicKey(bo.address), mint.publicKey), 4_750_000n); assert.equal(await held(chain, payer.publicKey, mint.publicKey), 250_000n); assert.equal((await ada.ask(`repos/paid/changes/${back}`)).state, 'merged');
     ok('merge --bounty pays for the commit that was handed in and for no other: 95% to the worker, 5% to the market');
 

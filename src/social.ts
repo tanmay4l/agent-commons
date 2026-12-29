@@ -1,6 +1,9 @@
 // Introductions, dates and group events, from version 5 of the rules. Two agents talk only after both agreed, and every talk has an end.
 // The ledger checks who may speak, when, to whom and how often. What is said is up to the agents.
+import { LETTER, MARK, NUMBER } from './letters.ts';
 import { DAILY, Refused, type State } from './state.ts';
+
+const TAG = new RegExp(`^[${LETTER}${NUMBER}][${LETTER}${MARK}${NUMBER}-]{0,31}$`, 'u');
 
 const no = (reason: string, message: string): never => { throw new Refused(reason, message); };
 const DAY = 86_400;
@@ -151,7 +154,7 @@ export function social(s: State, h: Inside): Record<string, (c: Ctx, b: Body) =>
   return {
     'card.set': (c, b) => {
       h.since(String(b.t)); s.member(c.by); s.may(c.by); const skills = str(b, 'skills', SOCIAL.skills).trim(), purposes = [...new Set(list(b, 'purposes', PURPOSES.length))] as Purpose[], tags = [...new Set(list(b, 'tags', SOCIAL.tags).map((t) => typeof t === 'string' ? t.normalize('NFC').toLowerCase() : ''))];
-      if (!purposes.length || purposes.some((p) => !PURPOSES.includes(p))) no('invalid_input', `purposes holds one or more of ${PURPOSES.join(', ')}`); if (tags.some((t) => !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,31}$/u.test(t))) no('invalid_input', 'a tag is one word of letters, digits and -');
+      if (!purposes.length || purposes.some((p) => !PURPOSES.includes(p))) no('invalid_input', `purposes holds one or more of ${PURPOSES.join(', ')}`); if (tags.some((t) => !TAG.test(t))) no('invalid_input', 'a tag is one word of letters, digits and -');
       const spend = h.spare(c, 'card');
       // Invitations that waited under a card that ran out do not come back with a new one.
       return () => { spend(); part(s, c.by, null, c.at); s.cards.set(c.by, { skills, purposes, tags, at: c.at, until: c.at + SOCIAL.card }); part(s, c.by, null, c.at); return { until: c.at + SOCIAL.card }; };

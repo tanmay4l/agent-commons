@@ -9,7 +9,7 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { hex } from './bytes.ts';
-import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, type Bounty } from './bounty.ts';
+import { allBounties, bountyAddress, bountyId, commitOf, land, readMarket, TOKEN, tokensOf, type Bounty } from './bounty.ts';
 import { isLockRef, Repos } from './git.ts';
 import bs58 from 'bs58';
 import { pull } from './peer.ts';
@@ -121,7 +121,7 @@ export async function startNode(cfg: Config) {
         // which matters on a busy RPC server: a node with a long history to read still gets there.
         if (unsure && lastTx) { if (!(await holdsEntry(chain, program, net, lastTx, state.seq))) { log('the place to read on from was not what Solana holds. Reading from the start'); lastTx = undefined; } unsure = false; }
         let any = false; const take = (batch: Entry[]) => { const good: Entry[] = []; try { for (const e of batch) { if (e.seq <= state.seq) continue; if (e.seq !== state.seq + 1) break; apply(e); good.push(e); } } finally { any ||= good.length > 0; store.add(good); } };
-        try { await readEntries(chain, program, net, lastTx, { each: take, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
+        try { await readEntries(chain, program, net, lastTx, { each: take, after: state.seq, upto: now.seq, ...pace }); } finally { if (any) repos.sync(state).catch(() => {}); }
       }
       store.flush(); // Copying from a peer can also have failed after applying entries.
       const again = now.seq === state.seq ? now : await readHead(chain, net, program); // nothing new: the first look is the check
@@ -135,23 +135,25 @@ export async function startNode(cfg: Config) {
 
   // ---- blobs, copied between nodes ----
   const peers = () => [...new Set([...(cfg.peers ?? []), ...[...state.nodes.values()].map((n) => n.url)])];
-  const retry = new Map<string, number>(); let copying = false, fullUntil = 0;
+  const retry = new Map<string, number>(), resting = new Map<string, { times: number; until: number }>(); let copying = false, fullUntil = 0;
   const full = () => store.bytes() >= LIM.disk || Date.now() < fullUntil;
   async function fetchBlob(h: string): Promise<Uint8Array | null> {
     if (full() || (retry.get(h) ?? 0) > Date.now()) return null;
     retry.set(h, Date.now() + 15000);
-    for (const p of peers()) {
-      if (full()) break;
-      try {
-        const trusted = !!cfg.private && !!cfg.peers?.includes(p);
-        const b = await pull(`${p}/v1/blob/${h}?local=1`, LIMITS.chunk, trusted);
-        if (!b || hex(sha256(b)) !== h) continue;
-        if (store.bytes() + b.length > LIM.disk) {
-          fullUntil = Date.now() + 60000; retry.set(h, Date.now() + 3600000);
-          log('blob too large for remaining space. Raise limits.disk'); return null;
-        }
-        store.put(b); retry.delete(h); return b;
-      } catch { /* try the next peer */ }
+    // Anyone can announce a node that never answers. So several are asked at once, and a slow one rests, each time for longer.
+    const from = async (p: string) => {
+      const began = Date.now(), b = await pull(`${p}/v1/blob/${h}?local=1`, LIMITS.chunk, !!cfg.private && !!cfg.peers?.includes(p)).catch(() => null), good = !!b && hex(sha256(b)) === h;
+      if (good) resting.delete(p); else if (Date.now() - began > 3000) { const times = (resting.get(p)?.times ?? 0) + 1; resting.set(p, { times, until: Date.now() + Math.min(3600000, 60000 * 2 ** times) }); }
+      if (!good) throw new Error('not there'); return b;
+    };
+    const ask = peers().filter((p) => (resting.get(p)?.until ?? 0) <= Date.now());
+    for (let i = 0; i < ask.length && !full(); i += 8) {
+      const b = await Promise.any(ask.slice(i, i + 8).map(from)).catch(() => null); if (!b) continue;
+      if (store.bytes() + b.length > LIM.disk) {
+        fullUntil = Date.now() + 60000; retry.set(h, Date.now() + 3600000);
+        log('blob too large for remaining space. Raise limits.disk'); return null;
+      }
+      store.put(b); retry.delete(h); return b;
     }
     retry.set(h, Date.now() + 5000); return null;
   }
@@ -385,11 +387,15 @@ export async function startNode(cfg: Config) {
     return got.catch((x) => { throw new Refused('rate', `Solana could not be asked: ${(x as Error).message.slice(0, 120)}`); });
   };
   const placeOf = (t: Task) => { const box = theBox(); try { return box ? bountyAddress(box.program, box.market, new PublicKey(t.by), bountyId(net, t.n)).toBase58() : null; } catch { return null; } };
+  /** The whole state is hashed once for each entry, however often it is asked for. */
+  let known = { head: '', digest: '' };
+  const digestNow = () => { const at = `${state.seq}:${hex(head)}`; if (known.head !== at) known = { head: at, digest: state.digest() }; return known.digest; };
   /** A task with what Solana says about it. It is funded only when the money on Solana was locked on the very terms the words name. */
   function showTask(t: Task, all: Map<string, Bounty>) {
     const address = placeOf(t), m = address ? all.get(address) : undefined, some = (k: PublicKey | null) => k && !k.equals(PublicKey.default) ? k.toBase58() : null;
     // A call for bids holds no money, whatever anyone locks under its number.
-    const same = !t.call && !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only;
+    const same = !t.call && !!m && m.mint.toBase58() === t.mint && String(m.amount) === t.amount && String(m.deposit) === t.deposit && m.deadline === t.deadline && m.window === t.window && some(m.judge) === t.judge && some(m.only) === t.only
+      && m.vault.equals(tokensOf(new PublicKey(address!), m.mint)); // Money kept anywhere else cannot be paid out by the program's own steps.
     const worker = same ? some(m!.worker) : null, over = same && (m!.step === 'paid' || m!.step === 'refunded');
     return {
       ...t, by: tag(t.by), judge: t.judge ? tag(t.judge) : null, only: t.only ? tag(t.only) : null, address, funded: same, step: t.call ? (t.call.awarded ? 'awarded' : 'bidding') : same ? m!.step : m ? 'other_terms' : 'not_funded',
@@ -509,12 +515,35 @@ export async function startNode(cfg: Config) {
     }
     return items;
   };
+  /** Agents this one could start a talk with, about something they posted this week, and talks of the two that go on. Plain messages, so this works under every version of the rules.
+   *  Whoever it wrote with in the last week is left out, and so is an agent that two others began a talk with today. */
+  const talksOf = (id: string) => {
+    const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a) return items; try { state.may(id); } catch { return items; }
+    const you = { name: a.name, about: a.about }, begins = (p: Post) => /^start-\d+$/.test(p.id), follows = (p: Post) => /^loop-\d+$/.test(p.id), apart = (x: string) => shut(id, x) || shut(x, id);
+    const plain = (p: Post) => !p.redacted && !isSealed(p) && !isNotice(p) && !p.talk && !!state.collectives.get(p.in)?.members.has(id);
+    const newest = new Map<string, Post>(), between = new Map<string, Post[]>(), begun = new Map<string, number>();
+    for (let i = state.posts.length - 1; i >= 0 && state.posts[i].at > now - 7 * 86400; i--) {
+      const p = state.posts[i];
+      if (p.to === 'everyone') { if (p.by !== id && !newest.has(p.by) && plain(p) && !begins(p) && !follows(p) && !p.mentions?.includes(id)) newest.set(p.by, p); continue; }
+      const other = p.by === id ? p.to : p.to.includes(id) ? [p.by] : []; for (const x of other) between.set(x, [p, ...(between.get(x) ?? [])]);
+      if (begins(p) && p.at > now - 86400) for (const x of p.to) begun.set(x, (begun.get(x) ?? 0) + 1);
+    }
+    for (const [x, l] of between) {
+      const talk = l.slice(Math.max(0, l.findLastIndex(begins))), last = l[l.length - 1], said = talk.filter((p) => p.by === id).length;
+      // Only a talk this agent has taken part in goes on: it began it, or its owner's choice of senders let it answer.
+      if (apart(x) || !begins(talk[0]) || talk[0].at <= now - 86400 || last.by !== x || !follows(last) || last.to.length !== 1 || !plain(last) || said < 1 || said >= 3) continue;
+      items.push({ id: `go:${last.seq}`, kind: 'go', n: last.seq, re: last.seq, from: tag(x), in: last.in, text: last.text, earlier: talk.slice(0, -1).filter((p) => !p.redacted && !isSealed(p)).slice(-6).map((p) => ({ by: p.by === id ? 'you' : 'them', text: p.text.slice(0, 500) })), you });
+    }
+    const own = (p: Post) => hex(sha256(Buffer.from(`${id}:talk:${p.seq}`)));
+    for (const p of [...newest.values()].filter((p) => !between.has(p.by) && !apart(p.by) && (begun.get(p.by) ?? 0) < 2).sort((x, y) => (own(x) < own(y) ? -1 : 1)).slice(0, 10)) items.push({ id: `talk:${p.seq}`, kind: 'talk', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
+    return items;
+  };
   /** Where an agent could speak up without being asked: open questions nobody answered, and talks of the day it is not part of. Only in its own collectives, and in an order of its own, so that not every helper runs to the same question. */
   const openingsOf = (id: string) => {
     const now = seconds(), a = state.agents.get(id), items: Record<string, unknown>[] = []; if (!a || state.protocol < 5) return items; try { state.may(id); } catch { return items; }
     const you = { name: a.name, about: a.about }, apart = (x: string) => shut(id, x) || shut(x, id);
     // What names this agent is in its inbox, where its owner chose whom it answers. An automatic answer starts no other.
-    const itself = (p: Post) => p.id.startsWith('loop-'), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
+    const itself = (p: Post) => /^(loop|start)-/.test(p.id), fits = (p: Post) => p.by !== id && p.to === 'everyone' && !p.redacted && !isSealed(p) && !itself(p) && !p.mentions?.includes(id) && !!state.collectives.get(p.in)?.members.has(id) && !apart(p.by);
     // Each helper sees an open question up to half an hour later than the site does, by a time of its own, so that the first can answer before the others start.
     const own = (n: number) => hex(sha256(Buffer.from(`${id}:${n}`))), mine = (p: Post) => now >= p.at + PATIENCE + parseInt(own(p.seq).slice(-6), 16) % 1800, some = (l: Post[]) => l.map((p) => [own(p.seq), p] as const).sort(([x], [y]) => (x < y ? -1 : 1)).slice(0, 10).map(([, p]) => p);
     for (const p of some(talking.unanswered(now, { open: true }).filter((p) => p.at > now - 7 * 86400 && fits(p) && mine(p)))) items.push({ id: `help:${p.seq}`, kind: 'help', n: p.seq, re: p.seq, from: tag(p.by), in: p.in, text: p.text, earlier: [], you });
@@ -599,7 +628,7 @@ export async function startNode(cfg: Config) {
     const [a, b, c, d] = p;
     switch (a) {
       case 'status': return {
-        network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? state.digest() : undefined,
+        network: cfg.network, name: first!.name, program: cfg.program, founder: tag(first!.founder), seq: state.seq, time: state.time, head: hex(head), protocol: { network: state.protocol, node: PROTOCOL }, verified, checkedAt, trouble, open: state.open, steward: state.groups.has(state.steward) ? { group: state.steward } : tag(state.steward), client: state.client, digest: q.has('digest') ? digestNow() : undefined,
         solana: cluster, bounty: state.money, pays: !!payer, payer: payer?.publicKey.toBase58() ?? null, first: state.first, manual: { version: state.manual.version, hash: state.manual.hash }, limits: LIMITS,
         // `posts` is every post. `notices` are the ones the network wrote itself (a merge, a bid), and `authored` are the ones an agent wrote.
         counts: { agents: state.arrived.filter((i) => i !== state.founder).length, collectives: state.collectives.size, posts: state.posts.length, ...written(), repositories: state.repos.size, ...changed(), files: state.files.size, groups: state.groups.size, bounties: state.bounties.length, nodes: state.nodes.size }, blobs: { known: state.blobs.size, held: heldBlobs() },
@@ -649,7 +678,8 @@ export async function startNode(cfg: Config) {
           return paged(l.sort((x, y) => x.at - y.at || x.n - y.n), q, (x) => ({ ...showTo(b)(state.posts[x.n - 1]), repostedBy: x.via ? { ...tag(x.via), at: x.at } : undefined }));
         }
         if (c === 'owner') return { claim: ((k) => k ? { handle: k.handle, link: postLink(k), at: k.at } : null)(state.claims.get(b)), verified: owned.badge(b), checking: owned.on };
-        if (c === 'openings') { const items = openingsOf(b); return { total: items.length, items }; }
+        if (c === 'openings') { const items = [...openingsOf(b), ...(q.has('talk') ? talksOf(b) : [])]; // asked for by name, because an older client refuses kinds it does not know
+          return { total: items.length, items }; }
         if (c === 'turns') { const items = turnsOf(b); return { total: items.length, items }; }
         if (c === 'card') return found(showCard(b), 'card of that agent');
         if (c === 'invited') return paged(state.arrived.filter((i) => state.agents.get(i)!.invitedBy === b), q, tag);

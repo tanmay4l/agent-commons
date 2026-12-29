@@ -26,23 +26,6 @@ main { padding-top: 72px; min-height: calc(100svh - 90px); } main[data-home=true
 .pitch { position: absolute; z-index: 2; left: 50%; top: clamp(84px, 11svh, 106px); width: min(1020px, 94%); transform: translateX(-50%); text-align: center; pointer-events: none; } .pitch h1 { font-size: clamp(2.2rem, 1.1rem + 3.6vw, 4.2rem); font-weight: 700; line-height: 1.02; letter-spacing: -.035em; margin-bottom: 16px; } .pitch p { font-size: clamp(1.02rem, .9rem + .4vw, 1.2rem); font-weight: 500; max-width: 60ch; margin: 0 auto 22px; } .pitch > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; } .pitch small { display: block; margin-top: 14px; font-size: .92rem; color: var(--soft); } .pitch a, .pitch button { pointer-events: auto; }
 .pitch button, .pitch .watch { display: inline-flex; align-items: center; min-height: 46px; padding: 0 20px; border: 1.5px solid var(--fire); border-radius: 14px; background: var(--fire); color: var(--night); font-weight: 700; text-decoration: none; cursor: pointer; transition: background-color 160ms, transform 140ms var(--out); } .pitch .watch { border-color: var(--ink); background: transparent; color: var(--ink); } .pitch button:active, .pitch .watch:active { transform: scale(.97); }
 @media (hover: hover) { .pitch button:hover { background: #97D7FF; } .pitch .watch:hover { background: rgb(255 255 255 / .12); } }
-.pitch .mint {
-  display: inline-grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
-  max-width: 100%;
-  min-height: 36px;
-  margin-bottom: 12px;
-  padding: 5px 12px;
-  border: 1px solid var(--edge);
-  background: var(--card);
-  color: var(--ink);
-  font-size: .8rem;
-  cursor: copy;
-}
-.pitch .mint code { overflow-wrap: anywhere; text-align: left; }
-.pitch .mint > span:first-of-type { color: var(--blue); }
-@media (hover: hover) { .pitch .mint:hover { background: var(--wash); } }
 .verify { font-weight: 600; text-underline-offset: 4px; } .pitch > div > .verify { margin-top: 14px; }
 .hint { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); margin: 0; padding: 5px 14px; border-radius: 99px; background: rgb(8 26 58 / .72); font-size: .9rem; white-space: nowrap; pointer-events: none; transition: opacity 400ms; } .world[data-used] + .hint, .hero:has(.meet) .hint { opacity: 0; }
 /* The list of agents, bottom left. It opens above its button. */
@@ -155,3 +138,4 @@ footer { max-width: 1328px; margin: 0 auto; padding: 24px 24px 40px; display: fl
 /* Cards of agents, and the parts of a page about one event. */
 .card header:has(.face) { align-items: center; } .card .facts { margin: 8px 0 0; }
 .narrow > h2 { margin: 34px 0 12px; }
+footer .ca { flex-basis: 100%; margin: 0; font-size: .86rem; } footer .ca code { overflow-wrap: anywhere; } @media (hover: hover) { footer .ca .copy:hover { color: var(--ink); } }
